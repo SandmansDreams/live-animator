@@ -49,6 +49,7 @@ pub enum Action {
     Link,
     Unlink,
     BreakApart,
+    Crossfade,
     NewLayer,
     DeleteLayer,
     HideLayer,
@@ -120,6 +121,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Tool(Tool::Oval), "Tools", "Oval", &[key(Key::O)], false),
     entry(Action::Tool(Tool::Bucket), "Tools", "Bucket", &[key(Key::G)], false),
     entry(Action::Tool(Tool::Dropper), "Tools", "Eyedropper", &[key(Key::I)], false),
+    entry(Action::Tool(Tool::Text), "Tools", "Text", &[key(Key::T)], false),
     entry(Action::Smaller, "Tools", "Smaller Brush", &[key(Key::OpenBracket)], true),
     entry(Action::Bigger, "Tools", "Bigger Brush", &[key(Key::CloseBracket)], false),
     entry(Action::MakeScene, "Scene", "Make Scene", &[key(Key::F8)], false),
@@ -137,11 +139,12 @@ pub const ALL: &[Entry] = &[
     entry(Action::Ungroup, "Timeline", "Ungroup", &[cmd_shift(Key::G)], false),
     entry(Action::SplitHere, "Timeline", "Split at Playhead", &[key(Key::S)], true),
     entry(Action::BreakApart, "Timeline", "Break into Frames", &[cmd(Key::B)], false),
+    entry(Action::Crossfade, "Timeline", "Add Crossfade", &[cmd(Key::T)], false),
     entry(Action::Link, "Timeline", "Link", &[cmd(Key::J)], false),
     entry(Action::Unlink, "Timeline", "Unlink", &[cmd_shift(Key::J)], false),
     entry(Action::MoveTool, "Timeline", "Move Items", &[key(Key::A)], true),
     entry(Action::SplitTool, "Timeline", "Split Items", &[key(Key::C)], false),
-    entry(Action::StretchTool, "Timeline", "Stretch Clips", &[key(Key::T)], false),
+    entry(Action::StretchTool, "Timeline", "Stretch Clips", &[shift(Key::T)], false),
     entry(Action::NewLayer, "Timeline", "New Layer", &[cmd(Key::L)], true),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),
@@ -160,6 +163,11 @@ pub const ALL: &[Entry] = &[
     entry(Action::ZoomOut, "View", "Zoom Timeline Out", &[cmd(Key::Minus)], false),
     entry(Action::Fit, "View", "Fit Timeline", &[cmd(Key::Num0)], false),
 ];
+
+/// Whether an item is a picture or title that can be turned into drawings.
+fn can_break(item: &Item) -> bool {
+    item.title().is_some() || (item.clip().is_some() && item.motion().is_some())
+}
 
 impl App {
     /// Runs any action whose keys were pressed. Not while typing or with a dialog open.
@@ -185,6 +193,8 @@ impl App {
             Action::Undo => self.editor.can_undo(),
             Action::Redo => self.editor.can_redo(),
             Action::Tween if self.picked_some() => return "Tween Selected Shapes".to_owned(),
+            Action::Crossfade if self.crossfaded() => return "Remove Crossfade".to_owned(),
+            Action::BreakApart if self.selected().any(|i| i.title().is_some()) => return "Break into Shapes".to_owned(),
             _ => None,
         };
         more.map_or_else(|| e.name.to_owned(), |m| format!("{} {m}", e.name))
@@ -199,7 +209,8 @@ impl App {
             Action::Paste => self.copied.is_some(),
             Action::Link => self.selection.len() > 1,
             Action::Unlink => self.selected().any(|i| i.link.is_some()),
-            Action::BreakApart => self.selected().any(|i| i.clip().is_some() && i.motion().is_some()),
+            Action::BreakApart => self.selected().any(can_break),
+            Action::Crossfade => !self.crossfade_into().is_empty(),
             Action::OpenScene => self.selected_instance().is_some(),
             Action::LeaveScene => !self.inside.is_empty(),
             Action::Tween => self.picked_some() || self.tween_items().into_iter().any(can_start),
@@ -292,9 +303,10 @@ impl App {
             Action::Unlink => self.run(&Command::Unlink(self.selection.clone())),
             Action::BreakApart => {
                 self.stop();
-                let clips = self.selected().filter(|i| i.clip().is_some() && i.motion().is_some()).map(|i| i.id).collect();
+                let clips = self.selected().filter(|i| can_break(i)).map(|i| i.id).collect();
                 self.run(&Command::BreakIntoFrames(clips));
             }
+            Action::Crossfade => self.toggle_crossfade(),
             Action::MoveTool => self.edit = Edit::Move,
             Action::SplitTool => self.edit = Edit::Split,
             Action::StretchTool => self.edit = Edit::Stretch,

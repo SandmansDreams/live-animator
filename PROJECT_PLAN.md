@@ -101,8 +101,9 @@ The stage can fill the whole screen. When a scene is too heavy to play smoothly,
 | Flash-style drawing | AniCraft's geometry code | Free to reuse. Works in our own project ([M0](docs/research/m0-results.md)) |
 | Video and audio files | FilmCraft's decoding code, from the same team | Uses the system's hardware decoder, with a pure Rust fallback. Passed M0 on generated files |
 | `.fla` files | craft-libs, from the same team | Builds on your Mac. Not yet tested on real files |
-| Audio effects | craft-libs `audio-dsp` | Not yet tried |
-| Audio output | cpal | Not yet tried |
+| Audio effects | FilmCraft's `audio-dsp`, instead of the one in craft-libs | Works. It came along with FilmCraft's decoding code |
+| Audio output | cpal | Works on your Mac |
+| Text for titles | parley and skrifa | Works on your Mac. Emoji don't show yet |
 | Pen pressure | craft-libs `tablet` | Not yet tried |
 | SWF writing | Ruffle's `swf` | Works. Output matched in Ruffle |
 | Project file | SQLite | Not yet tried |
@@ -227,13 +228,15 @@ Throwaway tests, before anything is built on them.
 
 ### M4. Effects and titles
 
-- [ ] On items and layers: position, scale, rotation, opacity, blur, basic color
-- [ ] A few post-processing effects, such as glow, grain and vignette
-- [ ] Audio: volume, pan, fades, EQ, compressor, reverb
-- [ ] Basic text for titles
-- [ ] Transitions between any two items, starting with a crossfade
+- [x] On items and layers: position, scale, rotation, opacity, blur, basic color. They go on the whole picture too, and their values can have keyframes
+- [x] A few post-processing effects, such as glow, grain and vignette
+- [x] Audio: volume, pan, fades, EQ, compressor, reverb
+- [x] Basic text for titles
+- [x] Transitions between any two items, starting with a crossfade
 
 **Pass:** effects play back in real time on a 1080p project.
+
+**So far:** passed on your Mac, with a made-up 1080p video at 30 fps. It had crossfades, a title, and effects on every item, layer and the whole picture. In 24 seconds with sound, 717 frames showed, 2 were skipped, none waited for video, and the sound had no gaps. The heaviest crossfade tested took the graphics card about 12 ms of the 33 ms each frame has. 4K hasn't been tried.
 
 ### M5. Export
 
@@ -286,6 +289,7 @@ Cut in this order: post-processing effects, voice recording, inserting, the pain
 - Community assets, effects, brushes and plugins
 - Rearrangeable panels and appearance settings
 - A "collect everything" option for sharing projects
+- Matching the project's frame rate to a track's tempo (BPM), so every beat lands on a whole frame. At 24 fps a 175 BPM beat lasts 8.23 frames; at 23⅓ fps it lasts exactly 8
 
 We'll place these after M6, using what your friends ask for.
 
@@ -319,4 +323,6 @@ We'll place these after M6, using what your friends ask for.
 | Scenes replace Flash's symbols and its scenes | They were the same idea twice: a timeline you can place. Flash also split symbols into three types, which confused people |
 | A tween never turns a drawing into a scene | Making a scene is a choice of its own. A tweened drawing can still be drawn on |
 | Vello over Vello GPU | About 3.7 times faster at 1,000 moving shapes, and 6 times at 10,000 |
+| A crossfade reaches the same way into both items | Neither has to move, and it works on any two that touch. One without enough footage holds its last picture |
+| A title keeps its letters as shapes | It looks the same on a computer without the font |
 | Freezing waits until after the prototype | Quick previews cover heavy scenes until then |

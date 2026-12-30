@@ -113,8 +113,8 @@ impl Frame {
     }
 
     /// What dragging a handle does: how much it scales each way with the opposite side staying
-    /// put, or how far it turns.
-    pub fn pull(&self, handle: Handle, from: Vec2, to: Vec2, even: bool) -> Pull {
+    /// put, or the middle with `centered`, or how far it turns.
+    pub fn pull(&self, handle: Handle, from: Vec2, to: Vec2, even: bool, centered: bool) -> Pull {
         match handle {
             Handle::Turn => {
                 let (a, b) = (from - self.center(), to - self.center());
@@ -122,7 +122,7 @@ impl Frame {
                 Pull::Turn(if even { (turn / 15.0).round() * 15.0 } else { turn })
             }
             Handle::Scale(x, y) => {
-                let fixed = self.point(-x, -y);
+                let fixed = if centered { self.point(0, 0) } else { self.point(-x, -y) };
                 let back = self.at.inverse().unwrap_or(Affine::IDENTITY);
                 let (was, is) = (self.point(x, y) - fixed, back.apply(to) - back.apply(from));
                 let along = |side: i8, was: f32, is: f32| if side == 0 || was.abs() < 1e-3 { 1.0 } else { keep_off_zero((was + is) / was) };
@@ -164,12 +164,29 @@ impl App {
         self.timeline().layer(layer)?.item_at(self.playhead)?.drawing_at(self.playhead).cloned()
     }
 
-    /// How a layer's drawing lies on the timeline at the playhead. Only tweened ones are anywhere
-    /// but where they were drawn.
+    /// How a layer's drawing lies on the timeline at the playhead. Only tweens and effects put one
+    /// anywhere but where it was drawn.
     pub(crate) fn drawing_lies(&self, layer: Id) -> Affine {
         let now = self.project().rate.frames(self.frame());
-        let item = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead));
-        item.and_then(|i| Some(i.tween.as_ref()?.matrix_at(now - i.start))).unwrap_or(Affine::IDENTITY)
+        let Some(l) = self.timeline().layer(layer) else { return Affine::IDENTITY };
+        match l.item_at(self.playhead) {
+            Some(i) => self.lies_at(i, now),
+            None => {
+                let moved = |e| engine::effects::moved(e, now, self.project().stage);
+                moved(&self.timeline().effects).mul(&moved(&l.effects))
+            }
+        }
+    }
+    /// How a drawing on the timeline being edited lies at a moment.
+    pub(crate) fn lies_at(&self, item: &engine::Item, t: engine::Tick) -> Affine {
+        let own = item.motion().map_or(Affine::IDENTITY, |m| m.matrix_at(t - item.start));
+        self.timeline().moved_by_effects(item, t, self.project().stage).mul(&own)
+    }
+    /// Where the effects on an item put it at the playhead, on top of its own place.
+    pub(crate) fn moved(&self, id: Id) -> Affine {
+        let now = self.project().rate.frames(self.frame());
+        let item = self.timeline().item(id).map(|(_, i)| i);
+        item.map_or(Affine::IDENTITY, |i| self.timeline().moved_by_effects(i, now, self.project().stage))
     }
     /// The other way: turns places on the timeline into places in the layer's drawing.
     pub(crate) fn drawing_from(&self, layer: Id) -> Affine {
@@ -262,14 +279,16 @@ impl App {
         let p = self.project();
         let timeline = self.timeline();
         let (n, item) = timeline.item(id)?;
-        let motion = item.motion().filter(|_| item.contains(self.playhead) && !timeline.layers[n].hidden)?;
-        let t = p.rate.frames(self.frame()) - item.start;
+        item.motion().filter(|_| item.contains(self.playhead) && !timeline.layers[n].hidden)?;
+        let now = p.rate.frames(self.frame());
+        let t = now - item.start;
         let rect = match &item.kind {
             Kind::Instance(i) => p.scene_bounds(i.scene, i.scene_time(t, p.scene_len(i.scene), p.rate.frame())),
             Kind::Clip(c) => p.media(c.media).map(|m| Rect::new(0.0, 0.0, m.size.0 as f32, m.size.1 as f32))?,
+            Kind::Title(t) => t.bounds(),
             Kind::Cel(_) | Kind::Group(_) => item.drawing_at(self.playhead)?.bounds().fold(Rect::EMPTY, |a, b| a.union(&b)),
         };
-        (!rect.is_empty()).then(|| Frame { rect, at: motion.matrix_at(t) })
+        (!rect.is_empty()).then(|| Frame { rect, at: self.lies_at(item, now) })
     }
 
     /// Whether it's a video or image covering the whole stage, which is easy to move by mistake.
@@ -306,7 +325,8 @@ impl App {
             let (local, reach) = (back.apply(at), reach / p.at.mean_scale().max(1e-3));
             let hit = art::hit(p.drawing.shapes(), local, reach);
             if item.motion().is_some() && self.shaping != Some(item.id) {
-                if hit.is_some() || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
+                let title = item.title().is_some_and(|t| t.bounds().contains(local));
+                if hit.is_some() || title || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
                     return Some(Under::Item(item.id));
                 }
                 continue;

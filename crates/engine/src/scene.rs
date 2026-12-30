@@ -1,6 +1,7 @@
 //! Scenes, their instances, and the keyframes that move them.
 
-use crate::project::{Id, Project, Timeline, evaluate_in};
+use crate::picture::evaluate_in;
+use crate::project::{Id, Project, Timeline};
 use crate::time::Tick;
 use geom::{Affine, Rect, Vec2, lerp};
 use serde::{Deserialize, Serialize};
@@ -188,7 +189,7 @@ impl Project {
     }
 }
 
-pub fn bounds_of(drawings: &[crate::project::Placed]) -> Rect {
+pub fn bounds_of(drawings: &[crate::picture::Placed]) -> Rect {
     let each = drawings.iter().flat_map(|p| p.drawing.bounds().map(move |b| b.transformed(&p.at)));
     each.fold(Rect::EMPTY, |a, b| a.union(&b))
 }

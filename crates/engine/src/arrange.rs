@@ -86,6 +86,17 @@ pub(crate) fn tidy_links(p: &mut Project) {
     }
 }
 
+/// Removes transitions between items that don't touch any more.
+pub(crate) fn tidy_transitions(p: &mut Project) {
+    let lost = |items: &[Item], n: usize| items[n].into.is_some() && n.checked_sub(1).is_none_or(|b| items[b].end() != items[n].start);
+    for layer in p.timelines_mut().flat_map(|t| &mut t.layers) {
+        let gone: Vec<usize> = (0..layer.items.len()).filter(|n| lost(&layer.items, *n)).collect();
+        for n in gone {
+            Arc::make_mut(layer).items[n].into = None;
+        }
+    }
+}
+
 // ----- taking out and putting in ------------------------------------------------------------------
 
 /// Removes items, and whatever they're linked to, and returns them with the layer each was on.
@@ -266,7 +277,7 @@ fn within(item: &Item, edge: Edge, by: Tick, around: &Around) -> Tick {
             let cel = if edge == Edge::Start { cels.first() } else { cels.last() };
             cel.map_or(item.len, |c| c.len) - one
         }
-        Kind::Cel(_) | Kind::Instance(_) => item.len - one,
+        Kind::Cel(_) | Kind::Instance(_) | Kind::Title(_) => item.len - one,
     };
     // One that was cut short can have less than a frame left.
     let room = room.max(Tick::ZERO);
@@ -296,6 +307,7 @@ fn move_edge(item: &mut Item, edge: Edge, by: Tick) {
             match &mut item.kind {
                 Kind::Cel(_) => {}
                 Kind::Instance(i) => i.start_later(by),
+                Kind::Title(t) => t.motion.start_later(by),
                 Kind::Clip(c) => c.start_later(by),
                 Kind::Group(cels) => {
                     for (k, c) in cels.iter_mut().enumerate() {
@@ -310,6 +322,7 @@ fn move_edge(item: &mut Item, edge: Edge, by: Tick) {
             if let Some(m) = &mut item.tween {
                 m.start_later(by);
             }
+            item.effects.iter_mut().for_each(|e| e.times(|at| at - by));
         }
     }
 }
@@ -359,6 +372,8 @@ fn set_len(t: &mut Timeline, around: &Around, id: Id, start: Tick, len: Tick) ->
         if let Kind::Clip(c) = &mut item.kind {
             c.stretch(was, len);
         }
+        let by = len.0 as f64 / was.0.max(1) as f64;
+        item.effects.iter_mut().for_each(|e| e.times(|at| Tick((at.0 as f64 * by).round() as i64)));
         (item.start, item.len) = (start, len);
         put(Arc::make_mut(&mut t.layers[n]), item, around.rate);
     }
@@ -412,13 +427,16 @@ pub(crate) fn group(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
         if layer.items[first..=last].iter().any(|i| i.tween.is_some()) {
             return Err(Refused("One of those cels already moves by itself. Remove its tween to group it."));
         }
+        if layer.items[first..=last].iter().any(|i| !i.effects.is_empty()) {
+            return Err(Refused("One of those cels has effects of its own. Remove them to group it."));
+        }
         let layer = Arc::make_mut(layer);
         let parts: Vec<Item> = layer.items.drain(first..=last).collect();
         let start = parts[0].start;
         let len = parts[parts.len() - 1].end() - start;
         let link = parts.iter().find_map(|i| i.link);
         let cels = parts.iter().flat_map(|i| i.cels().into_iter().map(move |c| Cel { at: i.start - start + c.at, ..c })).collect();
-        let item = Item { link, ..Item::new(start, len, Kind::Group(cels)) };
+        let item = Item { link, into: parts[0].into, ..Item::new(start, len, Kind::Group(cels)) };
         made.push(item.id);
         layer.items.insert(first, item);
     }
@@ -444,7 +462,9 @@ pub(crate) fn ungroup(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> 
                 if let Some(m) = &mut tween {
                     m.start_later(c.at);
                 }
-                let cel = Item { tween, ..Item::new(item.start + c.at, c.len, Kind::Cel(c.drawing)) };
+                let effects = item.effects.iter().map(|e| e.part(c.at, c.at + c.len, item.len)).collect();
+                let into = item.into.filter(|_| c.at == Tick::ZERO);
+                let cel = Item { tween, effects, into, ..Item::new(item.start + c.at, c.len, Kind::Cel(c.drawing)) };
                 made.push(cel.id);
                 layer.items.push(cel);
             }
@@ -465,8 +485,12 @@ pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
         let start = snap(start).max(rate.round_up(free));
         (start, snap(end).max(start + rate.frame()))
     };
+    for t in p.timelines_mut() {
+        t.effects.iter_mut().for_each(|e| e.times(snap));
+    }
     for layer in p.timelines_mut().flat_map(|t| &mut t.layers) {
         let mut free = Tick::ZERO;
+        Arc::make_mut(layer).effects.iter_mut().for_each(|e| e.times(snap));
         for item in &mut Arc::make_mut(layer).items {
             let was = item.start;
             if let Some(m) = item.motion_mut() {
@@ -475,6 +499,7 @@ pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
                 }
                 m.keys.dedup_by_key(|k| k.at);
             }
+            item.effects.iter_mut().for_each(|e| e.times(|at| snap(was + at) - was));
             if is_clip(item) {
                 continue;
             }
@@ -491,9 +516,13 @@ pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
                 i.offset = snap(i.offset);
                 i.motion.start_later(start - was);
             }
+            if let Kind::Title(t) = &mut item.kind {
+                t.motion.start_later(start - was);
+            }
             if let Some(m) = &mut item.tween {
                 m.start_later(start - was);
             }
+            item.effects.iter_mut().for_each(|e| e.times(|at| at - (start - was)));
             (item.start, item.len, free) = (start, end - start, end);
         }
         let items = &mut Arc::make_mut(layer).items;

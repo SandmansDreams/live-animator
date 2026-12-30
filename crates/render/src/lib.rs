@@ -1,9 +1,11 @@
 //! Turns a [`Picture`] into pixels with Vello. Never changes the project.
 
+mod effects;
 mod video;
 
 use engine::palette::color_of;
-use engine::{Color, Drawing, Id, Picture, Placed, Still, Swatch, Tick};
+use effects::{Effects, needs_pixels, reach};
+use engine::{Color, Drawing, Group, Id, Look, Picture, Placed, Still, Swatch, Tick};
 pub use filmcraft_frame::VideoFrame;
 use geom::PathCmd;
 use std::collections::HashMap;
@@ -23,6 +25,7 @@ pub struct Painter {
     held: usize,
     palette: Arc<Vec<Swatch>>,
     pictures: video::Pictures,
+    effects: Effects,
 }
 
 /// Finds a picture from a media file, by the file and the moment in it.
@@ -55,6 +58,29 @@ impl View {
     }
 }
 
+/// The largest image Vello can draw.
+const LARGEST: u32 = 8192;
+
+/// What's being drawn on: the stage itself, or a texture for a group with a border around it.
+#[derive(Clone, Copy)]
+struct Canvas<'a> {
+    picture: &'a Picture,
+    to_pixels: geom::Affine,
+    size: (u32, u32),
+    gpu: &'a Gpu<'a>,
+    /// Without the effects that need pixels.
+    plain: bool,
+}
+
+impl Canvas<'_> {
+    fn stage(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.picture.stage.0.into(), self.picture.stage.1.into())
+    }
+    fn everything(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.size.0.into(), self.size.1.into())
+    }
+}
+
 struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -63,7 +89,7 @@ struct Target {
 impl Painter {
     pub fn new(device: &wgpu::Device) -> Result<Painter, String> {
         let renderer = Renderer::new(device, RendererOptions::default()).map_err(|e| e.to_string())?;
-        Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device) })
+        Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device), effects: Effects::new(device) })
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Picture, view: &View, find: Find) -> Result<(), String> {
@@ -73,76 +99,172 @@ impl Painter {
             self.target = Some(Target::new(device, width, height));
         }
         self.pictures.begin(&mut self.renderer);
-        self.build(picture, view, &Gpu { device, queue, find });
+        self.effects.begin(&mut self.renderer);
+        self.build(picture, &View { size: (width, height), ..*view }, &Gpu { device, queue, find })?;
         let Some(target) = &self.target else { return Ok(()) };
         let base = view.around.unwrap_or(Color([0, 0, 0, 255]));
         let params = RenderParams { base_color: color(base), width, height, antialiasing_method: AaConfig::Area };
         self.renderer.render_to_texture(device, queue, &self.scene, &target.view, &params).map_err(|e| e.to_string())
     }
 
-    fn build(&mut self, picture: &Picture, view: &View, gpu: &Gpu) {
+    fn build(&mut self, picture: &Picture, view: &View, gpu: &Gpu) -> Result<(), String> {
         if self.palette != picture.palette || self.held > 30_000 {
             self.palette = picture.palette.clone();
             self.ready.clear();
             self.held = 0;
         }
-        self.scene.reset();
-        let to_pixels = affine(&view.to_pixels);
-        let stage = Rect::new(0.0, 0.0, picture.stage.0.into(), picture.stage.1.into());
-        self.scene.fill(Fill::NonZero, to_pixels, color(picture.background), None, &stage);
-        if view.around.is_none() {
-            self.scene.push_clip_layer(Fill::NonZero, to_pixels, &stage);
+        let mut scene = std::mem::take(&mut self.scene);
+        scene.reset();
+        let on = Canvas { picture, to_pixels: view.to_pixels, size: view.size, gpu, plain: false };
+        let (to_pixels, stage) = (affine(&view.to_pixels), on.stage());
+        scene.fill(Fill::NonZero, to_pixels, color(picture.background), None, &stage);
+        let whole = picture.groups.iter().take_while(|g| g.background).count();
+        let (whole, groups) = picture.groups.split_at(whole);
+        if !whole.is_empty() && view.around.is_some() {
+            // Effects on everything stop at the edge of the stage. What's outside shows without.
+            self.run(&mut scene, &Canvas { plain: true, ..on }, (0, picture.drawings.len()), groups)?;
         }
-        let everything = Rect::new(0.0, 0.0, view.size.0.into(), view.size.1.into());
-        for p in &picture.drawings {
-            self.add(p, to_pixels, &everything, gpu);
+        let clipped = view.around.is_none() || !whole.is_empty();
+        if clipped {
+            scene.push_clip_layer(Fill::NonZero, to_pixels, &stage);
         }
-        if view.around.is_none() {
-            self.scene.pop_layer();
+        if whole.is_empty() {
+            self.run(&mut scene, &on, (0, picture.drawings.len()), groups)?;
+        } else {
+            self.background(&mut scene, &on, whole, groups)?;
         }
+        if clipped {
+            scene.pop_layer();
+        }
+        self.scene = scene;
+        Ok(())
     }
 
-    fn add(&mut self, p: &Placed, to_pixels: Affine, everything: &Rect, gpu: &Gpu) {
-        let at = to_pixels * affine(&p.at);
+    /// Effects on everything, with the background.
+    fn background(&mut self, scene: &mut Scene, on: &Canvas, whole: &[Group], groups: &[Group]) -> Result<(), String> {
+        let all = (0, on.picture.drawings.len());
+        let Some((g, inner)) = whole.split_first() else {
+            // Beyond the stage too, so nothing else gets blurred into it.
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color(on.picture.background), None, &on.everything());
+            return self.run(scene, on, all, groups);
+        };
+        if let Look::Fade(alpha) | Look::Arrive(alpha) = g.look {
+            scene.fill(Fill::NonZero, Affine::IDENTITY, peniko::Color::BLACK, None, &on.everything());
+            scene.push_layer(Fill::NonZero, BlendMode::default(), alpha, Affine::IDENTITY, &on.everything());
+            self.background(scene, on, inner, groups)?;
+            scene.pop_layer();
+            return Ok(());
+        }
+        if !needs_pixels(&g.look) {
+            return self.background(scene, on, inner, groups);
+        }
+        let same = whole.iter().take_while(|g| needs_pixels(&g.look)).count();
+        self.pixels(scene, on, &whole[..same], |me, scene, on| me.background(scene, on, &whole[same..], groups))
+    }
+
+    /// Draws some of the drawings, with the groups they're in.
+    fn run(&mut self, scene: &mut Scene, on: &Canvas, (from, to): (usize, usize), groups: &[Group]) -> Result<(), String> {
+        let mut n = from;
+        let mut left = groups;
+        while let Some((g, after)) = left.split_first() {
+            let inside = after.iter().take_while(|h| h.from >= g.from && h.to <= g.to).count();
+            let (mut inner, rest) = after.split_at(inside);
+            left = rest;
+            for p in &on.picture.drawings[n..g.from.max(n)] {
+                self.add(scene, p, on);
+            }
+            n = g.to;
+            let span = (g.from, g.to);
+            if needs_pixels(&g.look) {
+                if on.plain {
+                    self.run(scene, on, span, inner)?;
+                    continue;
+                }
+                // Several in a row can share their textures.
+                let same = inner.iter().take_while(|h| (h.from, h.to) == span && needs_pixels(&h.look)).count();
+                let looks = &groups[groups.len() - left.len() - inside - 1..][..=same];
+                inner = &inner[same..];
+                self.pixels(scene, on, looks, |me, scene, on| me.run(scene, on, span, inner))?;
+                continue;
+            }
+            let (blend, alpha) = match g.look {
+                Look::Fade(alpha) => (BlendMode::default(), alpha),
+                Look::Arrive(alpha) => (BlendMode::new(Mix::Normal, Compose::Plus), alpha),
+                _ => (BlendMode::default(), 1.0),
+            };
+            scene.push_layer(Fill::NonZero, blend, alpha, Affine::IDENTITY, &on.everything());
+            self.run(scene, on, span, inner)?;
+            scene.pop_layer();
+        }
+        for p in &on.picture.drawings[n..to.max(n)] {
+            self.add(scene, p, on);
+        }
+        Ok(())
+    }
+
+    /// Draws something into a texture, does things to its pixels, and draws the result.
+    fn pixels(&mut self, scene: &mut Scene, on: &Canvas, looks: &[Group], fill: impl FnOnce(&mut Painter, &mut Scene, &Canvas) -> Result<(), String>) -> Result<(), String> {
+        let scale = on.to_pixels.mean_scale();
+        let wanted: u32 = looks.iter().map(|g| reach(&g.look, scale)).sum();
+        // In steps, so that a blur that changes doesn't need new textures all the time.
+        let room = (LARGEST.min(on.gpu.device.limits().max_texture_dimension_2d)).saturating_sub(on.size.0.max(on.size.1)) / 2;
+        let edge = wanted.next_multiple_of(64).min(room);
+        let shift = geom::Affine::translate(edge as f32, edge as f32);
+        let inner = Canvas { to_pixels: shift.mul(&on.to_pixels), size: (on.size.0 + edge * 2, on.size.1 + edge * 2), ..*on };
+        let mut own = Scene::new();
+        fill(self, &mut own, &inner)?;
+        let whole = looks.iter().any(|g| g.background);
+        // The outermost comes first in the list, and is done last.
+        let looks: Vec<Look> = looks.iter().rev().map(|g| g.look).collect();
+        let place = effects::Place { size: inner.size, to_pixels: inner.to_pixels, stage: on.picture.stage, whole };
+        let image = self.effects.image((on.gpu.device, on.gpu.queue), &mut self.renderer, &own, peniko::Color::TRANSPARENT, &place, &looks)?;
+        let back = Affine::translate((-f64::from(edge), -f64::from(edge)));
+        scene.draw_image(&ImageBrush::new(image).with_quality(ImageQuality::Low), back);
+        Ok(())
+    }
+
+    fn add(&mut self, scene: &mut Scene, p: &Placed, on: &Canvas) {
+        let at = affine(&on.to_pixels) * affine(&p.at);
+        let everything = &on.everything();
         let plain = p.alpha >= 1.0 && p.cut.is_none();
         if !plain {
-            self.scene.push_layer(Fill::NonZero, BlendMode::default(), p.alpha, Affine::IDENTITY, everything);
+            scene.push_layer(Fill::NonZero, BlendMode::default(), p.alpha, Affine::IDENTITY, everything);
         }
         if let Some(still) = p.drawing.still() {
-            self.still(still, at, gpu);
+            self.still(scene, still, at, on.gpu);
         }
         if !p.drawing.shapes().is_empty() || p.cut.is_some() {
             // The eraser only rubs out what's drawn, and not the picture underneath.
             let own_layer = p.cut.is_some() && p.drawing.still().is_some();
             if own_layer {
-                self.scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, Affine::IDENTITY, everything);
+                scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, Affine::IDENTITY, everything);
             }
             let ready = self.ready.entry((p.drawing.id, p.tint.map(|c| c.0))).or_insert_with(|| {
                 // Even an empty one takes a little.
                 self.held += p.drawing.shapes().len() + 10;
                 shapes(&p.drawing, &self.palette, p.tint)
             });
-            self.scene.append(ready, Some(at));
+            scene.append(ready, Some(at));
             if let Some(cut) = &p.cut {
-                self.scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, Affine::IDENTITY, everything);
-                self.scene.fill(Fill::EvenOdd, at, peniko::Color::BLACK, None, &curves(cut));
-                self.scene.pop_layer();
+                scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, Affine::IDENTITY, everything);
+                scene.fill(Fill::EvenOdd, at, peniko::Color::BLACK, None, &curves(cut));
+                scene.pop_layer();
             }
             if own_layer {
-                self.scene.pop_layer();
+                scene.pop_layer();
             }
         }
         if !plain {
-            self.scene.pop_layer();
+            scene.pop_layer();
         }
     }
 
-    fn still(&mut self, still: &Still, at: Affine, gpu: &Gpu) {
+    fn still(&mut self, scene: &mut Scene, still: &Still, at: Affine, gpu: &Gpu) {
         let at = at * affine(&still.place);
         let area = Rect::new(0.0, 0.0, still.size.0.into(), still.size.1.into());
         let Some(frame) = (gpu.find)(still.media, still.at) else {
             // Not ready, or the file is missing.
-            self.scene.fill(Fill::NonZero, at, peniko::Color::from_rgba8(128, 128, 128, 90), None, &area);
+            scene.fill(Fill::NonZero, at, peniko::Color::from_rgba8(128, 128, 128, 90), None, &area);
             return;
         };
         let [a, b, c, d, ..] = at.as_coeffs();
@@ -150,7 +272,7 @@ impl Painter {
         let shown = (a.hypot(b)).max(c.hypot(d)) * area.width() / f64::from(frame.width.max(1));
         let image = self.pictures.image(gpu.device, gpu.queue, &mut self.renderer, &frame, shown as f32);
         let fit = Affine::scale_non_uniform(area.width() / f64::from(image.width), area.height() / f64::from(image.height));
-        self.scene.draw_image(&ImageBrush::new(image).with_quality(ImageQuality::Medium), at * fit);
+        scene.draw_image(&ImageBrush::new(image).with_quality(ImageQuality::Medium), at * fit);
     }
 
     /// What was last drawn.

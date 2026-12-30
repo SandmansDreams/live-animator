@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, 
 use eframe::wgpu;
 use engine::art::Grab;
 use engine::corners::{self, Curves};
-use engine::project::Placed;
+use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
 use engine::{Change, Color, Command, Drawing, Id, Paint, Picture, Place, Shape, evaluate_in};
 use geom::brush::{self, Sample, Tip};
@@ -72,6 +72,8 @@ impl Default for Stage {
 
 /// How many frames ahead to have pictures ready while playing.
 const AHEAD: i64 = 10;
+/// Shown while something is being scaled.
+const SCALE_HINT: &str = if cfg!(target_os = "macos") { "Hold Option to scale from the center, or Shift to keep its shape." } else { "Hold Alt to scale from the center, or Shift to keep its shape." };
 
 /// Something being done with the pointer held down. Places are on the timeline being edited.
 enum Gesture {
@@ -202,7 +204,9 @@ impl App {
         let step = &self.inside[n];
         let which = n.checked_sub(1).map(|n| self.inside[n].scene);
         let item = self.project().timeline(which).and_then(|t| t.item(step.instance?).map(|(_, i)| i));
-        item.and_then(|item| Some(item.instance()?.motion.matrix_at(step.outer_playhead - item.start))).unwrap_or(Affine::IDENTITY)
+        let own = item.and_then(|item| Some(item.instance()?.motion.matrix_at(step.outer_playhead - item.start)));
+        let moved = self.project().timeline(which).zip(item).map(|(t, i)| t.moved_by_effects(i, step.outer_playhead, self.project().stage));
+        moved.unwrap_or(Affine::IDENTITY).mul(&own.unwrap_or(Affine::IDENTITY))
     }
 
     /// The outermost timeline that still shows, as a place in `inside`.
@@ -241,14 +245,17 @@ impl App {
         let project = self.project();
         let mut picture = evaluate_in(project, self.which(), self.playhead);
         if self.playing.is_none() && !self.full_screen {
-            self.onion(&mut picture.drawings);
+            self.onion(&mut picture);
         }
         if let Some((_, drawing)) = &self.stage.live {
             // On top of its own layer, under the ones above.
             let timeline = self.timeline();
             let n = timeline.layers.iter().position(|l| l.id == self.layer).unwrap_or(0);
-            let at = picture.drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m < n)).unwrap_or(picture.drawings.len());
-            picture.drawings.insert(at, Placed::new(drawing.clone(), Affine::IDENTITY, self.layer));
+            let on = |p: &Placed| timeline.item(p.item).map(|(m, _)| m);
+            let at = picture.drawings.iter().position(|p| on(p).is_some_and(|m| m < n)).unwrap_or(picture.drawings.len());
+            // It gets the effects of the drawing it's going into.
+            let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
+            picture.insert(at, vec![Placed::new(drawing.clone(), Affine::IDENTITY, self.layer)], joins);
         }
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
             && let Some(now) = self.drawing_on(self.layer)
@@ -260,24 +267,34 @@ impl App {
         }
         // Outer timelines, back to the one that isn't opened in place.
         let mut within = Affine::IDENTITY;
-        let mut around: Vec<Placed> = Vec::new();
+        let mut around: Option<Picture> = None;
         for (n, step) in self.inside.iter().enumerate().skip(self.first_in_place()) {
             let which = n.checked_sub(1).map(|n| self.inside[n].scene);
-            let outer = evaluate_in(project, which, step.outer_playhead).drawings.into_iter();
-            around.extend(
-                outer.filter(|p| Some(p.item) != step.instance).map(|p| Placed { at: within.mul(&p.at), alpha: p.alpha * FADED, ..p }),
-            );
+            let mut outer = evaluate_in(project, which, step.outer_playhead);
+            outer.retain(|p| Some(p.item) != step.instance);
+            for p in &mut outer.drawings {
+                (p.at, p.alpha) = (within.mul(&p.at), p.alpha * FADED);
+            }
+            match &mut around {
+                Some(all) => all.cover_with(outer),
+                None => around = Some(outer),
+            }
             within = within.mul(&self.placed_in_outer(n));
         }
         for p in &mut picture.drawings {
             p.at = within.mul(&p.at);
         }
-        picture.drawings = around.into_iter().chain(picture.drawings).collect();
-        picture
+        match around {
+            Some(mut all) => {
+                all.cover_with(picture);
+                all
+            }
+            None => picture,
+        }
     }
 
     /// Adds faint views of the cels before and after this one, under the current layer.
-    fn onion(&self, drawings: &mut Vec<Placed>) {
+    fn onion(&self, picture: &mut Picture) {
         if !self.is_on(ONION) {
             return;
         }
@@ -291,13 +308,13 @@ impl App {
         let ghost = |k: usize, c: &(engine::Tick, engine::Tick, &engine::Item, Arc<Drawing>), when: engine::Tick, tint: [u8; 4]| Placed {
             alpha: 0.38 / (1.0 + 0.7 * k as f32),
             tint: Some(Color(tint)),
-            ..Placed::new(c.3.clone(), c.2.motion().map_or(Affine::IDENTITY, |m| m.matrix_at(when - c.2.start)), c.2.id)
+            ..Placed::new(c.3.clone(), self.lies_at(c.2, when), c.2.id)
         };
         let mut ghosts: Vec<Placed> = before.enumerate().map(|(k, c)| ghost(k, c, c.1 - frame, [230, 60, 60, 255])).collect();
         ghosts.extend(after.enumerate().map(|(k, c)| ghost(k, c, c.0, [40, 160, 80, 255])));
         ghosts.reverse();
-        let at = drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m <= n)).unwrap_or(drawings.len());
-        drawings.splice(at..at, ghosts);
+        let at = picture.drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m <= n)).unwrap_or(picture.drawings.len());
+        picture.insert(at, ghosts, false);
     }
 
     fn outline(&self, samples: &[Sample], erase: bool) -> Path {
@@ -397,6 +414,11 @@ impl App {
                 let into = self.drawing_from(self.layer);
                 let (at, gap) = (into.apply(at), self.setting(GAP) as f32 * into.mean_scale());
                 self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill, gap });
+                None
+            }
+            Tool::Text => {
+                self.finish_merging();
+                self.press_text(at, reach);
                 None
             }
             Tool::Dropper => {
@@ -546,6 +568,7 @@ impl App {
 
     fn double_click(&mut self, at: Vec2, reach: f32) {
         match self.under(at, reach) {
+            Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.title().is_some()) => self.edit_title(id),
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some()) => self.edit_shapes(id),
             Some(Under::Item(id)) => self.enter_in_place(id),
             Some(Under::Shape { layer, drawing, shape }) => {
@@ -591,13 +614,14 @@ impl App {
                     self.try_moving(start, &Affine::translate(by.x, by.y), moved);
                 }
             }
-            Gesture::Handle { handle, from, frame, start } => match frame.pull(*handle, *from, at, keys.shift) {
+            Gesture::Handle { handle, from, frame, start } => match frame.pull(*handle, *from, at, keys.shift, keys.alt) {
                 Pull::Turn(degrees) => {
                     let c = frame.center();
                     let turn = Affine::translate(c.x, c.y).mul(&Affine::rotate(degrees.to_radians())).mul(&Affine::translate(-c.x, -c.y));
                     self.try_moving(start, &turn, |p| Place { turn: p.turn + degrees, at: turn.apply(p.at), ..*p });
                 }
                 Pull::Scale { by, fixed } => {
+                    self.say(SCALE_HINT);
                     let local = Affine::translate(fixed.x, fixed.y).mul(&Affine::scale(by.x, by.y)).mul(&Affine::translate(-fixed.x, -fixed.y));
                     let whole = frame.at.mul(&local).mul(&frame.at.inverse().unwrap_or(Affine::IDENTITY));
                     self.try_moving(start, &whole, |p| Place { scale: Vec2::new(p.scale.x * by.x, p.scale.y * by.y), at: whole.apply(p.at), ..*p });
@@ -647,7 +671,13 @@ impl App {
                 }
             }
             Start::Instances(all) => {
-                let places = all.iter().map(|(id, p)| (*id, place(p))).collect();
+                // Effects can move an item too, and the drag is about where it's seen.
+                let seen = |(id, p): &(Id, Place)| {
+                    let moved = self.moved(*id);
+                    let new = place(&Place { at: moved.apply(p.at), ..*p });
+                    (*id, Place { at: moved.inverse().map_or(p.at, |back| back.apply(new.at)), ..new })
+                };
+                let places = all.iter().map(seen).collect();
                 self.try_out(Command::SetPlaces { places, frame: self.frame() });
             }
         }
@@ -823,6 +853,7 @@ impl App {
                 paint.circle_stroke(at, size.max(1.5), Stroke::new(1.0, Color32::from_black_alpha(200)));
                 if size < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None }
             }
+            Tool::Text => CursorIcon::Text,
             Tool::Line | Tool::Rectangle | Tool::Oval | Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
             Tool::Select if self.stage.gesture.is_some() => return,
             Tool::Select => match self.selection_frame().and_then(|f| f.handle_at(at, onto)) {
@@ -869,13 +900,15 @@ impl App {
         let Some((_, item)) = self.timeline().item(*one) else { return };
         let Some(i) = item.motion().filter(|i| i.keys.len() > 1) else { return };
         let frames = rate.count(item.len).min(2000);
-        let points: Vec<Pos2> = (0..frames).map(|f| onto(i.place_at(rate.frames(f)).at)).collect();
+        let stage = self.project().stage;
+        let seen = |t: engine::Tick, p: Vec2| onto(self.timeline().moved_by_effects(item, item.start + t, stage).apply(p));
+        let points: Vec<Pos2> = (0..frames).map(|f| rate.frames(f)).map(|t| seen(t, i.place_at(t).at)).collect();
         for p in &points {
             paint.circle_filled(*p, 1.8, color.gamma_multiply(0.8));
         }
         paint.add(egui::Shape::line(points, Stroke::new(1.0, color.gamma_multiply(0.5))));
         for k in &i.keys {
-            let p = onto(k.place.at);
+            let p = seen(k.at, k.place.at);
             let r = 4.5;
             let diamond = vec![p + vec2(0.0, -r), p + vec2(r, 0.0), p + vec2(0.0, r), p + vec2(-r, 0.0)];
             paint.add(egui::Shape::convex_polygon(diamond, Color32::WHITE, Stroke::new(1.5, color)));

@@ -282,3 +282,77 @@ fn files_that_cant_be_used_say_why() {
     pool.sync(&[Arc::new(m.clone())], Some(&dir.path().join("Film.live")));
     assert!(pool.wait_for(m.id).is_some());
 }
+
+#[test]
+fn effects_change_the_sound() {
+    use engine::{Target, What};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    wav(&path, 48_000, &tone(440.0, 48_000, 2.0));
+    let mut s = Set::new(24);
+    let (_, ids) = s.place(&path, 0.0);
+    let layer = s.editor.project().main.layers[0].id;
+    let add = |s: &mut Set, on: Target, what: What, dials: &[(&str, f32)]| {
+        s.editor.run(&Command::AddEffect { on: vec![on], what }).unwrap();
+        let effect = s.editor.project().effects(on).unwrap().last().unwrap().id;
+        for (key, value) in dials {
+            s.editor.run(&Command::SetKnob { on, effect, key: (*key).into(), value: *value, frame: 0 }).unwrap();
+        }
+        effect
+    };
+    let loud = |heard: &[[f32; 2]], from: f64, c: usize| {
+        let part: Vec<[f32; 2]> = heard[(from * 48_000.0) as usize..][..2400].iter().map(|s| [s[c]; 2]).collect();
+        loudness(&part) / 0.35355
+    };
+    let item = Target::Item(ids[0]);
+    let pan = add(&mut s, item, What::Pan, &[("place", -100.0)]);
+    let h = s.mix(0.0, 2.0);
+    assert!((loud(&h, 1.0, 0) - 1.0).abs() < 0.02 && loud(&h, 1.0, 1) < 0.001);
+    s.editor.run(&Command::RemoveEffect { on: item, effect: pan }).unwrap();
+
+    let fade = add(&mut s, item, What::Fade, &[("start", 1.0), ("end", 0.0)]);
+    let h = s.mix(0.0, 2.0);
+    assert!((loud(&h, 0.475, 0) - 0.5).abs() < 0.02 && (loud(&h, 1.5, 0) - 1.0).abs() < 0.02);
+    s.editor.run(&Command::RemoveEffect { on: item, effect: fade }).unwrap();
+
+    let low = add(&mut s, item, What::Equalizer, &[("mid", -24.0), ("low", -24.0)]);
+    assert!(loud(&s.mix(0.0, 2.0), 1.0, 0) < 0.5);
+    s.editor.run(&Command::RemoveEffect { on: item, effect: low }).unwrap();
+
+    let squeeze = add(&mut s, item, What::Compressor, &[("threshold", -40.0), ("ratio", 10.0)]);
+    assert!(loud(&s.mix(0.0, 2.0), 1.0, 0) < 0.3);
+    s.editor.run(&Command::RemoveEffect { on: item, effect: squeeze }).unwrap();
+
+    // Reverb on the layer carries on after the sound is over, and on the sound it's cut off.
+    let ring = add(&mut s, Target::Layer(layer), What::Reverb, &[("strength", 50.0)]);
+    let h = s.mix(0.0, 3.0);
+    let (early, late) = (loud(&h, 2.05, 0), loud(&h, 2.9, 0));
+    assert!(early > 0.005 && late < early, "{early} {late}");
+    s.editor.run(&Command::RemoveEffect { on: Target::Layer(layer), effect: ring }).unwrap();
+    add(&mut s, item, What::Reverb, &[("strength", 50.0)]);
+    let h = s.mix(0.0, 3.0);
+    assert!(h[96_100..].iter().all(|s| *s == [0.0; 2]) && loud(&h, 1.0, 0) > 0.1);
+}
+
+#[test]
+fn a_crossfade_keeps_the_loudness() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = [("a.wav", 440.0), ("b.wav", 587.0)].map(|(name, hz)| {
+        let path = dir.path().join(name);
+        wav(&path, 48_000, &tone(hz, 48_000, 4.0));
+        path
+    });
+    let mut s = Set::new(24);
+    let (_, first) = s.place(&a, 0.0);
+    let second = |s: f64| Tick::from_seconds(s);
+    s.editor.run(&Command::ResizeItem { item: first[0], edge: engine::Edge::End, by: second(-2.0) }).unwrap();
+    let (_, next) = s.place(&b, 2.0);
+    s.editor.run(&Command::ResizeItem { item: next[0], edge: engine::Edge::Start, by: second(1.0) }).unwrap();
+    s.editor.run(&Command::MoveItems { items: vec![next[0]], by: second(-1.0), layers: 0, insert: false }).unwrap();
+    s.editor.run(&Command::SetTransition { item: next[0], len: Some(second(1.0)) }).unwrap();
+    let h = s.mix(0.0, 4.0);
+    for at in [0.5, 1.6, 1.8, 2.0, 2.2, 2.4, 3.0] {
+        let loud = loudness(&h[(at * 48_000.0) as usize..][..4800]) / 0.35355;
+        assert!((loud - 1.0).abs() < 0.06, "{at}: {loud}");
+    }
+}

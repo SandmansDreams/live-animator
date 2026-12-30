@@ -67,7 +67,7 @@ A layer that is turned off, so it's neither seen nor heard.
 _Avoid_: Muted, disabled
 
 **Item**:
-Anything placed on a layer: a cel, a frame group, an instance or a clip.
+Anything placed on a layer: a cel, a frame group, an instance, a clip or a title.
 _Avoid_: Block, element, object
 
 **On-grid / off-grid**:
@@ -156,6 +156,12 @@ _Avoid_: Palette color
 A swatch that stays tied to everything colored with it, so changing it changes all of them.
 _Avoid_: Global color, linked color
 
+### Text
+
+**Title**:
+Text placed on a layer. It can be retyped at any time, until it's broken into shapes.
+_Avoid_: Caption, text box, label
+
 ### Video and audio
 
 **Clip**:
@@ -211,6 +217,13 @@ _Avoid_: Push, ripple
 **Transition**:
 A change from one item to the next on the same layer while the two overlap, such as a crossfade.
 _Avoid_: Fade, wipe
+
+**Crossfade**:
+A transition where one item fades out while the next fades in.
+_Avoid_: Dissolve
+
+**Fade**:
+An effect that brings one item in gradually, or lets it go. It doesn't need a neighbor.
 
 **Effect**:
 A change to how an item, layer or whole picture looks or sounds, which leaves the original untouched. It does nothing where it doesn't apply.

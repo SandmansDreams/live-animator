@@ -74,6 +74,27 @@ fn a_video_arrives_linked_to_its_sounds() {
 }
 
 #[test]
+fn under_the_last_layer_everything_gets_a_new_one() {
+    let mut t = T::new();
+    let v = media(MediaKind::Video, 4.0, 24, 2);
+    let a = media(MediaKind::Audio, 1.0, 0, 1);
+    let names = |t: &T| t.0.project().main.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    t.place(&v, 0, 0.0, Onto::FreeSpace);
+    // There's room on the layers it has, but it makes three more under them.
+    let made = t.place(&v, 0, 6.0, Onto::Bottom);
+    assert_eq!(names(&t), ["Layer 1", "Sound 1", "Sound 2", "Layer 2", "Sound 3", "Sound 4"]);
+    assert_eq!(t.spans()[3..], [[(6.0, 10.0)], [(6.0, 10.0)], [(6.0, 10.0)]]);
+    assert!(t.item(made[0]).link.is_some() && t.item(made[0]).link == t.item(made[2]).link);
+    t.0.undo();
+    assert_eq!(names(&t).len(), 3);
+    // Several at once share the new layers, with the picture above the sounds.
+    let layer = t.layer(0);
+    t.run(Command::PlaceMedia { media: vec![a, v.clone(), v], layer, at: Tick::ZERO, skip: Tick::ZERO, onto: Onto::Bottom });
+    assert_eq!(names(&t)[3..], ["Layer 2", "Sound 3", "Sound 4"]);
+    assert_eq!(t.spans()[3..], [vec![(1.0, 5.0), (5.0, 9.0)], vec![(0.0, 1.0), (1.0, 5.0), (5.0, 9.0)], vec![(1.0, 5.0), (5.0, 9.0)]]);
+}
+
+#[test]
 fn clips_show_the_right_moment_and_drop_frames_to_fit() {
     let mut t = T::new();
     // 48 frames a second in a project with 24, so every other one shows.
@@ -233,7 +254,7 @@ fn hidden_layers_are_silent_and_scenes_are_heard() {
     let beep = media(MediaKind::Audio, 1.0, 0, 1);
     let id = t.place(&beep, 0, 0.5, Onto::Overwrite)[0];
     let all = |t: &T, a: f64, b: f64| -> Vec<(f64, f64, f64)> {
-        heard(t.0.project(), None, s(a), s(b)).iter().map(|h| (h.start.seconds(), h.end.seconds(), h.from.seconds())).collect()
+        heard(t.0.project(), None, s(a), s(b)).sounds.iter().map(|h| (h.start.seconds(), h.end.seconds(), h.from.seconds())).collect()
     };
     assert_eq!(all(&t, 0.0, 9.0), [(0.5, 1.5, 0.0)]);
     assert_eq!(all(&t, 0.0, 0.5), []);
@@ -264,7 +285,7 @@ fn volume_follows_its_curve_and_survives_cutting() {
     let mut t = T::new();
     let id = t.place(&media(MediaKind::Audio, 4.0, 0, 1), 0, 0.0, Onto::Overwrite)[0];
     t.run(Command::SetLevels { item: id, levels: levels.to_vec() });
-    let loud = |t: &T, at: f64| heard(t.0.project(), None, s(at), Tick(s(at).0 + 1)).first().map(|h| h.gain_at(s(at)));
+    let loud = |t: &T, at: f64| heard(t.0.project(), None, s(at), Tick(s(at).0 + 1)).sounds.first().map(|h| h.gain_at(s(at)));
     let before: Vec<_> = (0..40).map(|n| loud(&t, n as f64 / 10.0)).collect();
     t.run(Command::Split { items: vec![id], at: s(1.55) });
     let after: Vec<_> = (0..40).map(|n| loud(&t, n as f64 / 10.0)).collect();

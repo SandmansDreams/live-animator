@@ -11,7 +11,7 @@ pub const EXTENSION: &str = "live";
 /// Marks an SQLite file as ours ("Live").
 const OURS: i32 = 0x4C69_7665;
 /// Goes up whenever the format changes. [`upgrade`] brings older files up to date.
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 
 #[derive(Debug)]
 pub enum Error {

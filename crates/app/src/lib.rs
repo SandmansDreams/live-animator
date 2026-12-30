@@ -7,6 +7,7 @@ mod ask;
 mod clipboard;
 mod clips;
 mod dialogs;
+mod effects;
 mod import;
 mod menus;
 mod merging;
@@ -18,6 +19,7 @@ mod select;
 mod stage;
 mod theme;
 mod timeline;
+mod titles;
 
 pub use actions::Action;
 pub use app::{App, Folders, Tool};

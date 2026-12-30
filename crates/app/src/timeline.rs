@@ -30,7 +30,8 @@ pub struct View {
     pub fit: bool,
     /// Bring the playhead into view.
     pub follow: bool,
-    /// Where the layers were last drawn, and where each one's row began.
+    /// Where the layers were last drawn, and where each one's row begins without anything that's
+    /// only being tried out.
     tracks: Rect,
     tops: Vec<f32>,
 }
@@ -68,6 +69,8 @@ pub enum Drag {
     New { media: Id },
     /// The volume line or one of its points. `at` is where on the sound it was grabbed.
     Volume { item: Id, was: Vec<Level>, point: Option<usize>, at: Tick, from: Pos2, area: Rect },
+    /// How long an item's fade is. `was` is how long it had been.
+    Fade { item: Id, edge: Edge, was: Tick, from: Pos2 },
     Layer { layer: Id },
     /// A keyframe, and the frame it was on.
     Key { item: Id, frame: i64, from: Pos2 },
@@ -178,10 +181,10 @@ impl App {
     }
 
     /// Rows keep their height during a drag, so they don't jump about under the mouse.
-    fn tops(&self) -> Vec<f32> {
+    fn tops(&self, of: &Timeline) -> Vec<f32> {
         let settled = self.settled_timeline();
         let mut y = 0.0;
-        let heights = self.timeline().layers.iter().map(|l| {
+        let heights = of.layers.iter().map(|l| {
             let l = settled.layer(l.id).unwrap_or(l);
             if l.items.iter().any(|i| i.clip().is_some()) { CLIP_ROW } else { ROW }
         });
@@ -198,12 +201,12 @@ impl App {
             return None;
         }
         let m = self.map(self.view.tracks.min, &self.view.tops);
-        let layers = &self.timeline().layers;
+        // Not the layers on screen, because those can include what's being dragged.
+        let layers = &self.settled_timeline().layers;
         let row = usize::try_from(m.row(p.y)).unwrap_or(0);
         let at = self.nearest(m, p.x, keys);
         let onto = if keys.alt { Onto::Insert } else { Onto::Overwrite };
-        // Under the last layer there's room for another.
-        layers.get(row).map(|l| (l.id, at, onto)).or_else(|| layers.last().map(|l| (l.id, at, Onto::FreeSpace)))
+        layers.get(row).map(|l| (l.id, at, onto)).or_else(|| layers.last().map(|l| (l.id, at, Onto::Bottom)))
     }
 
     /// The moment under the mouse, pulled to the start of the nearest frame or to anything closer
@@ -258,13 +261,13 @@ impl App {
     fn rows(&mut self, ui: &mut Ui, c: &Colors, body: Rect, tracks_x: f32) {
         let project = self.project().clone();
         let timeline = self.timeline().clone();
-        let tops = self.tops();
+        let tops = self.tops(&timeline);
         let tall = tops.last().copied().unwrap_or_default();
-        let (all, _) = ui.allocate_exact_size(vec2(body.width(), tall.max(ui.available_height())), Sense::hover());
+        let (all, _) = ui.allocate_exact_size(vec2(body.width(), (tall + ROW).max(ui.available_height())), Sense::hover());
         let tracks = Rect::from_min_max(pos2(tracks_x, all.top()), all.max);
         let m = self.map(tracks.min, &tops);
 
-        // Under everything, for clicks on empty space.
+        // There's always some space under the last layer, for dropping things into.
         let empty = ui.interact(tracks, ui.scope_id().with("tracks"), Sense::click_and_drag());
         for (n, layer) in timeline.layers.iter().enumerate() {
             let row = Rect::from_min_max(pos2(all.left(), m.top(n)), pos2(all.right(), m.top(n + 1)));
@@ -279,18 +282,24 @@ impl App {
             for item in &layer.items {
                 self.item(ui, c, &project, layer, n, item, m, track);
             }
+            App::draw_crossfades(ui, c, layer, m, track);
             self.split_line(ui, c, m, track);
             self.name(ui, c, layer, Rect::from_min_max(row.min, pos2(tracks_x, row.bottom())));
         }
         self.empty_space(ui, &empty, &timeline, m);
         self.dragging(ui, c, &timeline, m, tracks);
-        if let Some((_, at, _)) = self.files_over.and_then(|p| self.timeline_place(p, ui.input(|i| i.modifiers))) {
-            ui.painter().with_clip_rect(tracks.intersect(ui.clip_rect())).vline(m.at(at), tracks.y_range(), Stroke::new(2.0, c.accent));
+        if let Some((layer, at, onto)) = self.files_over.and_then(|p| self.timeline_place(p, ui.input(|i| i.modifiers))) {
+            let paint = ui.painter().with_clip_rect(tracks.intersect(ui.clip_rect()));
+            let row = timeline.layers.iter().position(|l| l.id == layer).filter(|_| onto != Onto::Bottom).unwrap_or(timeline.layers.len());
+            let bottom = if onto == Onto::Bottom { m.top(row) + ROW } else { m.top(row + 1) };
+            let area = Rect::from_min_max(pos2(m.at(at), m.top(row)), pos2(tracks.right(), bottom));
+            paint.rect_filled(area, 0, c.accent.gamma_multiply(0.2));
+            paint.vline(area.left(), area.y_range(), Stroke::new(2.0, c.accent));
         }
         self.view.tracks = tracks.intersect(ui.clip_rect());
         // Counted from the top of what can be seen, in case it's scrolled.
         let hidden = self.view.tracks.top() - tracks.top();
-        self.view.tops = tops.iter().map(|t| t - hidden).collect();
+        self.view.tops = self.tops(self.settled_timeline()).iter().map(|t| t - hidden).collect();
     }
 
     /// Where the split tool would split.
@@ -337,6 +346,9 @@ impl App {
             return;
         }
         let color = if layer.hidden { c.faint_text } else { c.text };
+        if layer.effects.iter().any(|e| !e.off) {
+            ui.painter().text(text.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, "fx", FontId::proportional(10.0), c.faint_text);
+        }
         ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(13.0), color);
 
         if r.clicked() || r.secondary_clicked() || r.drag_started() {
@@ -413,6 +425,20 @@ impl App {
             }
             Kind::Instance(i) => draw_instance(&paint, c, project, item, i, rect, &x, &fade),
             Kind::Clip(clip) => self.draw_clip(&paint, c, project, item, clip, rect, m, &fade),
+            Kind::Title(t) => {
+                paint.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 3, fade(c.title));
+                let inner = paint.with_clip_rect(rect.shrink(3.0).intersect(clip));
+                let up = if t.motion.keys.len() > 1 { 5.0 } else { 0.0 };
+                let text = t.words.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                inner.text(rect.left_center() + vec2(18.0, -up), Align2::LEFT_CENTER, text, FontId::proportional(11.0), fade(c.text));
+            }
+        }
+        if item.effects.iter().any(|e| !e.off) && rect.width() > 24.0 {
+            paint.text(rect.right_top() + vec2(-14.0, 8.0), Align2::RIGHT_CENTER, "fx", FontId::proportional(10.0), fade(c.text));
+        }
+        // Where its effects have keyframes.
+        for mark in item.effects.iter().filter(|e| !e.off).flat_map(|e| e.dials.values()).flat_map(|d| d.marks()).filter(|k| k.at >= Tick::ZERO && k.at < item.len) {
+            paint.circle_filled(pos2(m.x(rate.frame_at(item.start + mark.at) as f32 + 0.5), rect.bottom() - 4.5), 2.0, fade(c.volume));
         }
         if selected {
             paint.rect_stroke(rect, 2, Stroke::new(2.0, c.accent), StrokeKind::Inside);
@@ -427,6 +453,7 @@ impl App {
             Kind::Group(_) => "Frame group",
             Kind::Instance(i) => project.scene(i.scene).map_or("Scene", |s| s.name.as_str()),
             Kind::Clip(c) => project.media(c.media).map_or("Clip", |m| m.name.as_str()),
+            Kind::Title(_) => "Title",
         };
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, format!("{what} on {}, frame {first}, {frames} long", layer.name)));
 
@@ -503,6 +530,9 @@ impl App {
         }
         if let Some(area) = line {
             self.volume_points(ui, c, layer, item, area, m, clip);
+        }
+        if self.edit == Edit::Move {
+            self.fades(ui, c, item, what, rect, m, clip);
         }
     }
 
@@ -618,7 +648,7 @@ impl App {
             }
             Drag::New { media } => self.drag_new(ui, c, *media, at, keys),
             Drag::Volume { item, was, point, at: grabbed, from, area } => {
-                self.drag_volume(ui, c, *item, was, (*point, *grabbed), at - *from, *from, *area, m, keys);
+                self.drag_volume(ui, *item, was, (*point, *grabbed), at - *from, *from, *area, m, keys);
             }
             Drag::Key { item, frame, from } => {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -632,6 +662,7 @@ impl App {
                     }
                 }
             }
+            Drag::Fade { item, edge, was, from } => self.drag_fade(ui, (*item, *edge, *was), at.x - from.x, m, at),
             Drag::Layer { layer } => {
                 let to = m.row(at.y).clamp(0, m.count() - 1) as usize;
                 self.try_out(Command::MoveLayer { layer: *layer, to });

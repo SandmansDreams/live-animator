@@ -26,14 +26,20 @@ impl App {
         egui::Panel::bottom("timeline").resizable(true).default_size(250.0).size_range(130.0..=700.0).show(ui, |ui| self.timeline_ui(ui));
         egui::Panel::left("tools").resizable(false).exact_size(112.0).show(ui, |ui| self.tools(ui));
         egui::Panel::right("properties").resizable(true).default_size(264.0).size_range(250.0..=440.0).show(ui, |ui| {
+            // Always within reach, however long the properties get.
+            egui::Panel::bottom("library").resizable(true).default_size(165.0).size_range(60.0..=600.0).show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Library").strong());
+                egui::ScrollArea::vertical().id_salt("library list").auto_shrink(false).show(ui, |ui| self.library(ui));
+            });
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.properties(ui));
         });
         // A color picker stays open while it's used, so its change settles when the mouse is let go.
         let coloring = matches!(
             self.trying,
-            Some((Command::SetBackground(_) | Command::ChangeSwatch(_) | Command::ChangeShapes { change: Change::Paint { .. }, .. }, _))
+            Some((Command::SetBackground(_) | Command::ChangeSwatch(_) | Command::SetTitle { .. } | Command::ChangeShapes { change: Change::Paint { .. }, .. }, _))
         );
-        if coloring && !ui.input(|i| i.pointer.any_down()) {
+        if coloring && !ui.input(|i| i.pointer.any_down()) && !ui.ctx().text_edit_focused() {
             self.commit();
         }
         egui::Panel::top("breadcrumbs").show(ui, |ui| self.breadcrumbs(ui));
@@ -98,6 +104,11 @@ impl App {
     fn properties(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         self.tool_options(ui);
+        // Colors matter most while drawing, and what's selected matters most otherwise.
+        let drawing = self.tool != Tool::Select;
+        if drawing {
+            self.colors(ui);
+        }
         match self.selection.as_slice() {
             _ if self.picked.is_some() => self.shape_properties(ui),
             [] if self.tool == Tool::Select => self.project_properties(ui),
@@ -112,9 +123,15 @@ impl App {
             }
         }
         ui.add_space(6.0);
-        egui::CollapsingHeader::new("Colors").default_open(true).show(ui, |ui| self.swatches(ui));
+        egui::CollapsingHeader::new("Effects").default_open(true).show(ui, |ui| self.effects(ui));
+        if !drawing {
+            self.colors(ui);
+        }
         egui::CollapsingHeader::new("Onion skin").default_open(false).show(ui, |ui| self.options(ui, "onion", &[ONION, ONION_BEFORE, ONION_AFTER]));
-        egui::CollapsingHeader::new("Library").default_open(true).show(ui, |ui| self.library(ui));
+    }
+
+    fn colors(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Colors").default_open(true).show(ui, |ui| self.swatches(ui));
     }
 
     // ----- tools and colors -----------------------------------------------------------------------
@@ -130,6 +147,7 @@ impl App {
             Tool::Oval => ("Oval", &[LINE]),
             Tool::Bucket => ("Bucket", &[GAP]),
             Tool::Dropper => ("Eyedropper", &[]),
+            Tool::Text => ("Text", &[]),
         };
         ui.label(RichText::new(name).strong());
         self.options(ui, "tool", keys);
@@ -141,6 +159,9 @@ impl App {
         }
         if self.tool == Tool::Dropper {
             ui.label(RichText::new("Click artwork to use its color.").weak());
+        }
+        if self.tool == Tool::Text {
+            ui.label(RichText::new("Click the stage to add a title, or click a title to change it.").weak());
         }
         ui.add_space(6.0);
     }
@@ -159,9 +180,15 @@ impl App {
         });
     }
 
+    /// What the line or fill color is: the selected title's, or else what's drawn with next.
+    fn painting(&self, lines: bool) -> Paint {
+        let title = self.selected_title().filter(|_| !lines).map(|(_, t)| t.words.paint);
+        title.unwrap_or(if lines { self.line } else { self.fill })
+    }
+
     /// The color that's drawn with. Swatches go to whichever was used last.
     fn well(&mut self, ui: &mut egui::Ui, lines: bool) {
-        let paint = if lines { self.line } else { self.fill };
+        let paint = self.painting(lines);
         let mut color = color_of(&self.project().palette, paint);
         let label = ui.selectable_label(self.coloring_lines == lines, if lines { "Line" } else { "Fill" });
         let label = label.on_hover_text(if lines { "Swatches set the line color" } else { "Swatches set the fill color" });
@@ -184,6 +211,11 @@ impl App {
         let lines = self.coloring_lines;
         *if lines { &mut self.line } else { &mut self.fill } = paint;
         if self.picked.is_none() {
+            let title = self.selected_title().filter(|_| !lines);
+            if let Some((item, words)) = title.map(|(i, t)| (i.id, t.words.clone())) {
+                let command = Command::SetTitle { item, words: engine::title::Words { paint, ..words } };
+                if trying { self.try_out(command) } else { self.run(&command) }
+            }
             return;
         }
         let change = Change::Paint { paint, lines };
@@ -197,7 +229,7 @@ impl App {
     fn swatches(&mut self, ui: &mut egui::Ui) {
         let c = colors(ui);
         let palette = self.project().palette.clone();
-        let current = if self.coloring_lines { self.line } else { self.fill };
+        let current = self.painting(self.coloring_lines);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for s in palette.iter() {
@@ -301,6 +333,7 @@ impl App {
             Kind::Group(cels) => format!("Frame group of {} cels", cels.len()),
             Kind::Instance(i) => format!("Instance of {}", project.scene(i.scene).map_or("a scene", |s| s.name.as_str())),
             Kind::Clip(c) => project.media(c.media).map_or_else(|| "Clip".to_owned(), |m| m.name.clone()),
+            Kind::Title(_) => "Title".to_owned(),
         };
         ui.label(RichText::new(title).strong());
         // Changes are worked out from where the item was before the drag began.
@@ -323,6 +356,10 @@ impl App {
         if off != Tick::ZERO {
             ui.label(RichText::new(format!("Starts {:.1} ms into its frame", off.seconds() * 1000.0)).weak());
         }
+        self.crossfade_properties(ui, &item);
+        if let Some(t) = item.title() {
+            self.title_properties(ui, &item, t);
+        }
         if let Some(clip) = item.clip() {
             self.clip_properties(ui, &item, clip);
         }
@@ -343,6 +380,9 @@ impl App {
         ];
         if matches!(item.kind, Kind::Cel(_) | Kind::Group(_)) {
             list.push((Action::MakeScene, SCENE));
+        }
+        if item.title().is_some() {
+            list.push((Action::BreakApart, "Turn the letters into shapes, so you can change them like any drawing"));
         }
         self.buttons(ui, &list);
     }
@@ -482,7 +522,7 @@ impl App {
         for (label, edit, help) in [
             ("Move", Edit::Move, "Move and trim items (A)"),
             ("Split", Edit::Split, "Click an item to split it (C). Hold Command to split between frames."),
-            ("Stretch", Edit::Stretch, "Drag a clip's edge to change its speed (T)"),
+            ("Stretch", Edit::Stretch, "Drag a clip's edge to change its speed (Shift+T)"),
         ] {
             if ui.selectable_label(self.edit == edit, label).on_hover_text(help).clicked() {
                 self.edit = edit;
@@ -517,7 +557,7 @@ fn p_with(p: Place, name: &str, v: f32) -> Place {
     p
 }
 
-fn color_button(ui: &mut egui::Ui, color: &mut Color) -> egui::Response {
+pub(crate) fn color_button(ui: &mut egui::Ui, color: &mut Color) -> egui::Response {
     let Color([r, g, b, a]) = *color;
     let mut rgb = [r, g, b];
     let response = ui.color_edit_button_srgb(&mut rgb);

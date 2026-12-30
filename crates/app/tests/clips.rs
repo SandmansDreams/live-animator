@@ -271,6 +271,38 @@ fn files_can_be_dragged_from_the_library() {
 }
 
 #[test]
+fn a_video_dropped_under_the_last_layer_gets_new_ones() {
+    let dir = folder();
+    let mut w = with_video(&dir);
+    let both = ["Layer 1", "Sound 1", "Layer 2", "Sound 2"];
+    let below = at(&w, "Sound 1", 75.2) + vec2(0.0, 45.0);
+    drop_files(&mut w, below, &[&counting()]);
+    assert_eq!(names(&w), both);
+    assert_eq!((spans(&w, 2), spans(&w, 3)), (vec![(75, 72)], vec![(75, 72)]));
+    assert_eq!(w.state().timeline().layer(w.state().layer).unwrap().name, "Layer 2");
+    key(&mut w, CMD, Key::Z);
+    assert_eq!(names(&w), both[..2]);
+    // From the library it can be seen before letting go, and holds still under the mouse.
+    let listed = w.get_all_by_label("counting.mp4").map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+    press(&mut w, listed, below, Modifiers::NONE);
+    for _ in 0..10 {
+        w.step();
+        assert_eq!(names(&w), both);
+        assert_eq!((spans(&w, 0), spans(&w, 2), spans(&w, 3)), (vec![(0, 72)], vec![(75, 72)], vec![(75, 72)]));
+    }
+    picture(&mut w, "clips-below");
+    // Moving on over the layers shown there changes nothing either.
+    for y in 0..12 {
+        w.input_mut().events.push(Event::PointerMoved(below + vec2(0.0, 4.0 * y as f32)));
+        w.step();
+        assert_eq!(names(&w), both);
+    }
+    button(&mut w, below, false, Modifiers::NONE);
+    w.run_steps(20);
+    assert_eq!((names(&w).len(), w.state().project().media.len()), (4, 1));
+}
+
+#[test]
 fn a_video_broken_into_frames_can_be_drawn_on() {
     let dir = folder();
     let mut w = with_video(&dir);

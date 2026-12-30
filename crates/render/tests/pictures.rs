@@ -1,45 +1,15 @@
 //! Video and images on the stage, checked pixel by pixel.
 
+mod gpu;
+
 use engine::*;
 use filmcraft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
 use filmcraft_frame::{Chroma, PixelData, VideoFrame};
-use render::{Painter, View};
+use gpu::Gpu;
 use std::sync::Arc;
-use vello::wgpu;
-
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    painter: Painter,
-}
-impl Gpu {
-    fn new() -> Gpu {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let painter = Painter::new(&device).unwrap();
-        Gpu { device, queue, painter }
-    }
-    /// Draws a picture and gives back its pixels.
-    fn draw(&mut self, picture: &Picture, size: (u32, u32), frame: Option<&Arc<VideoFrame>>) -> Vec<[u8; 4]> {
-        self.painter.draw(&self.device, &self.queue, picture, &View::whole(picture.stage, size), &|_, _| frame.cloned()).unwrap();
-        let texture = self.painter.view().unwrap().texture().clone();
-        let row = (size.0 * 4).next_multiple_of(256);
-        let usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * size.1), usage, mapped_at_creation: false });
-        let mut c = self.device.create_command_encoder(&Default::default());
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
-        c.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout }, texture.size());
-        self.queue.submit([c.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let data = buffer.slice(..).get_mapped_range().unwrap().to_vec();
-        data.chunks(row as usize).flat_map(|r| r[..size.0 as usize * 4].as_chunks::<4>().0.to_vec()).collect()
-    }
-}
 
 fn stage(stage: (u32, u32), drawings: Vec<Placed>) -> Picture {
-    Picture { stage, background: Color::WHITE, palette: Arc::default(), drawings }
+    Picture { stage, background: Color::WHITE, palette: Arc::default(), drawings, groups: Vec::new() }
 }
 fn still(size: (u32, u32), shapes: Vec<Shape>) -> Placed {
     let still = Still { media: Id(5), at: Tick::ZERO, size, place: geom::Affine::IDENTITY };

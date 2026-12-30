@@ -147,6 +147,12 @@ fn every_older_version_still_opens() {
     assert_eq!(keys, [(0, 0.0), (5, 45.0)]);
     assert_eq!(p.drawings().map(|d| d.shapes().len()).collect::<Vec<_>>(), [2]);
     assert!(p.media.is_empty() && p.main.layers[0].items[0].link.is_none());
+
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-3.live"))).unwrap();
+    let [cel, video, sound] = [0, 1, 2].map(|n| &p.main.layers[n].items[0]);
+    assert!(cel.motion().unwrap().keys.len() == 2 && video.link == sound.link && video.link.is_some());
+    assert_eq!(sound.sound().unwrap().levels.iter().map(|l| l.db).collect::<Vec<_>>(), [-6.0, 0.0]);
+    assert!(p.items().all(|i| i.effects.is_empty() && i.into.is_none()) && p.main.effects.is_empty());
 }
 
 #[test]

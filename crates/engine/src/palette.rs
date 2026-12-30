@@ -1,6 +1,6 @@
 //! The project's swatches.
 
-use crate::project::{Color, Drawing, Id, Paint, Project, Shape};
+use crate::project::{Color, Drawing, Id, Kind, Paint, Project, Shape};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -58,8 +58,13 @@ pub fn color_of(palette: &[Swatch], paint: Paint) -> Color {
 pub(crate) fn untie(project: &mut Project, swatch: Id, color: Color) {
     let tied = Paint::Swatch(swatch);
     let mut done: std::collections::HashMap<Id, Arc<Drawing>> = std::collections::HashMap::new();
-    if !project.drawings().any(|d| d.shapes().iter().any(|s| s.paint == tied)) {
-        return;
+    let titles = project.timelines_mut().flat_map(|t| &mut t.layers).filter(|l| l.items.iter().any(|i| i.title().is_some_and(|t| t.words.paint == tied)));
+    for item in titles.flat_map(|l| &mut Arc::make_mut(l).items) {
+        if let Kind::Title(t) = &mut item.kind
+            && t.words.paint == tied
+        {
+            t.words.paint = Paint::Color(color);
+        }
     }
     for d in project.drawings_mut() {
         if let Some(new) = done.get(&d.id) {

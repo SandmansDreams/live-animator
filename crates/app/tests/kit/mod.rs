@@ -112,6 +112,16 @@ pub fn push(w: &mut Window, label: &str) {
     let at = find(w, label).center();
     click(w, at);
 }
+/// Scrolls the properties panel, down for more than 0.
+pub fn scroll_properties(w: &mut Window, by: f32) {
+    use eframe::egui::{MouseWheelUnit, TouchPhase};
+    let at = Pos2::new(1200.0, 150.0);
+    w.input_mut().events.push(Event::PointerMoved(at));
+    w.step();
+    let source = eframe::egui::MouseWheelSource::Trackpad;
+    w.input_mut().events.push(Event::MouseWheel { source, unit: MouseWheelUnit::Point, delta: vec2(0.0, -by), phase: TouchPhase::Move, modifiers: Modifiers::NONE });
+    w.run_steps(30);
+}
 /// A square without an outline, around the middle of the stage.
 pub fn draw_square(w: &mut Window, x: f32, y: f32) {
     if w.state().tool != Tool::Rectangle {

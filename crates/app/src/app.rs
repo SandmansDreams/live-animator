@@ -2,6 +2,7 @@
 
 use crate::ask::{Ask, Asking};
 use crate::dialogs::{Dialog, Then};
+use crate::effects::Whose;
 use crate::clipboard::Copied;
 use crate::import::Import;
 use crate::merging::Merging;
@@ -51,6 +52,7 @@ pub enum Tool {
     Bucket,
     /// Picks up a color from the stage.
     Dropper,
+    Text,
 }
 
 pub struct App {
@@ -98,6 +100,10 @@ pub struct App {
     pub(crate) with_line: bool,
     /// Whether swatches set the line color, not the fill.
     pub(crate) coloring_lines: bool,
+    /// Whose effects the properties panel shows.
+    pub(crate) whose: Whose,
+    /// Put the cursor in the selected title's text next.
+    pub(crate) type_title: bool,
     /// The swatch being edited.
     pub(crate) swatch: Option<Id>,
     pub full_screen: bool,
@@ -159,6 +165,8 @@ impl App {
             with_fill: true,
             with_line: true,
             coloring_lines: false,
+            whose: Whose::default(),
+            type_title: false,
             swatch: None,
             full_screen: false,
             is_full: false,

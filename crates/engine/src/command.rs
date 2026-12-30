@@ -7,11 +7,13 @@ use crate::arrange::{self, Around, open_gap, put, resize, set_rate, take};
 use crate::art::{self, Grab};
 use crate::corners::Curves;
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
+use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
 use crate::project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
 use crate::scene::{Ease, Instance, Key, Motion, Place, Scene};
 use crate::settings::{self, Value};
 use crate::time::{Rate, Tick};
+use crate::title::{Title, Words};
 use geom::{Affine, Path, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -57,7 +59,25 @@ pub enum Command {
     /// beginning.
     PlaceMedia { media: Vec<Media>, layer: Id, at: Tick, skip: Tick, onto: Onto },
     SetLevels { item: Id, levels: Vec<Level> },
-    /// Turns video clips and images into cels that can be drawn on.
+    /// Goes last in each one's list.
+    AddEffect { on: Vec<Target>, what: What },
+    RemoveEffect { on: Target, effect: Id },
+    /// `to` is its place in the finished list.
+    MoveEffect { on: Target, effect: Id, to: usize },
+    TurnEffect { on: Target, effect: Id, off: bool },
+    /// Sets one of an effect's values. One with keyframes gets another at `frame`.
+    SetKnob { on: Target, effect: Id, key: String, value: f32, frame: i64 },
+    /// Adds a keyframe to a value at `frame`, or removes the one that's there.
+    KeyKnob { on: Target, effect: Id, key: String, frame: i64, set: bool },
+    /// How long an item takes to fade in or out, adding or removing the effect as needed.
+    SetFade { item: Id, edge: Edge, len: Tick },
+    /// How long the item before this one on its layer takes to turn into it. `None` for no
+    /// transition. Sounds linked to them do the same.
+    SetTransition { item: Id, len: Option<Tick> },
+    /// Puts the middle of some text at `at`.
+    PlaceTitle { layer: Id, frame: i64, at: Vec2, words: Words },
+    SetTitle { item: Id, words: Words },
+    /// Turns video clips and images into cels that can be drawn on, and titles into shapes.
     BreakIntoFrames(Vec<Id>),
     /// Makes frame groups, one on each layer.
     Group(Vec<Id>),
@@ -115,6 +135,8 @@ pub enum Onto {
     FreeSpace,
     /// It always gets a new layer.
     NewLayer,
+    /// New layers at the bottom, one for the picture and one for each sound.
+    Bottom,
     Overwrite,
     Insert,
 }
@@ -173,7 +195,20 @@ impl Command {
             Command::DeleteMedia(_) => "Remove File",
             Command::PlaceMedia { .. } => "Place Clip",
             Command::SetLevels { .. } => "Change Volume",
-            Command::BreakIntoFrames(_) => "Break into Frames",
+            Command::AddEffect { .. } => "Add Effect",
+            Command::RemoveEffect { .. } => "Remove Effect",
+            Command::MoveEffect { .. } => "Reorder Effects",
+            Command::TurnEffect { off: true, .. } => "Turn Off Effect",
+            Command::TurnEffect { .. } => "Turn On Effect",
+            Command::SetKnob { .. } => "Change Effect",
+            Command::KeyKnob { set: true, .. } => "Add Keyframe",
+            Command::KeyKnob { .. } => "Delete Keyframe",
+            Command::SetFade { .. } => "Fade",
+            Command::SetTransition { len: Some(_), .. } => "Crossfade",
+            Command::SetTransition { .. } => "Remove Crossfade",
+            Command::PlaceTitle { .. } => "Add Title",
+            Command::SetTitle { .. } => "Change Title",
+            Command::BreakIntoFrames(_) => "Break Apart",
             Command::Group(_) => "Group",
             Command::Ungroup(_) => "Ungroup",
             Command::Draw { .. } => "Draw",
@@ -243,6 +278,7 @@ impl Command {
             | Command::TweenShapes { layer, .. }
             | Command::PlaceScene { layer, .. }
             | Command::PlaceMedia { layer, .. }
+            | Command::PlaceTitle { layer, .. }
             | Command::Paste { layer, .. } => Some(*layer),
             Command::DeleteItems(items) | Command::MoveItems { items, .. } | Command::Group(items) | Command::Ungroup(items) | Command::MakeScene(items) => {
                 items.first().copied()
@@ -254,6 +290,9 @@ impl Command {
             Command::ResizeItem { item, .. }
             | Command::Stretch { item, .. }
             | Command::SetLevels { item, .. }
+            | Command::SetFade { item, .. }
+            | Command::SetTransition { item, .. }
+            | Command::SetTitle { item, .. }
             | Command::AddKey { item, .. }
             | Command::DeleteKey { item, .. }
             | Command::MoveKey { item, .. }
@@ -354,6 +393,48 @@ impl Command {
                 add_media(&mut p, media);
                 done.items = place_media(&mut p, home, media, *layer, (*at, *skip), *onto)?;
             }
+            Command::AddEffect { on, what } => {
+                let mut put = false;
+                for on in on {
+                    if p.takes(*on, *what) {
+                        let mut new = Effect::new(*what);
+                        if *what == What::Blur && let Target::Item(id) = on && p.items().any(|i| i.id == *id && i.clip().is_some()) {
+                            // Or a video that fills the stage would fade away at its edges.
+                            new.set("edges", 1.0, Tick::ZERO, |_| true);
+                        }
+                        effects_mut(&mut p, *on)?.push(new);
+                        put = true;
+                    }
+                }
+                if !put {
+                    let side = what.about().side;
+                    return Err(Refused(if side == Side::Sound { "That effect only works on sounds." } else { "That effect only works on pictures." }));
+                }
+            }
+            Command::RemoveEffect { on, effect } => {
+                let all = effects_mut(&mut p, *on)?;
+                let n = nth_effect(all, *effect)?;
+                all.remove(n);
+            }
+            Command::MoveEffect { on, effect, to } => {
+                let all = effects_mut(&mut p, *on)?;
+                let e = all.remove(nth_effect(all, *effect)?);
+                all.insert((*to).min(all.len()), e);
+            }
+            Command::TurnEffect { on, effect, off } => effect_mut(&mut p, *on, *effect)?.off = *off,
+            Command::SetKnob { on, effect, key, value, frame } => {
+                let start = p.effects_start(*on);
+                let e = effect_mut(&mut p, *on, *effect)?;
+                e.set(key, *value, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+            }
+            Command::KeyKnob { on, effect, key, frame, set } => {
+                let start = p.effects_start(*on);
+                let e = effect_mut(&mut p, *on, *effect)?;
+                if e.what.about().knob(key).is_none_or(|k| k.kind != KnobKind::Number) {
+                    return Err(Refused("That can't have keyframes."));
+                }
+                e.mark(key, *set, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+            }
             Command::BreakIntoFrames(ids) => {
                 let media = p.media.clone();
                 done.items = break_into_frames(p.timeline_mut(home).ok_or(GONE)?, rate, &media, ids)?;
@@ -364,6 +445,7 @@ impl Command {
             }
         }
         arrange::tidy_links(&mut p);
+        arrange::tidy_transitions(&mut p);
         Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes })
     }
 
@@ -429,6 +511,25 @@ impl Command {
                 s.levels = levels.iter().filter(|l| l.db.is_finite()).map(|l| Level { db: l.db.clamp(Level::SILENT, Level::LOUDEST), ..*l }).collect();
                 s.levels.sort_by_key(|l| l.at);
                 s.levels.dedup_by_key(|l| l.at);
+                done.items.push(*item);
+            }
+            Command::SetFade { item, edge, len } => {
+                set_fade(item_mut(t, *item)?, *edge, *len);
+                done.items.push(*item);
+            }
+            Command::SetTransition { item, len } => {
+                set_transition(t, *item, *len)?;
+                done.items.push(*item);
+            }
+            Command::PlaceTitle { layer, frame, at, words } => {
+                let len = rate.frames(rate.nearest(Tick(STILL_SECONDS * Tick::PER_SECOND)).max(1));
+                let item = Item::new(rate.frames((*frame).max(0)), len, Kind::Title(Title::new(words, *at)));
+                done.items.push(item.id);
+                put_free(t, rate, *layer, item)?;
+            }
+            Command::SetTitle { item, words } => {
+                let Kind::Title(title) = &mut item_mut(t, *item)?.kind else { return Err(Refused("That isn't a title.")) };
+                title.rewrite(words);
                 done.items.push(*item);
             }
             Command::Group(ids) => done.items = arrange::group(t, ids)?,
@@ -575,10 +676,19 @@ fn layer_mut(t: &mut Timeline, layer: Id) -> Result<&mut Layer, Refused> {
 }
 
 fn add_layer(t: &mut Timeline, above: Option<Id>) {
-    let taken: HashSet<&str> = t.layers.iter().map(|l| l.name.as_str()).collect();
-    let name = (1..).map(|n| format!("Layer {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default();
     let at = above.and_then(|id| place(t, id).ok()).unwrap_or(0);
-    t.layers.insert(at, Arc::new(Layer::new(name)));
+    t.layers.insert(at, Arc::new(Layer::new(layer_name(t))));
+}
+
+fn layer_name(t: &Timeline) -> String {
+    new_name(t, "Layer")
+}
+fn sound_name(t: &Timeline) -> String {
+    new_name(t, "Sound")
+}
+fn new_name(t: &Timeline, kind: &str) -> String {
+    let taken: HashSet<&str> = t.layers.iter().map(|l| l.name.as_str()).collect();
+    (1..).map(|n| format!("{kind} {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default()
 }
 
 // ----- items --------------------------------------------------------------------------------------
@@ -663,7 +773,9 @@ fn new_cel(timeline: &mut Timeline, layer: Id, rate: Rate, frame: i64, hold: i64
     if let Some(m) = &mut tween {
         m.start_later(at - start);
     }
-    let new = Item { tween, ..Item::new(at, len, Kind::Cel(drawing)) };
+    let old = &layer.items[n];
+    let effects = if copy { old.effects.iter().map(|e| e.part(at - start, old.len, old.len)).collect() } else { Vec::new() };
+    let new = Item { tween, effects, ..Item::new(at, len, Kind::Cel(drawing)) };
     let id = new.id;
     if t == start && blocked {
         open_gap(timeline, rate, &[row], end, long);
@@ -678,10 +790,13 @@ const SCENE_HERE: Refused = Refused("There's a scene here. Draw on another layer
 
 const CLIP_HERE: Refused = Refused("There's a clip here. Draw on another layer, or break the clip into frames to draw on it.");
 
+const TITLE_HERE: Refused = Refused("There's a title here. Draw on another layer, or break the title apart to draw on it.");
+
 fn refuse_undrawable(item: &Item) -> Result<(), Refused> {
     match item.kind {
         Kind::Instance(_) => Err(SCENE_HERE),
         Kind::Clip(_) => Err(CLIP_HERE),
+        Kind::Title(_) => Err(TITLE_HERE),
         Kind::Cel(_) | Kind::Group(_) => Ok(()),
     }
 }
@@ -707,6 +822,7 @@ fn drawing_mut(layer: &mut Layer, rate: Rate, frame: i64) -> Result<&mut Arc<Dra
         Kind::Group(cels) => cels.iter_mut().find(|c| c.at <= local && local < c.at + c.len).map(|c| &mut c.drawing).ok_or(EMPTY),
         Kind::Instance(_) => Err(SCENE_HERE),
         Kind::Clip(_) => Err(CLIP_HERE),
+        Kind::Title(_) => Err(TITLE_HERE),
     }
 }
 
@@ -771,7 +887,7 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
         }
     }
     let above = t.layers[top].id;
-    let scene = new_scene(p, Timeline { layers: layers.into_iter().map(|(_, l)| Arc::new(l)).collect() });
+    let scene = new_scene(p, Timeline { layers: layers.into_iter().map(|(_, l)| Arc::new(l)).collect(), ..Timeline::default() });
     let item = Item::new(start, end - start, in_place(p, scene, tween));
     let id = item.id;
     put_free(p.timeline_mut(home).ok_or(GONE)?, rate, above, item)?;
@@ -784,6 +900,7 @@ struct Lifted {
     start: Tick,
     len: Tick,
     tween: Option<Motion>,
+    effects: Vec<Effect>,
 }
 
 /// Takes shapes out of a drawing. A cel with nothing left in it goes too.
@@ -801,7 +918,8 @@ fn lift(l: &mut Layer, rate: Rate, frame: i64, from: &Arc<Drawing>, shapes: &[us
     if let Some(m) = &mut tween {
         m.start_later(cel.at);
     }
-    let lifted = Lifted { drawing: Arc::new(Drawing::new(picked)), start: item.start + cel.at, len: cel.len, tween };
+    let effects = item.effects.iter().map(|e| e.part(cel.at, cel.at + cel.len, item.len)).collect();
+    let lifted = Lifted { drawing: Arc::new(Drawing::new(picked)), start: item.start + cel.at, len: cel.len, tween, effects };
     if rest.is_empty() && from.still().is_none() && matches!(item.kind, Kind::Cel(_)) {
         let old = item.id;
         l.items.retain(|i| i.id != old);
@@ -817,8 +935,8 @@ fn make_scene_of(p: &mut Project, home: Option<Id>, layer: Id, frame: i64, from:
     let l = lift(layer_mut(p.timeline_mut(home).ok_or(GONE)?, layer)?, rate, frame, from, shapes)?;
     let mut inner = Layer::new("Layer 1");
     inner.items.push(Item::new(Tick::ZERO, rate.frame(), Kind::Cel(l.drawing)));
-    let scene = new_scene(p, Timeline { layers: vec![Arc::new(inner)] });
-    let item = Item::new(l.start, l.len, in_place(p, scene, l.tween));
+    let scene = new_scene(p, Timeline { layers: vec![Arc::new(inner)], ..Timeline::default() });
+    let item = Item { effects: l.effects, ..Item::new(l.start, l.len, in_place(p, scene, l.tween)) };
     let id = item.id;
     put_free(p.timeline_mut(home).ok_or(GONE)?, rate, layer, item)?;
     Ok(id)
@@ -937,7 +1055,7 @@ fn tween_shapes(t: &mut Timeline, around: &Around, layer: Id, frame: i64, from: 
     }
     let l = lift(layer_mut(t, layer)?, rate, frame, from, shapes)?;
     let moves = l.tween.as_ref().is_some_and(|m| m.keys.len() > 1);
-    let item = Item { tween: l.tween, ..Item::new(l.start, l.len, Kind::Cel(l.drawing)) };
+    let item = Item { tween: l.tween, effects: l.effects, ..Item::new(l.start, l.len, Kind::Cel(l.drawing)) };
     let (id, end) = (item.id, item.end());
     put_free(t, rate, layer, item)?;
     if moves {
@@ -963,7 +1081,7 @@ fn remove_tween(item: &mut Item, rate: Rate, frame: i64) -> bool {
         match &mut item.kind {
             Kind::Cel(d) => move_to(d),
             Kind::Group(cels) => cels.iter_mut().for_each(|c| move_to(&mut c.drawing)),
-            Kind::Instance(_) | Kind::Clip(_) => {}
+            Kind::Instance(_) | Kind::Clip(_) | Kind::Title(_) => {}
         }
         return true;
     }
@@ -1026,6 +1144,63 @@ fn add_key(t: &mut Timeline, around: &Around, id: Id, frame: i64) -> Result<(), 
     Ok(())
 }
 
+// ----- effects and transitions --------------------------------------------------------------------
+
+fn effects_mut(p: &mut Project, on: Target) -> Result<&mut Vec<Effect>, Refused> {
+    let id = match on {
+        Target::Timeline(which) => return Ok(&mut p.timeline_mut(which).ok_or(GONE)?.effects),
+        Target::Item(id) | Target::Layer(id) => id,
+    };
+    let home = p.home(id).ok_or(GONE)?;
+    let t = p.timeline_mut(home).ok_or(GONE)?;
+    if matches!(on, Target::Item(_)) { Ok(&mut item_mut(t, id)?.effects) } else { Ok(&mut layer_mut(t, id)?.effects) }
+}
+
+fn nth_effect(all: &[Effect], id: Id) -> Result<usize, Refused> {
+    all.iter().position(|e| e.id == id).ok_or(GONE)
+}
+
+fn effect_mut(p: &mut Project, on: Target, id: Id) -> Result<&mut Effect, Refused> {
+    let all = effects_mut(p, on)?;
+    let n = nth_effect(all, id)?;
+    Ok(&mut all[n])
+}
+
+/// Whether an effect can do anything to something. Layers can hold anything, so they take them all.
+fn set_fade(item: &mut Item, edge: Edge, len: Tick) {
+    let len = len.min(item.len).max(Tick::ZERO).seconds() as f32;
+    let (this, other) = if edge == Edge::Start { ("start", "end") } else { ("end", "start") };
+    let any = |_: Tick| true;
+    let n = item.effects.iter().position(|e| e.what == What::Fade && !e.off).unwrap_or_else(|| {
+        let mut e = Effect::new(What::Fade);
+        e.set(other, 0.0, Tick::ZERO, any);
+        item.effects.push(e);
+        item.effects.len() - 1
+    });
+    let e = &mut item.effects[n];
+    e.set(this, len, Tick::ZERO, any);
+    if e.get("start", Tick::ZERO) <= 0.0 && e.get("end", Tick::ZERO) <= 0.0 {
+        item.effects.remove(n);
+    }
+}
+
+fn set_transition(t: &mut Timeline, id: Id, len: Option<Tick>) -> Result<(), Refused> {
+    let start = t.item(id).ok_or(GONE)?.1.start;
+    let touches = |t: &Timeline, id: Id| {
+        t.item(id).is_some_and(|(n, i)| i.start == start && t.layers[n].items.iter().any(|b| b.end() == i.start))
+    };
+    if len.is_some() && !touches(t, id) {
+        return Err(Refused("Put two items right next to each other first, so that one can fade into the other."));
+    }
+    let into = len.filter(|l| *l > Tick::ZERO).map(|len| Transition { what: TransitionKind::Crossfade, len });
+    for other in arrange::linked(t, &[id]) {
+        if touches(t, other) {
+            item_mut(t, other)?.into = into;
+        }
+    }
+    Ok(())
+}
+
 // ----- media --------------------------------------------------------------------------------------
 
 fn around(p: &Project) -> Around {
@@ -1040,16 +1215,17 @@ fn add_media(p: &mut Project, media: &[Media]) {
     }
 }
 
-/// How long an image lasts when it's first placed.
-const IMAGE_SECONDS: i64 = 5;
+/// How long an image or a title lasts when it's first placed.
+const STILL_SECONDS: i64 = 5;
 
 fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (at, skip): (Tick, Tick), onto: Onto) -> Result<Vec<Id>, Refused> {
     let rate = p.rate;
     let mut at = at.max(Tick::ZERO);
     let mut layer = layer;
     let mut made = Vec::new();
+    let mut bottom = Bottom::default();
     for m in media {
-        let len = if m.kind == MediaKind::Image { rate.frames(rate.nearest(Tick(IMAGE_SECONDS * Tick::PER_SECOND)).max(1)) } else { m.len - skip };
+        let len = if m.kind == MediaKind::Image { rate.frames(rate.nearest(Tick(STILL_SECONDS * Tick::PER_SECOND)).max(1)) } else { m.len - skip };
         if len < Clip::SHORTEST {
             return Err(Refused("There's nothing in that file to play."));
         }
@@ -1067,7 +1243,9 @@ fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (a
             let item = Item { link, ..Item::new(at, len, Kind::Clip(clip)) };
             made.push(item.id);
             let first = n == 0;
-            let row = if first {
+            let row = if onto == Onto::Bottom {
+                bottom.row(t, item.sound().map(|s| s.stream))
+            } else if first {
                 if onto == Onto::Insert {
                     open_gap(t, rate, &[place(t, layer)?], at, len);
                 }
@@ -1094,13 +1272,32 @@ fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (a
     Ok(made)
 }
 
-fn overlapping(layer: &Layer, from: Tick, to: Tick) -> impl Iterator<Item = &Item> {
-    layer.items.iter().filter(move |i| i.start < to && from < i.end())
+/// The layers made for things dropped under all the others, which files dropped together share.
+#[derive(Default)]
+struct Bottom {
+    picture: Option<Id>,
+    sounds: Vec<Id>,
 }
 
-fn sound_name(t: &Timeline) -> String {
-    let taken: HashSet<&str> = t.layers.iter().map(|l| l.name.as_str()).collect();
-    (1..).map(|n| format!("Sound {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default()
+impl Bottom {
+    /// The row for a picture, or for a file's nth sound.
+    fn row(&mut self, t: &mut Timeline, sound: Option<usize>) -> usize {
+        let had = if let Some(n) = sound { self.sounds.get(n) } else { self.picture.as_ref() };
+        if let Some(row) = had.and_then(|id| t.layers.iter().position(|l| l.id == *id)) {
+            return row;
+        }
+        let name = if sound.is_some() { sound_name(t) } else { layer_name(t) };
+        let layer = Layer::new(name);
+        // The picture goes above any sounds that came before it.
+        let row = if sound.is_some() { t.layers.len() } else { t.layers.len() - self.sounds.len() };
+        if sound.is_some() { self.sounds.push(layer.id) } else { self.picture = Some(layer.id) }
+        t.layers.insert(row, Arc::new(layer));
+        row
+    }
+}
+
+fn overlapping(layer: &Layer, from: Tick, to: Tick) -> impl Iterator<Item = &Item> {
+    layer.items.iter().filter(move |i| i.start < to && from < i.end())
 }
 
 /// The closest layer below for one of a video's sounds. It only shares a layer with other sounds,
@@ -1122,11 +1319,22 @@ fn row_for_sound(t: &mut Timeline, picture: Id, nth: usize, from: Tick, to: Tick
 fn break_into_frames(t: &mut Timeline, rate: Rate, media: &[Arc<Media>], ids: &[Id]) -> Result<Vec<Id>, Refused> {
     let mut made = Vec::new();
     for layer in &mut t.layers {
-        let breaks = |i: &Item| ids.contains(&i.id) && i.clip().is_some() && i.motion().is_some();
+        let breaks = |i: &Item| ids.contains(&i.id) && (i.title().is_some() || (i.clip().is_some() && i.motion().is_some()));
         if !layer.items.iter().any(breaks) {
             continue;
         }
         for item in Arc::make_mut(layer).items.iter_mut().filter(|i| breaks(i)) {
+            if let Kind::Title(title) = &item.kind {
+                let motion = &title.motion;
+                let (drawing, tween) = if motion.keys.len() > 1 {
+                    (title.drawing().clone(), Some(motion.clone()))
+                } else {
+                    (Arc::new(title.drawing().transformed(&motion.matrix_at(Tick::ZERO))), None)
+                };
+                (item.kind, item.tween) = (Kind::Cel(drawing), tween);
+                made.push(item.id);
+                continue;
+            }
             let (Some(c), Some(motion)) = (item.clip(), item.motion()) else { continue };
             let Some(m) = media.iter().find(|m| m.id == c.media) else { continue };
             let start = rate.round_up(item.start);
@@ -1149,9 +1357,10 @@ fn break_into_frames(t: &mut Timeline, rate: Rate, media: &[Arc<Media>], ids: &[
                 };
                 Kind::Group((0..frames).map(cel).collect())
             };
-            *item = Item { link: item.link, ..Item::new(start, item.end() - start, kind) };
+            let effects = item.effects.iter().map(|e| e.part(start - item.start, item.len, item.len)).collect();
+            *item = Item { link: item.link, into: item.into, effects, ..Item::new(start, item.end() - start, kind) };
             made.push(item.id);
         }
     }
-    if made.is_empty() { Err(Refused("Select a video or image to break it into frames. Sounds can only be split.")) } else { Ok(made) }
+    if made.is_empty() { Err(Refused("Select a video, image or title to break it apart. Sounds can only be split.")) } else { Ok(made) }
 }

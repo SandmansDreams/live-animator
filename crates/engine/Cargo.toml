@@ -11,3 +11,5 @@ serde.workspace = true
 serde_json.workspace = true
 fastrand = "2"
 rusqlite = { version = "0.44", features = ["bundled"] }
+parley = "0.13"
+skrifa = "0.50"

@@ -1,5 +1,7 @@
 //! Media files, and the clips that play them.
 
+use crate::effects::{Effect, What, reach};
+use std::hash::{Hash, Hasher};
 use crate::project::{Id, Item, Kind, Project, Timeline};
 use crate::scene::Motion;
 use crate::time::{Rate, Tick};
@@ -128,7 +130,11 @@ impl Media {
     /// by most of a millisecond, so asking for a picture's exact start could get the one before.
     pub(crate) fn inside_picture(&self, t: Tick) -> Tick {
         match (self.kind, self.rate) {
-            (MediaKind::Video, Some(rate)) => Tick(t.0 + (rate.frame().0 / 4).min(Tick::PER_SECOND / 1000)).min(self.len),
+            (MediaKind::Video, Some(rate)) => {
+                // Past either end, the first or last picture stays.
+                let last = self.len - Tick(rate.frame().0 / 2);
+                Tick(t.0 + (rate.frame().0 / 4).min(Tick::PER_SECOND / 1000)).min(last).max(Tick::ZERO)
+            }
             _ => Tick::ZERO,
         }
     }
@@ -234,6 +240,8 @@ pub struct Heard {
     pub levels: Vec<Level>,
     /// The moment the levels count from. Can be before `start`.
     pub zero: Tick,
+    /// Where it goes first. Straight out if there's none.
+    pub bus: Option<usize>,
 }
 
 impl Heard {
@@ -243,55 +251,166 @@ impl Heard {
     }
 }
 
+/// The sounds playing in some stretch of a timeline, and what they go through on the way out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hearing {
+    pub sounds: Vec<Heard>,
+    /// Outer ones come before the ones that go into them.
+    pub buses: Vec<Bus>,
+}
+
+/// Something with effects or a crossfade that sounds go through: an item, a layer or a timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bus {
+    /// The same for as long as it's the same thing.
+    pub key: u64,
+    /// The bus it goes into, if it isn't one of the outermost.
+    pub into: Option<usize>,
+    /// The ones that change how it sounds, in order.
+    pub effects: Vec<Effect>,
+    /// Nothing comes out of it outside of this.
+    pub start: Tick,
+    pub end: Tick,
+    /// The moment its keyframes count from, and how long it lasts.
+    pub zero: Tick,
+    pub len: Tick,
+    /// When it arrives and leaves, if that's by a crossfade.
+    pub arrives: Option<(Tick, Tick)>,
+    pub leaves: Option<(Tick, Tick)>,
+}
+
+impl Bus {
+    /// What one of its effects multiplies left and right by. `None` for the ones that do more.
+    pub fn gain(&self, effect: &Effect, t: Tick) -> Option<[f32; 2]> {
+        let t = t - self.zero;
+        match effect.what {
+            What::Volume => Some([gain(effect.get("level", t)); 2]),
+            What::Fade => Some([effect.faded(t, self.len); 2]),
+            What::Pan => {
+                let to = effect.get("place", t) / 100.0;
+                Some([(1.0 - to).min(1.0), (1.0 + to).min(1.0)])
+            }
+            _ => None,
+        }
+    }
+    /// The same for its crossfades. The two sides stay equally loud together.
+    pub fn crossfade(&self, t: Tick) -> f32 {
+        let along = |(a, b): (Tick, Tick)| ((t - a).0 as f32 / (b - a).0.max(1) as f32).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+        self.arrives.map_or(1.0, |x| along(x).sin()) * self.leaves.map_or(1.0, |x| along(x).cos())
+    }
+}
+
 /// The other half of [`crate::evaluate`]: what does a timeline sound like between two moments?
 /// Playback and every export use this answer.
-pub fn heard(project: &Project, which: Option<Id>, from: Tick, to: Tick) -> Vec<Heard> {
-    let mut out = Vec::new();
+pub fn heard(project: &Project, which: Option<Id>, from: Tick, to: Tick) -> Hearing {
+    let mut out = Hearing::default();
     if let Some(t) = project.timeline(which) {
-        let all = (Tick(i64::MIN / 4), Tick(i64::MAX / 4));
-        listen(project, t, (from, to), Tick::ZERO, all, 0, &mut out);
+        let inside = Inside { shift: Tick::ZERO, span: (Tick(i64::MIN / 4), Tick(i64::MAX / 4)), bus: None, key: 0, depth: 0 };
+        listen(project, t, (from, to), inside, &mut out);
     }
     out
 }
 
-/// `window` is in the timeline's own time. Adding `shift` turns that into the time everything is
-/// reported in, where only what's inside `span` can be heard.
-fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), shift: Tick, span: (Tick, Tick), depth: usize, out: &mut Vec<Heard>) {
-    if depth > crate::project::DEEPEST {
+/// Where a timeline is within the one being listened to.
+#[derive(Clone, Copy)]
+struct Inside {
+    /// Turns the timeline's own time into the time everything is reported in.
+    shift: Tick,
+    /// Only what's in here can be heard, in the reported time.
+    span: (Tick, Tick),
+    bus: Option<usize>,
+    /// Says which timeline it is, among all the uses of a scene.
+    key: u64,
+    depth: usize,
+}
+
+impl Inside {
+    /// Goes into a bus, if there's anything for one to do.
+    fn enter(self, id: Id, effects: &[Effect], time: (Tick, Tick), fades: [Option<(Tick, Tick)>; 2], out: &mut Hearing) -> Inside {
+        let mut hash = std::hash::DefaultHasher::new();
+        (self.key, id).hash(&mut hash);
+        let key = hash.finish();
+        let inside = Inside { key, ..self };
+        let effects: Vec<Effect> = effects.iter().filter(|e| e.is_heard()).cloned().collect();
+        if effects.is_empty() && fades == [None, None] {
+            return inside;
+        }
+        // Where a looping scene starts over, both ends of it go through the same one.
+        let n = out.buses.iter().position(|b| b.key == key).unwrap_or_else(|| {
+            let [arrives, leaves] = fades;
+            out.buses.push(Bus { key, into: self.bus, effects, start: self.span.0, end: self.span.1, zero: time.0, len: time.1, arrives, leaves });
+            out.buses.len() - 1
+        });
+        let b = &mut out.buses[n];
+        (b.start, b.end) = (b.start.min(self.span.0), b.end.max(self.span.1));
+        Inside { bus: Some(n), ..inside }
+    }
+}
+
+/// `window` is in the timeline's own time.
+fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), inside: Inside, out: &mut Hearing) {
+    if inside.depth > crate::picture::DEEPEST {
         return;
     }
+    let shift = inside.shift;
+    // Its own id doesn't matter, because a scene's instance or nothing at all is around it.
+    let inside = inside.enter(Id(0), &t.effects, (shift, t.end()), [None, None], out);
     for layer in t.layers.iter().filter(|l| !l.hidden) {
-        let first = layer.items.partition_point(|i| i.end() <= window.0);
-        for item in layer.items[first..].iter().take_while(|i| i.start < window.1) {
-            let start = (item.start + shift).max(span.0);
-            let end = (item.end() + shift).min(span.1);
-            if start >= end {
+        let inside = inside.enter(layer.id, &layer.effects, (shift, layer.end()), [None, None], out);
+        // One that has just ended can still be turning into the next.
+        let first = layer.items.partition_point(|i| i.end() <= window.0).saturating_sub(1);
+        for (n, item) in layer.items.iter().enumerate().skip(first) {
+            let half = |n: usize| layer.items.get(n).map_or(Tick::ZERO, |i| reach(n.checked_sub(1).map(|b| &layer.items[b]), i));
+            let (lead, tail) = (half(n), half(n + 1));
+            if item.start - lead >= window.1 {
+                break;
+            }
+            // They only carry on for as long as there's something to hear.
+            let (early, late) = match &item.kind {
+                Kind::Clip(c) => {
+                    let left = project.media(c.media).map_or(Tick::ZERO, |m| m.len - c.media_time(item.len));
+                    (lead.min(c.takes(c.from)), tail.min(c.takes(left)))
+                }
+                Kind::Instance(i) => (lead.min(i.offset), tail),
+                Kind::Cel(_) | Kind::Group(_) | Kind::Title(_) => continue,
+            };
+            let own = (item.start - early.max(Tick::ZERO), item.end() + late.max(Tick::ZERO));
+            let span = ((own.0 + shift).max(inside.span.0), (own.1 + shift).min(inside.span.1));
+            if own.1 <= window.0 || own.0 >= window.1 || span.0 >= span.1 {
                 continue;
             }
+            if matches!(&item.kind, Kind::Clip(c) if c.sound().is_none()) {
+                continue;
+            }
+            let around = |t: Tick, half: Tick| (half > Tick::ZERO).then(|| (t + shift - half, t + shift + half));
+            let fades = [around(item.start, lead), around(item.end(), tail)];
+            let zero = item.start + shift;
+            let inside = Inside { span, ..inside }.enter(item.id, &item.effects, (zero, item.len), fades, out);
             match &item.kind {
                 Kind::Clip(c) => {
                     let Some(s) = c.sound() else { continue };
-                    let zero = item.start + shift;
-                    let from = c.media_time(start - zero);
-                    out.push(Heard { item: item.id, media: c.media, stream: s.stream, start, end, from, speed: c.speed, levels: s.levels.clone(), zero });
+                    let from = c.media_time(span.0 - zero);
+                    let levels = s.levels.clone();
+                    out.sounds.push(Heard { item: item.id, media: c.media, stream: s.stream, start: span.0, end: span.1, from, speed: c.speed, levels, zero, bus: inside.bus });
                 }
                 Kind::Instance(i) => {
                     let Some(scene) = project.scene(i.scene) else { continue };
                     let len = project.scene_len(i.scene);
                     // When the scene's own start would be, in this timeline's time.
                     let began = item.start - i.offset;
-                    let (a, b) = (window.0.max(item.start) - began, window.1.min(item.end()) - began);
+                    let (a, b) = (window.0.max(own.0) - began, window.1.min(own.1) - began);
                     let laps = if i.looping { a.0.div_euclid(len.0)..=(b.0 - 1).div_euclid(len.0) } else { 0..=0 };
                     for lap in laps {
                         let from = Tick(lap * len.0);
                         let shift = shift + began + from;
                         let inner = ((a - from).max(Tick::ZERO), (b - from).min(len));
                         if inner.0 < inner.1 {
-                            listen(project, &scene.timeline, inner, shift, (start.max(shift), end.min(shift + len)), depth + 1, out);
+                            let span = (span.0.max(shift), span.1.min(shift + len));
+                            listen(project, &scene.timeline, inner, Inside { shift, span, depth: inside.depth + 1, ..inside }, out);
                         }
                     }
                 }
-                Kind::Cel(_) | Kind::Group(_) => {}
+                Kind::Cel(_) | Kind::Group(_) | Kind::Title(_) => {}
             }
         }
     }

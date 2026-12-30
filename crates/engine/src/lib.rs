@@ -8,20 +8,25 @@ pub mod clip;
 pub mod command;
 pub mod corners;
 pub mod editor;
+pub mod effects;
 pub mod file;
-
 pub mod palette;
+pub mod picture;
 pub mod playback;
 pub mod project;
 pub mod recovery;
 pub mod scene;
 pub mod settings;
 pub mod time;
+pub mod title;
 
 pub use command::{Change, Command, Done, Edge, Onto, Refused};
 pub use editor::Editor;
-pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Picture, Placed, Project, Shape, Timeline, evaluate, evaluate_in};
+pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
+pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in};
+pub use effects::{Effect, Target, Transition, What};
+pub use title::Title;
 pub use scene::{Ease, Instance, Key, Motion, Place, Scene};
-pub use clip::{Clip, Heard, Level, Media, MediaKind, Part, Sound, Still, heard};
+pub use clip::{Bus, Clip, Heard, Hearing, Level, Media, MediaKind, Part, Sound, Still, heard};
 pub use palette::Swatch;
 pub use time::{Rate, Tick};

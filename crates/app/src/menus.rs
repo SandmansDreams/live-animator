@@ -8,7 +8,7 @@ use engine::{Command, Ease, Id, Item, Motion};
 const TWEENS: &[Action] = &[Action::Tween, Action::TweenWhole, Action::RemoveTween];
 const KEYS: &[Action] = &[Action::AddKey, Action::DeleteKey];
 const INSIDE: &[Action] = &[Action::EditShapes, Action::OpenScene, Action::MakeScene];
-const ARRANGE: &[Action] = &[Action::SplitHere, Action::BreakApart, Action::Group, Action::Ungroup, Action::Link, Action::Unlink];
+const ARRANGE: &[Action] = &[Action::SplitHere, Action::Crossfade, Action::BreakApart, Action::Group, Action::Ungroup, Action::Link, Action::Unlink];
 const EDIT: &[Action] = &[Action::Cut, Action::Copy, Action::Paste, Action::Delete];
 const NOTHING: &[Action] = &[Action::Paste, Action::SelectAll, Action::FitStage];
 

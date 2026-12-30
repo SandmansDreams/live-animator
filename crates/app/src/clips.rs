@@ -151,7 +151,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn drag_volume(&mut self, ui: &Ui, c: &Colors, item: Id, was: &[Level], (point, grabbed): (Option<usize>, Tick), by: Vec2, from: Pos2, area: Rect, m: Map, keys: Modifiers) {
+    pub(crate) fn drag_volume(&mut self, ui: &Ui, item: Id, was: &[Level], (point, grabbed): (Option<usize>, Tick), by: Vec2, from: Pos2, area: Rect, m: Map, keys: Modifiers) {
         let Some(len) = self.settled_timeline().item(item).map(|(_, i)| i.len) else { return };
         let up = |y: f32| level_from((area.bottom() - y) / area.height().max(1.0));
         // From where the line really was, not from where it was grabbed.
@@ -180,16 +180,22 @@ impl App {
             }
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        let paint = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("volume")));
-        let text = paint.layout_no_wrap(in_words(to), FontId::proportional(12.0), c.text);
-        let place = Rect::from_min_size(from + by + vec2(12.0, -22.0), text.size());
-        paint.rect_filled(place.expand(4.0), 3, c.panel);
-        paint.galley(place.min, text, c.text);
+        self.show_by_mouse(ui, from + by, &in_words(to));
         if levels == was {
             self.trying = None;
         } else {
             self.try_out(Command::SetLevels { item, levels });
         }
+    }
+
+    /// Shows a value next to the mouse while it's being dragged.
+    pub(crate) fn show_by_mouse(&self, ui: &Ui, at: Pos2, value: &str) {
+        let c = colors(ui);
+        let paint = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged value")));
+        let text = paint.layout_no_wrap(value.to_owned(), FontId::proportional(12.0), c.text);
+        let place = Rect::from_min_size(at + vec2(12.0, -22.0), text.size());
+        paint.rect_filled(place.expand(4.0), 3, c.panel);
+        paint.galley(place.min, text, c.text);
     }
 
     // ----- menus ----------------------------------------------------------------------------------
@@ -238,15 +244,9 @@ impl App {
                 ui.end_row();
             }
         });
-        let ctx = ui.ctx().clone();
         ui.horizontal_wrapped(|ui| {
             for a in [Action::BreakApart, Action::Unlink] {
-                if self.can(a)
-                    && let Some(e) = crate::actions::ALL.iter().find(|e| e.action == a)
-                    && ui.button(e.name).clicked()
-                {
-                    self.act(a, &ctx);
-                }
+                self.action_button(ui, a);
             }
         });
         if let State::Missing(why) = self.sources.pool.state(clip.media) {

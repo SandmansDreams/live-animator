@@ -204,3 +204,100 @@ fn any_video_plays() {
     picture(&mut w, "any-video");
     assert!(late * 50 < frames && w.state().sources.gaps() == 0);
 }
+
+/// M4's pass mark: a 1080p project full of effects, in picture and sound, still plays in time.
+#[test]
+#[ignore = "needs a long video and the speakers"]
+fn effects_play_in_real_time() {
+    use engine::{Target, What};
+    let Ok(video) = std::env::var("LIVE_ANIMATOR_VIDEO") else { return };
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    w.state_mut().tool = Tool::Select;
+    let layer = w.state().layer;
+    w.state_mut().import(vec![video.into()], To::Timeline { layer, at: Tick::ZERO, onto: engine::Onto::Overwrite });
+    finish_importing(&mut w);
+    if w.state().project().rate.to_string() != "30" {
+        push(&mut w, "Convert the Project to 30 fps");
+    }
+    let run = |w: &mut Window, c: Command| w.state_mut().run(&c);
+    let item = |w: &Window, layer: usize, n: usize| w.state().timeline().layers[layer].items[n].id;
+    // Four cuts, each a crossfade, and each piece with effects of its own.
+    for k in 1..=4 {
+        let last = w.state().timeline().layers[0].items.last().unwrap().id;
+        run(&mut w, Command::Split { items: vec![last], at: seconds(5.0 * f64::from(k)) });
+    }
+    for n in 0..5 {
+        let (picture, sound) = (item(&w, 0, n), item(&w, 1, n));
+        if n > 0 {
+            run(&mut w, Command::SetTransition { item: picture, len: Some(seconds(1.0)) });
+        }
+        for what in [What::Color, What::Blur, What::Position] {
+            run(&mut w, Command::AddEffect { on: vec![Target::Item(picture)], what });
+        }
+        for what in [What::Equalizer, What::Compressor, What::Pan] {
+            run(&mut w, Command::AddEffect { on: vec![Target::Item(sound)], what });
+        }
+        // The blur and the position both keep changing.
+        let effects = w.state().project().effects(Target::Item(picture)).unwrap().to_vec();
+        for (e, key, from, to) in [(1, "size", 0.0, 12.0), (2, "size", 100.0, 110.0)] {
+            let start = n as i64 * 150;
+            let id = effects[e].id;
+            run(&mut w, Command::KeyKnob { on: Target::Item(picture), effect: id, key: key.into(), frame: start, set: true });
+            for (frame, value) in [(start, from), (start + 140, to)] {
+                run(&mut w, Command::SetKnob { on: Target::Item(picture), effect: id, key: key.into(), value, frame });
+            }
+        }
+    }
+    let (pictures, sounds) = (w.state().timeline().layers[0].id, w.state().timeline().layers[1].id);
+    run(&mut w, Command::AddEffect { on: vec![Target::Layer(sounds)], what: What::Reverb });
+    run(&mut w, Command::AddEffect { on: vec![Target::Layer(sounds)], what: What::Volume });
+    let volume = w.state().project().effects(Target::Layer(sounds)).unwrap()[1].id;
+    run(&mut w, Command::SetKnob { on: Target::Layer(sounds), effect: volume, key: "level".into(), value: -40.0, frame: 0 });
+    run(&mut w, Command::AddEffect { on: vec![Target::Layer(pictures)], what: What::Color });
+    for what in [What::Glow, What::Grain, What::Vignette] {
+        run(&mut w, Command::AddEffect { on: vec![Target::Timeline(None)], what });
+    }
+    let words = engine::title::Words { paint: engine::Paint::Color(engine::Color::WHITE), ..engine::title::Words::new("Pass mark", 160.0) };
+    run(&mut w, Command::AddLayer { above: Some(pictures) });
+    let top = w.state().timeline().layers[0].id;
+    run(&mut w, Command::PlaceTitle { layer: top, frame: 30, at: point(960.0, 800.0), words });
+    let title = w.state().selection[0];
+    run(&mut w, Command::AddEffect { on: vec![Target::Item(title)], what: What::Fade });
+    w.state_mut().go_to(150);
+    for _ in 0..100 {
+        w.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    picture(&mut w, "pass-mark-effects");
+
+    w.state_mut().go_to(0);
+    w.run_steps(5);
+    w.state_mut().silent = false;
+    w.state_mut().play();
+    let began = Instant::now();
+    let (mut frames, mut late, mut skipped, mut last) = (0, 0, 0, -1);
+    let mut spent = Vec::new();
+    while began.elapsed().as_secs_f64() < 24.0 {
+        let t = Instant::now();
+        w.step();
+        spent.push(t.elapsed().as_secs_f64() * 1000.0);
+        let a = w.state();
+        if a.frame() != last {
+            skipped += (a.frame() - last - 1).max(0);
+            last = a.frame();
+            frames += 1;
+            let p = evaluate(a.project(), a.playhead);
+            let ready = p.drawings.iter().filter_map(|d| d.drawing.still()).all(|s| a.sources.frames.get((s.media, s.at)).is_some());
+            late += i32::from(!ready);
+        }
+        std::thread::sleep(Duration::from_micros(16_600).saturating_sub(t.elapsed()));
+    }
+    let went = w.state().playhead.seconds();
+    spent.sort_by(f64::total_cmp);
+    println!("played {went:.2} s in {:.2} s: {frames} frames, {skipped} skipped, {late} not ready in time", began.elapsed().as_secs_f64());
+    println!("each redraw took {:.1} ms, 99 % under {:.1} ms, worst {:.1} ms", spent[spent.len() / 2], spent[spent.len() * 99 / 100], spent[spent.len() - 1]);
+    println!("{} gaps in the sound, {} MB of pictures", w.state().sources.gaps(), w.state().sources.frames.bytes() >> 20);
+    w.state_mut().stop();
+    assert!(late * 50 < frames && skipped * 50 < i64::from(frames) && w.state().sources.gaps() == 0);
+}

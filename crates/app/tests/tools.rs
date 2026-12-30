@@ -128,6 +128,31 @@ fn the_selection_can_be_scaled_and_turned() {
     // The right side, pulled to twice the width. The left side stays.
     drag_stage(&mut w, (800.0, 450.0), (900.0, 450.0), Modifiers::NONE);
     assert_eq!((at(&w, 710.0, 450.0), at(&w, 890.0, 450.0), at(&w, 910.0, 450.0)), (blue(), blue(), orange()));
+    key(&mut w, CMD, Key::Z);
+    // With Option held it grows both ways from its center, and letting go of Option changes that.
+    click_stage(&mut w, 720.0, 430.0);
+    let (from, to) = (on_stage(&w, 800.0, 450.0), on_stage(&w, 850.0, 450.0));
+    let alt = |w: &mut Window, held: Modifiers| {
+        w.input_mut().events.push(Event::ModifiersChanged(held));
+        w.run_steps(2);
+        let d = w.state().timeline().layers.iter().flat_map(|l| &l.items).find_map(|i| if let engine::Kind::Cel(d) = &i.kind { Some(d.clone()) } else { None }).unwrap();
+        let color = |x: f32| engine::art::hit(d.shapes(), geom::Vec2::new(x, 450.0), 1.0).map(|n| d.shapes()[n].paint);
+        (color(660.0) == blue(), color(840.0) == blue())
+    };
+    press(&mut w, from, to, Modifiers::NONE);
+    assert_eq!(alt(&mut w, Modifiers::NONE), (false, true));
+    assert_eq!(alt(&mut w, Modifiers::ALT), (true, true));
+    picture(&mut w, "scale-center");
+    assert_eq!(alt(&mut w, Modifiers::NONE), (false, true));
+    assert_eq!(alt(&mut w, Modifiers::ALT), (true, true));
+    button(&mut w, to, false, Modifiers::ALT);
+    w.state_mut().finish_merging();
+    assert_eq!((at(&w, 660.0, 450.0), at(&w, 840.0, 450.0), at(&w, 640.0, 450.0), at(&w, 860.0, 450.0)), (blue(), blue(), orange(), orange()));
+    key(&mut w, Modifiers::NONE, Key::Escape);
+    key(&mut w, CMD, Key::Z);
+    w.run_steps(30);
+    click_stage(&mut w, 720.0, 430.0);
+    drag_stage(&mut w, (800.0, 450.0), (900.0, 450.0), Modifiers::NONE);
     // A quarter turn, by the handle above it.
     let top = on_stage(&w, 800.0, 400.0) - vec2(0.0, 22.0);
     let right = on_stage(&w, 900.0, 450.0) + vec2(30.0, 0.0);
