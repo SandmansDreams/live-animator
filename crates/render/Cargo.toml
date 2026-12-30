@@ -1,0 +1,11 @@
+[package]
+name = "render"
+description = "Turns a picture from the engine into pixels"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+geom.workspace = true
+vello = "0.12"

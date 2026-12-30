@@ -1,0 +1,160 @@
+//! Project files. A project file is an SQLite database: the project's structure as text in one
+//! row, and each drawing in a row of its own.
+
+use crate::project::{Art, Drawing, Id, Project};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const EXTENSION: &str = "live";
+/// Marks an SQLite file as ours ("Live").
+const OURS: i32 = 0x4C69_7665;
+/// Goes up whenever the format changes. [`upgrade`] brings older files up to date.
+const VERSION: i32 = 1;
+
+#[derive(Debug)]
+pub enum Error {
+    NotOurs,
+    TooNew,
+    Damaged(String),
+    Disk(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotOurs => write!(f, "This isn't a Live Animator project."),
+            Error::TooNew => write!(f, "This project was made with a newer version of Live Animator."),
+            Error::Damaged(why) => write!(f, "This project is damaged and can't be opened. ({why})"),
+            Error::Disk(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Error {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::NotADatabase) => Error::NotOurs,
+            Some(rusqlite::ErrorCode::DatabaseCorrupt) => Error::Damaged(e.to_string()),
+            _ => Error::Disk(e.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::Disk(e.to_string())
+    }
+}
+
+/// A database holding one project, open for writing.
+pub(crate) struct Store {
+    pub(crate) db: Connection,
+    /// Drawings already in the file. They never change, so they're only written once.
+    written: HashSet<Id>,
+}
+
+impl Store {
+    pub(crate) fn create(path: &Path) -> Result<Store, Error> {
+        let db = Connection::open(path)?;
+        db.pragma_update(None, "application_id", OURS)?;
+        db.pragma_update(None, "user_version", VERSION)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS project (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS drawing (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+        )?;
+        Ok(Store { db, written: HashSet::new() })
+    }
+
+    pub(crate) fn write(&mut self, project: &Project) -> Result<(), Error> {
+        let tx = self.db.transaction()?;
+        let mut used = HashSet::new();
+        let mut added = Vec::new();
+        for d in project.drawings() {
+            if used.insert(d.id) && !self.written.contains(&d.id) {
+                tx.execute("INSERT OR REPLACE INTO drawing (id, body) VALUES (?1, ?2)", params![d.id.0, text(&d.art)?])?;
+                added.push(d.id);
+            }
+        }
+        let gone: Vec<Id> = self.written.difference(&used).copied().collect();
+        for id in &gone {
+            tx.execute("DELETE FROM drawing WHERE id = ?1", [id.0])?;
+        }
+        tx.execute("INSERT OR REPLACE INTO project (id, body) VALUES (1, ?1)", [text(project)?])?;
+        tx.commit()?;
+        self.written.extend(added);
+        for id in gone {
+            self.written.remove(&id);
+        }
+        Ok(())
+    }
+}
+
+fn text(v: &impl serde::Serialize) -> Result<String, Error> {
+    serde_json::to_string(v).map_err(|e| Error::Disk(e.to_string()))
+}
+
+pub(crate) fn read(db: &Connection) -> Result<Project, Error> {
+    let ours: i32 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if ours != OURS {
+        return Err(Error::NotOurs);
+    }
+    if version > VERSION {
+        return Err(Error::TooNew);
+    }
+    let damaged = |e: serde_json::Error| Error::Damaged(e.to_string());
+    let body: Option<String> = db.query_row("SELECT body FROM project WHERE id = 1", [], |r| r.get(0)).optional()?;
+    let body = body.ok_or_else(|| Error::Damaged("it's empty".into()))?;
+    let body = upgrade(version, serde_json::from_str(&body).map_err(damaged)?);
+    let mut project: Project = serde_json::from_value(body).map_err(damaged)?;
+
+    let mut drawings: HashMap<Id, Arc<Drawing>> = HashMap::new();
+    let mut rows = db.prepare("SELECT id, body FROM drawing")?;
+    for row in rows.query_map([], |r| Ok((Id(r.get(0)?), r.get::<_, String>(1)?)))? {
+        let (id, body) = row?;
+        let art: Art = serde_json::from_str(&body).map_err(damaged)?;
+        drawings.insert(id, Arc::new(Drawing { id, art }));
+    }
+    for d in project.drawings_mut() {
+        *d = drawings.get(&d.id).cloned().ok_or_else(|| Error::Damaged("a drawing is missing".into()))?;
+    }
+    Ok(project)
+}
+
+/// Brings an older project's structure up to date, one version at a time.
+fn upgrade(_from: i32, body: serde_json::Value) -> serde_json::Value {
+    body
+}
+
+pub fn open(path: &Path) -> Result<Project, Error> {
+    if !path.is_file() {
+        return Err(Error::Disk(format!("{} isn't there any more.", path.display())));
+    }
+    read(&Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
+}
+
+/// Writes a complete new file next to the old one, then swaps them. If anything goes wrong
+/// partway, the old file is untouched.
+pub fn save(project: &Project, path: &Path) -> Result<(), Error> {
+    let part = beside(path);
+    let result = write_whole(project, &part).and_then(|()| Ok(std::fs::rename(&part, path)?));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
+fn beside(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{:08x}.part", fastrand::u32(..)))
+}
+
+fn write_whole(project: &Project, part: &Path) -> Result<(), Error> {
+    let mut store = Store::create(part)?;
+    store.write(project)?;
+    store.db.close().map_err(|(_, e)| Error::from(e))?;
+    std::fs::File::open(part)?.sync_all()?;
+    Ok(())
+}

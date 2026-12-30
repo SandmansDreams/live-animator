@@ -98,8 +98,9 @@ The stage can fill the whole screen. When a scene is too heavy to play smoothly,
 | Interface | egui | Works on your Mac |
 | GPU | wgpu | Works on your Mac |
 | Vector drawing | Vello (compute version) | Fastest tested. Its developers call it experimental |
-| Flash-style drawing | AniCraft's geometry code | Free to reuse. Not yet tried in our app |
-| Video, audio and `.fla` files | craft-libs, from the same team | Builds on your Mac. Not yet tested on real files |
+| Flash-style drawing | AniCraft's geometry code | Free to reuse. Works in our own project ([M0](docs/research/m0-results.md)) |
+| Video and audio files | FilmCraft's decoding code, from the same team | Uses the system's hardware decoder, with a pure Rust fallback. Passed M0 on generated files |
+| `.fla` files | craft-libs, from the same team | Builds on your Mac. Not yet tested on real files |
 | Audio effects | craft-libs `audio-dsp` | Not yet tried |
 | Audio output | cpal | Not yet tried |
 | Pen pressure | craft-libs `tablet` | Not yet tried |
@@ -122,7 +123,7 @@ craft-libs is young and changes daily, so we lock it to one exact version and up
 
 1. **One question drives everything:** what does the project look like and sound like at time T? The stage, playback and every export use the same answer.
 2. **Time is a whole number**, never decimal seconds. We use 254,016,000,000 ticks per second, as craft-libs does. It divides evenly into every common frame rate and audio rate. Cels are also locked to whole frames.
-3. **Audio keeps the time.** During playback the picture follows the audio, and drops a frame if it falls behind.
+3. **Audio keeps the time.** During playback the picture follows the audio, and drops a frame if it falls behind. It never depends on the window redrawing, because the system stops that when the window is covered.
 4. **Every change is a named command.** Undo, shortcuts, menus and later scripting all use the same list. One drag is one undo step.
 5. **Undo keeps snapshots that share unchanged parts**, not full copies.
 6. **Decoded video has a fixed memory budget.** FilmCraft once used 12 GB on twelve clips by skipping this.
@@ -172,30 +173,33 @@ Each ends with something you can try. **We stop and talk if a pass mark fails.**
 
 Throwaway tests, before anything is built on them.
 
-- [ ] Play a real 1080p phone or camera video with sound for five minutes
-- [ ] Jump around inside it
-- [ ] Draw vector shapes over it with Vello, including a mask and a blur
-- [ ] Pull AniCraft's geometry code into our own project
+- [x] Play a 1080p video with sound for five minutes (generated file)
+- [ ] Play a real phone or camera video
+- [x] Jump around inside it
+- [x] Draw vector shapes over it with Vello, including a mask and a blur
+- [x] Pull AniCraft's geometry code into our own project
 
 **Pass:** 1080p plays at full speed, audio and picture stay within one frame of each other, and jumping feels immediate.
+
+**Result:** passed, except that a real camera file is still to be tried. See [M0 results](docs/research/m0-results.md).
 
 **If it fails:** use the system's own video decoders, or FFmpeg as an LGPL library. If Vello can't do masks or effects, use Vello GPU, which is slower but did draw masks correctly.
 
 ### M1. Window, timeline and saving
 
-- [ ] The window layout, in dark and light
-- [ ] Layers and cels: add, move, resize, delete, group and ungroup
-- [ ] Hide layers
-- [ ] Playback, scrubbing and full screen
-- [ ] Commands, undo, settings
-- [ ] Save, open, autosave and crash recovery
+- [x] The window layout, in dark and light
+- [x] Layers and cels: add, move, resize, delete, group and ungroup
+- [x] Hide layers
+- [x] Playback, scrubbing and full screen
+- [x] Commands, undo, settings
+- [x] Save, open, autosave and crash recovery
 
-**Pass:** force-quitting the app loses no more than a few seconds of work.
+**Pass:** force-quitting the app loses no more than a few seconds of work. Passed: the whole app, killed while drawing, got back all but the last half second.
 
 ### M2. Drawing and animation
 
 - [ ] Select, brush, eraser, line, rectangle, oval, paint bucket
-- [ ] Shapes that merge and cut, with swatches and locked swatches
+- [ ] Shapes that merge and cut, with swatches and locked swatches. Merging runs in the background, only with the shapes a stroke touches
 - [ ] Pressure from Wacom and Huion tablets
 - [ ] Onion skin
 - [ ] Scenes: make one from a selection, place it, loop it, nest it, and open it in place or in its own timeline
@@ -285,7 +289,7 @@ We'll place these after M6, using what your friends ask for.
 | Risk | What we do about it |
 |---|---|
 | **It's two big apps in one** | Keep both halves basic until M6. Use the cut list |
-| **Video playback in Rust is untested** | M0 comes first and has fallbacks |
+| **Real camera files may behave differently** | Generated files passed M0. Try real ones before M3, with a pure Rust decoder and FFmpeg as fallbacks |
 | **craft-libs or Vello changes or breaks** | Lock versions, and keep each behind our own small interface |
 | **AniCraft's team also makes FilmCraft, a video editor** | They could combine the two. Our answer is one timeline and better audio, tested early with real animators |
 | **egui feels limiting** | The interface holds no project data, so it can be replaced |

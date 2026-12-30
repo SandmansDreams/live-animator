@@ -1,0 +1,21 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use eframe::egui;
+use live_animator::{App, Folders};
+
+fn main() -> eframe::Result {
+    let folders = Folders::standard();
+    // A project can be given on the command line.
+    let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("Live Animator").with_inner_size([1360.0, 860.0]).with_min_inner_size([760.0, 480.0]),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            // The standard menu's Quit closes the app without asking about unsaved work.
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native("Live Animator", options, Box::new(|cc| Ok(Box::new(App::new(cc, folders, file)))))
+}

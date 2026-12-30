@@ -1,0 +1,14 @@
+[package]
+name = "geom"
+description = "Curves and Flash-style merge drawing. Taken from AniCraft; see THIRD_PARTY.md"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde.workspace = true
+i_overlay = { version = "9.2", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

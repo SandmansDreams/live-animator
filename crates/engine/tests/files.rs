@@ -1,0 +1,217 @@
+use engine::project::Paint;
+use engine::recovery::{self, Autosave};
+use engine::settings::{self, Value, Values};
+use engine::*;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command as Process, Stdio};
+use std::time::{Duration, Instant};
+
+fn folder() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("live-animator-test-{:x}", fastrand::u64(..)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+fn drawn(n: usize) -> Editor {
+    let mut e = Editor::new(Project::new(Rate::new(30_000, 1001).unwrap(), (1280, 720)));
+    for k in 0..n {
+        add(&mut e, k);
+    }
+    e
+}
+fn add(e: &mut Editor, k: usize) {
+    let layer = e.project().main.layers[0].id;
+    let shape = Shape { path: geom::Path::ellipse(k as f32 * 1.1, 2.7, 30.3, 0.1), paint: Paint::Color(Color([k as u8, 2, 3, 200])) };
+    e.run(&Command::AddShape { layer, frame: k as i64, hold: 1, shape }).unwrap();
+}
+/// Equal in every detail, artwork included.
+fn same(a: &Project, b: &Project) -> bool {
+    a == b && a.drawings().zip(b.drawings()).all(|(a, b)| a.art == b.art)
+}
+fn wait(what: &str, mut until: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !until() {
+        assert!(began.elapsed() < Duration::from_secs(10), "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn files(dir: &PathBuf) -> usize {
+    std::fs::read_dir(dir).map_or(0, |d| d.count())
+}
+
+#[test]
+fn a_saved_project_opens_the_same() {
+    let dir = folder();
+    let path = dir.join("Test.live");
+    let mut e = drawn(20);
+    let ids: Vec<Id> = e.project().main.layers[0].items[3..8].iter().map(|i| i.id).collect();
+    e.run(&Command::Group(ids)).unwrap();
+    e.run(&Command::SetSetting { key: settings::LOOP.into(), value: Some(Value::Toggle(false)) }).unwrap();
+    file::save(e.project(), &path).unwrap();
+    assert!(same(&file::open(&path).unwrap(), e.project()));
+    // Again over the top, and nothing extra left lying around.
+    e.undo();
+    file::save(e.project(), &path).unwrap();
+    assert!(same(&file::open(&path).unwrap(), e.project()));
+    assert_eq!(files(&dir), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn other_files_are_turned_away() {
+    let dir = folder();
+    let path = dir.join("Test.live");
+    assert!(matches!(file::open(&path), Err(file::Error::Disk(_))));
+    std::fs::write(&path, b"not a project, just some text that is long enough to look like a file".repeat(20)).unwrap();
+    assert!(matches!(file::open(&path), Err(file::Error::NotOurs)));
+    file::save(drawn(1).project(), &path).unwrap();
+    // The format version sits at byte 60 of an SQLite file.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[60..64].copy_from_slice(&99u32.to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    assert!(matches!(file::open(&path), Err(file::Error::TooNew)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_file_alone() {
+    let dir = folder();
+    let path = dir.join("Test.live");
+    let e = drawn(2);
+    file::save(e.project(), &path).unwrap();
+    assert!(file::save(drawn(5).project(), &dir.join("missing/Test.live")).is_err());
+    assert!(same(&file::open(&path).unwrap(), e.project()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recovery_files_come_and_go() {
+    let dir = folder();
+    let mut e = drawn(3);
+    let auto = Autosave::start(&dir);
+    auto.changed(e.project().clone(), None);
+    wait("the first autosave", || files(&dir) > 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(recovery::find(&dir).is_empty(), "an open project was offered for recovery");
+    auto.saved();
+    wait("the recovery file to go after saving", || files(&dir) == 0);
+    add(&mut e, 3);
+    auto.changed(e.project().clone(), None);
+    wait("autosave to start again", || files(&dir) > 0);
+    auto.finish();
+    assert_eq!(files(&dir), 0, "closing properly left a recovery file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn going_down_without_closing_keeps_the_last_change() {
+    let dir = folder();
+    let mut e = drawn(1);
+    let auto = Autosave::start(&dir);
+    for k in 1..30 {
+        add(&mut e, k);
+        auto.changed(e.project().clone(), None);
+    }
+    drop(auto);
+    let found = recovery::find(&dir);
+    assert!(same(&found[0].open().unwrap(), e.project()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn autosave_reports_problems_and_keeps_trying() {
+    let dir = folder();
+    let inside = dir.join("blocked");
+    std::fs::write(&inside, "a file where the folder should go").unwrap();
+    let auto = Autosave::start(&inside);
+    auto.changed(drawn(1).project().clone(), None);
+    wait("the problem to be reported", || auto.problem().is_some());
+    std::fs::remove_file(&inside).unwrap();
+    wait("autosave to recover by itself", || auto.problem().is_none());
+    auto.finish();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Not a test of its own: the other half of the one below, run as a separate process.
+#[test]
+fn child_edits_until_killed() {
+    let Ok(dir) = std::env::var("LIVE_ANIMATOR_KILL_TEST") else { return };
+    let auto = Autosave::start(dir.as_ref());
+    let mut e = drawn(0);
+    for k in 0..100_000 {
+        add(&mut e, k);
+        auto.changed(e.project().clone(), Some("/somewhere/My Cartoon.live".into()));
+        println!("\nedit {}", k + 1);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// M1's pass mark: force-quitting loses no more than a few seconds of work.
+#[test]
+fn a_force_quit_loses_almost_nothing() {
+    let runs: Vec<_> = (0..8)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let dir = folder();
+                let me = std::env::current_exe().unwrap();
+                let mut child = Process::new(me)
+                    .args(["child_edits_until_killed", "--exact", "--nocapture"])
+                    .env("LIVE_ANIMATOR_KILL_TEST", &dir)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+                let stop = Instant::now() + Duration::from_millis(1700 + n * 137);
+                let mut edits: Vec<Instant> = Vec::new();
+                while Instant::now() < stop {
+                    let line = lines.next().unwrap().unwrap();
+                    if line.starts_with("edit ") {
+                        edits.push(Instant::now());
+                    }
+                }
+                child.kill().unwrap(); // SIGKILL: no chance to tidy up
+                child.wait().unwrap();
+                let killed = Instant::now();
+                let found = recovery::find(&dir);
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].name(), "My Cartoon");
+                let project = found[0].open().unwrap();
+                let kept = project.main.layers[0].items.len();
+                assert!(kept > 0 && project.drawings().all(|d| d.shapes().len() == 1), "recovered a broken project");
+                let lost = edits.get(kept).map_or(0.0, |t| (killed - *t).as_secs_f64());
+                found[0].clone().discard();
+                assert!(recovery::find(&dir).is_empty());
+                std::fs::remove_dir_all(dir).unwrap();
+                (edits.len(), kept, lost)
+            })
+        })
+        .collect();
+    for r in runs {
+        let (made, kept, lost) = r.join().unwrap();
+        println!("made {made} edits, got back {kept}, lost {lost:.2} s");
+        assert!(lost < 2.0);
+    }
+}
+
+#[test]
+fn settings_fall_through_project_user_default() {
+    let (mut project, mut user) = (Values::new(), Values::new());
+    assert_eq!(settings::number(settings::HOLD, &project, &user), 1);
+    user.insert(settings::HOLD.into(), Value::Number(3));
+    assert_eq!(settings::number(settings::HOLD, &project, &user), 3);
+    project.insert(settings::HOLD.into(), Value::Number(2));
+    assert_eq!(settings::number(settings::HOLD, &project, &user), 2);
+    project.insert(settings::HOLD.into(), Value::Number(-5));
+    assert_eq!(settings::number(settings::HOLD, &project, &user), 3);
+    project.insert(settings::THEME.into(), Value::Text("light".into()));
+    assert_eq!(settings::get(settings::THEME, &project, &user), Value::Text("system".into()));
+    for s in settings::ALL {
+        assert!(s.accepts(&s.default()), "{} has a default it wouldn't accept", s.key);
+    }
+    let dir = folder();
+    let path = dir.join("deeper/settings.json");
+    settings::save(&path, &user).unwrap();
+    assert_eq!(settings::load(&path), user);
+    std::fs::remove_dir_all(dir).unwrap();
+}
