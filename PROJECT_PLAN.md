@@ -140,7 +140,7 @@ Project
 └─ main timeline
    └─ layers, each with effects, and able to be hidden or frozen
       └─ items, each with a start, a length, effects and an optional link
-         ├─ cel:         a drawing held for N frames, with an optional tween
+         ├─ cel:         a drawing held for N frames
          ├─ frame group: cels that move together
          ├─ instance:    which scene it shows
          └─ clip:        which media it plays, and where to start in it
@@ -198,14 +198,17 @@ Throwaway tests, before anything is built on them.
 
 ### M2. Drawing and animation
 
-- [ ] Select, brush, eraser, line, rectangle, oval, paint bucket
-- [ ] Shapes that merge and cut, with swatches and locked swatches. Merging runs in the background, only with the shapes a stroke touches
-- [ ] Pressure from Wacom and Huion tablets
-- [ ] Onion skin
-- [ ] Scenes: make one from a selection, place it, loop it, nest it, and open it in place or in its own timeline
-- [ ] Motion tweens
+- [x] Select, brush, eraser, line, rectangle, oval, paint bucket
+- [x] Shapes that merge and cut, with swatches and locked swatches. Merging runs in the background, only with the shapes a stroke touches
+- [x] Dragging points: they snap and join to other points and lines, and curves that line up become one
+- [ ] Pressure from Wacom and Huion tablets. Built, but not yet tried with a real tablet
+- [x] Onion skin
+- [x] Scenes: make one from a selection, place it, loop it, nest it, and open it in place or in its own timeline
+- [x] Motion tweens
 
 **Pass:** you can animate a bouncing ball and a simple walk cycle, and it feels good to draw with. This is also where we judge egui.
+
+**So far:** automatic tests made both animations using only the mouse and keyboard. On a drawing with 1,900 shapes, each pen movement took about 2 ms. How it feels to draw with is for a person to say.
 
 ### M3. Video and audio
 

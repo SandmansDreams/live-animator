@@ -636,6 +636,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-appkit"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a69b65ca77a0aa437159b80dd63e21fbedf9aee0#a69b65ca77a0aa437159b80dd63e21fbedf9aee0"
+dependencies = [
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+]
+
+[[package]]
+name = "craft-tablet"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a69b65ca77a0aa437159b80dd63e21fbedf9aee0#a69b65ca77a0aa437159b80dd63e21fbedf9aee0"
+dependencies = [
+ "craft-appkit",
+ "craft-win32",
+ "log",
+ "raw-window-handle",
+ "x11rb",
+]
+
+[[package]]
+name = "craft-win32"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a69b65ca77a0aa437159b80dd63e21fbedf9aee0#a69b65ca77a0aa437159b80dd63e21fbedf9aee0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winsafe",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1774,11 +1811,14 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 name = "live-animator"
 version = "0.1.0"
 dependencies = [
+ "craft-tablet",
  "directories",
  "eframe",
  "egui_kittest",
  "engine",
+ "fastrand",
  "geom",
+ "image",
  "render",
  "rfd",
  "serde_json",
@@ -2108,6 +2148,15 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-contacts",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -4131,6 +4180,12 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "wl-clipboard-rs"

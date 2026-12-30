@@ -1,92 +1,24 @@
 //! Drives the whole app with a mouse and keyboard, without a window on screen.
 
-use eframe::egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+mod kit;
+
+use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use engine::recovery::Autosave;
 use engine::settings::{self, Value};
 use engine::{Command, Id, Kind, Tick, evaluate};
+use kit::*;
 use live_animator::{Action, App, Folders};
 use std::time::{Duration, Instant};
-
-type Window = Harness<'static, App>;
-
-fn folder() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
-}
-fn window(dir: &tempfile::TempDir, theme: &str) -> Window {
-    let folders = Folders::inside(dir.path());
-    if !folders.settings.exists() {
-        settings::save(&folders.settings, &[(settings::THEME.to_owned(), Value::Text(theme.into()))].into()).unwrap();
-    }
-    let mut w = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(40).with_step_dt(1.0 / 60.0).wgpu().build_eframe(|cc| App::new(cc, folders, None));
-    // The test kit picks its own theme after starting the app. Do what a real launch leaves in place.
-    let preference = if theme == "light" { eframe::egui::Theme::Light } else { eframe::egui::Theme::Dark };
-    w.ctx.set_theme(preference);
-    w.run_steps(4);
-    w
-}
-/// Saves what the window looks like, for a person to check.
-fn picture(w: &mut Window, name: &str) {
-    let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/pictures");
-    std::fs::create_dir_all(out).unwrap();
-    w.render().unwrap().save(format!("{out}/{name}.png")).unwrap();
-}
-/// Each cel or group on a layer as (first frame, frames).
-fn spans(w: &Window, layer: usize) -> Vec<(i64, i64)> {
-    let p = w.state().project();
-    p.main.layers[layer].items.iter().map(|i| (p.rate.frame_at(i.start), p.rate.frame_at(i.len))).collect()
-}
-fn find(w: &Window, label: &str) -> Rect {
-    w.get_by_label(label).rect()
-}
-fn button(w: &mut Window, at: Pos2, down: bool, modifiers: Modifiers) {
-    w.input_mut().events.push(eframe::egui::Event::PointerMoved(at));
-    w.input_mut().events.push(eframe::egui::Event::ModifiersChanged(modifiers));
-    w.input_mut().events.push(eframe::egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: down, modifiers });
-    w.step();
-    w.step();
-}
-fn click(w: &mut Window, at: Pos2) {
-    button(w, at, true, Modifiers::NONE);
-    button(w, at, false, Modifiers::NONE);
-    // Long enough that the next click isn't a double click.
-    w.run_steps(40);
-}
-fn press(w: &mut Window, from: Pos2, to: Pos2, modifiers: Modifiers) {
-    button(w, from, true, modifiers);
-    for k in 1..=6 {
-        w.input_mut().events.push(eframe::egui::Event::PointerMoved(from.lerp(to, k as f32 / 6.0)));
-        w.step();
-    }
-}
-fn drag(w: &mut Window, from: Pos2, to: Pos2, modifiers: Modifiers) {
-    press(w, from, to, modifiers);
-    button(w, to, false, modifiers);
-    w.input_mut().events.push(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
-    w.run_steps(40);
-}
-fn key(w: &mut Window, modifiers: Modifiers, k: Key) {
-    w.key_press_modifiers(modifiers, k);
-    w.run_steps(3);
-}
-const CMD: Modifiers = Modifiers::COMMAND;
-/// Points per frame at the zoom the app starts with.
-const FRAME: f32 = 14.0;
-
-fn draw_square(w: &mut Window, x: f32, y: f32) {
-    let s = find(w, "Stage");
-    click(w, s.center() + vec2(x, y));
-}
 
 #[test]
 fn drawing_undoing_and_redoing() {
     let dir = folder();
     let mut w = window(&dir, "dark");
-    key(&mut w, Modifiers::NONE, Key::P);
     draw_square(&mut w, 0.0, 0.0);
     assert_eq!(spans(&w, 0), [(0, 1)]);
     let shown = evaluate(w.state().project(), Tick::ZERO);
-    let b = shown.drawings[0].shapes()[0].path.bounds();
+    let b = shown.drawings[0].drawing.shapes()[0].path.bounds();
     let middle = ((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
     assert!((middle.0 - 960.0).abs() < 2.0 && (middle.1 - 540.0).abs() < 2.0, "the square landed at {middle:?}");
     // The color really reaches the screen.
@@ -192,12 +124,11 @@ fn layers_can_be_added_moved_hidden_and_renamed() {
 fn groups_close_when_zoomed_out_and_cels_do_not() {
     let dir = folder();
     let mut w = window(&dir, "dark");
-    key(&mut w, Modifiers::NONE, Key::P);
     for k in 0..12 {
         if k > 0 {
             key(&mut w, Modifiers::NONE, Key::N);
         }
-        draw_square(&mut w, -250.0 + 45.0 * k as f32, 0.0);
+        draw_square(&mut w, -650.0 + 118.0 * k as f32, 0.0);
     }
     key(&mut w, CMD, Key::L);
     let ctx = w.ctx.clone();
@@ -356,7 +287,7 @@ fn a_big_project_stays_quick() {
         let mut layer = engine::Layer::new(format!("Layer {}", l + 1));
         for f in 0..1000 {
             let path = geom::Path::ellipse((f % 90) as f32 * 20.0, l as f32 * 30.0, 40.0, 25.0);
-            let drawing = engine::Drawing::new(vec![engine::Shape { path, paint }]);
+            let drawing = engine::Drawing::new(vec![engine::Shape::fill(path, paint)]);
             layer.items.push(engine::Item { id: Id::new(), start: rate.frames(f), len: rate.frame(), kind: Kind::Cel(drawing.into()) });
         }
         main.layers.push(layer.into());
@@ -390,7 +321,6 @@ fn child_draws_until_killed() {
     let Ok(dir) = std::env::var("LIVE_ANIMATOR_KILL_TEST") else { return };
     let mut w = Harness::builder().with_size(vec2(1280.0, 800.0)).wgpu().build_eframe(|cc| App::new(cc, Folders::inside(dir.as_ref()), None));
     w.run_steps(4);
-    key(&mut w, Modifiers::NONE, Key::P);
     for k in 1..100_000 {
         if k > 1 {
             key(&mut w, Modifiers::NONE, Key::N);

@@ -14,7 +14,11 @@ eframe = { version = "0.38", default-features = false, features = ["wgpu", "defa
 rfd = "0.18"
 winit = { version = "0.30", default-features = false }
 directories = "6"
+# Pen pressure. From craft-libs, locked to one commit; see THIRD_PARTY.md.
+craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "a69b65ca77a0aa437159b80dd63e21fbedf9aee0" }
 
 [dev-dependencies]
+fastrand = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
 tempfile = "3"

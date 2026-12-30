@@ -25,6 +25,7 @@ pub struct Editor {
 pub struct Changed {
     pub items: Vec<Id>,
     pub frame: Option<i64>,
+    pub shapes: Vec<usize>,
 }
 
 impl Editor {
@@ -47,13 +48,18 @@ impl Editor {
 
     /// Makes a change as one undo step. A change that alters nothing isn't a step.
     pub fn run(&mut self, command: &Command) -> Result<Changed, Refused> {
-        let Done { project, items, frame } = command.apply(&self.project)?;
+        Ok(self.accept(command, command.apply(&self.project)?))
+    }
+
+    /// Takes a change that was worked out elsewhere, from the project as it is now.
+    pub fn accept(&mut self, command: &Command, done: Done) -> Changed {
+        let Done { project, items, frame, shapes } = done;
         if project != *self.project {
             let before = std::mem::replace(&mut self.project, Arc::new(project));
             self.undo.push(Step { name: command.name(), project: before });
             self.redo.clear();
         }
-        Ok(Changed { items, frame })
+        Changed { items, frame, shapes }
     }
 
     pub fn undo(&mut self) -> bool {

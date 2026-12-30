@@ -21,8 +21,8 @@ fn drawn(n: usize) -> Editor {
 }
 fn add(e: &mut Editor, k: usize) {
     let layer = e.project().main.layers[0].id;
-    let shape = Shape { path: geom::Path::ellipse(k as f32 * 1.1, 2.7, 30.3, 0.1), paint: Paint::Color(Color([k as u8, 2, 3, 200])) };
-    e.run(&Command::AddShape { layer, frame: k as i64, hold: 1, shape }).unwrap();
+    let shape = Shape::fill(geom::Path::ellipse(k as f32 * 1.1, 2.7, 30.3, 8.1), Paint::Color(Color([k as u8, 2, 3, 200])));
+    e.run(&Command::Draw { layer, frame: k as i64, hold: 1, shapes: vec![shape] }).unwrap();
 }
 /// Equal in every detail, artwork included.
 fn same(a: &Project, b: &Project) -> bool {
@@ -129,6 +129,35 @@ fn autosave_reports_problems_and_keeps_trying() {
     std::fs::remove_file(&inside).unwrap();
     wait("autosave to recover by itself", || auto.problem().is_none());
     auto.finish();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_older_version_still_opens() {
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-1.live"))).unwrap();
+    let spans: Vec<(i64, i64, usize)> =
+        p.main.layers[1].items.iter().map(|i| (p.rate.frame_at(i.start), p.rate.frame_at(i.len), i.cels().len())).collect();
+    assert_eq!(spans, [(0, 2, 2), (2, 1, 1), (3, 1, 1)]);
+    assert_eq!(p.drawings().filter(|d| d.shapes().len() == 1).count(), 4);
+    assert!(p.scenes.is_empty() && !p.palette.is_empty());
+}
+
+#[test]
+fn scenes_swatches_and_keyframes_survive_saving() {
+    let dir = folder();
+    let mut e = drawn(1);
+    let item = e.project().main.layers[0].items[0].id;
+    let swatch = Swatch { locked: true, ..Swatch::new("Shirt", Color([1, 2, 3, 255])) };
+    e.run(&Command::AddSwatch(swatch.clone())).unwrap();
+    let layer = e.project().main.layers[0].id;
+    let line = Shape::line(geom::Path::line(geom::Vec2::new(0.0, 90.0), geom::Vec2::new(50.0, 90.0)), swatch.paint(), 3.0);
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![line] }).unwrap();
+    e.run(&Command::ResizeItem { item, edge: Edge::End, frames: 9 }).unwrap();
+    let id = e.run(&Command::AddKey { item, frame: 5 }).unwrap().items[0];
+    e.run(&Command::SetEase { item: id, frame: 0, ease: Ease::SpeedUp }).unwrap();
+    let path = dir.join("Scenes.live");
+    file::save(e.project(), &path).unwrap();
+    assert!(same(&file::open(&path).unwrap(), e.project()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1,14 +1,20 @@
 //! What's open and what it's doing right now. The panels read this and call its methods.
 
 use crate::dialogs::{Dialog, Then};
+use crate::clipboard::Clip;
+use crate::merging::Merging;
+use crate::pen::Pen;
+use crate::scenes::Inside;
+use crate::select::Picked;
 use crate::stage::Stage;
 use crate::theme;
 use crate::timeline::{Drag, View};
 use eframe::egui::{self, ViewportCommand};
 use engine::playback::Playback;
 use engine::recovery::{self, Autosave, Found};
-use engine::settings::{self, Values};
-use engine::{Color, Command, Editor, Id, Kind, Project, Rate, Tick, file};
+use engine::editor::Changed;
+use engine::settings::{self, Value, Values};
+use engine::{Color, Command, Editor, Id, Paint, Project, Rate, Tick, Timeline, file};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,8 +39,14 @@ impl Folders {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
-    /// Places a square, until the real drawing tools arrive in M2.
-    Square,
+    Brush,
+    Eraser,
+    Line,
+    Rectangle,
+    Oval,
+    Bucket,
+    /// Picks up a color from the stage.
+    Dropper,
 }
 
 pub struct App {
@@ -42,15 +54,36 @@ pub struct App {
     pub(crate) autosave: Autosave,
     pub(crate) folders: Folders,
     pub(crate) user: Values,
+    /// The settings changed since they were last saved.
+    unsaved_settings: bool,
+    pub(crate) merging: Merging,
+    pub(crate) pen: Pen,
+    pub(crate) clip: Option<Clip>,
 
+    /// The scenes that are open, each inside the one before. Empty on the main timeline.
+    pub inside: Vec<Inside>,
+    /// The scene chosen in the library.
+    pub(crate) chosen: Option<Id>,
     /// Selected items.
     pub selection: Vec<Id>,
+    /// Selected shapes on the stage. Never at the same time as items.
+    pub picked: Option<Picked>,
+    /// Whether the stage was used last, not the timeline. Select All and Copy go by it.
+    pub(crate) on_stage: bool,
     /// The layer that new cels and shapes go on.
     pub layer: Id,
     pub playhead: Tick,
     pub playing: Option<Playback>,
-    pub(crate) tool: Tool,
-    pub(crate) color: Color,
+    pub tool: Tool,
+    pub fill: Paint,
+    pub line: Paint,
+    /// Whether rectangles and ovals get each of them.
+    pub(crate) with_fill: bool,
+    pub(crate) with_line: bool,
+    /// Whether swatches set the line color, not the fill.
+    pub(crate) coloring_lines: bool,
+    /// The swatch being edited.
+    pub(crate) swatch: Option<Id>,
     pub full_screen: bool,
     /// Whether the window really is full screen yet, which takes a moment.
     is_full: bool,
@@ -82,11 +115,24 @@ impl App {
             autosave: Autosave::start(&folders.recovery),
             folders,
             user,
+            unsaved_settings: false,
+            merging: Merging::default(),
+            pen: Pen::start(),
+            clip: None,
+            inside: Vec::new(),
+            chosen: None,
             selection: Vec::new(),
+            picked: None,
+            on_stage: true,
             playhead: Tick::ZERO,
             playing: None,
-            tool: Tool::Select,
-            color: Color([242, 100, 48, 255]),
+            tool: Tool::Brush,
+            fill: Paint::Color(Color([242, 100, 48, 255])),
+            line: Paint::Color(Color([0, 0, 0, 255])),
+            with_fill: true,
+            with_line: true,
+            coloring_lines: false,
+            swatch: None,
             full_screen: false,
             is_full: false,
             trying: None,
@@ -110,9 +156,24 @@ impl App {
 
     // ----- the project ----------------------------------------------------------------------------
 
-    /// The project as it looks now, including a change still being dragged.
+    /// The project as it looks now, including a change still being dragged and strokes still
+    /// being merged.
     pub fn project(&self) -> &Arc<Project> {
-        self.trying.as_ref().map_or(self.editor.project(), |(_, p)| p)
+        let settled = self.merging.shown.as_ref().unwrap_or(self.editor.project());
+        self.trying.as_ref().map_or(settled, |(_, p)| p)
+    }
+    /// Which timeline is being edited. `None` is the main one.
+    pub fn which(&self) -> Option<Id> {
+        self.inside.last().map(|i| i.scene)
+    }
+    pub fn timeline(&self) -> &Arc<Timeline> {
+        let p = self.project();
+        p.timeline(self.which()).unwrap_or(&p.main)
+    }
+    /// The same without any change still being dragged.
+    pub(crate) fn settled_timeline(&self) -> &Arc<Timeline> {
+        let p = self.editor.project();
+        p.timeline(self.which()).unwrap_or(&p.main)
     }
 
     pub fn setting(&self, key: &str) -> i64 {
@@ -122,25 +183,42 @@ impl App {
         settings::is_on(key, &self.editor.project().settings, &self.user)
     }
 
+    pub(crate) fn set(&mut self, key: &str, value: Value) {
+        self.user.insert(key.to_owned(), value);
+        self.unsaved_settings = true;
+    }
+
     /// Makes a change as one undo step.
     pub fn run(&mut self, command: &Command) {
+        self.run_for(command);
+    }
+
+    /// The same, for when what it did matters.
+    pub(crate) fn run_for(&mut self, command: &Command) -> Option<Changed> {
+        self.finish_merging();
         self.trying = None;
         match self.editor.run(command) {
             Ok(done) => {
                 if !done.items.is_empty() {
-                    self.selection = done.items;
+                    self.selection.clone_from(&done.items);
+                    self.picked = None;
                 }
                 self.changed();
                 if let Some(f) = done.frame {
                     self.go_to(f);
                 }
+                Some(done)
             }
-            Err(why) => self.say(why.0),
+            Err(why) => {
+                self.say(why.0);
+                None
+            }
         }
     }
 
     /// Shows what a change would do, without making it yet.
     pub(crate) fn try_out(&mut self, command: Command) {
+        self.finish_merging();
         match command.apply(self.editor.project()) {
             Ok(done) => self.trying = Some((command, Arc::new(done.project))),
             Err(why) => {
@@ -153,19 +231,32 @@ impl App {
     /// Makes the change that was being shown.
     pub(crate) fn commit(&mut self) {
         self.drag = None;
-        if let Some((command, _)) = self.trying.take() {
-            self.run(&command);
+        match self.trying.take() {
+            Some((Command::ChangeShapes { change, .. }, _)) => self.change_picked(change),
+            Some((command, _)) => self.run(&command),
+            None => {}
         }
     }
 
     /// Call after anything alters the project, undo included.
     pub(crate) fn changed(&mut self) {
-        let project = self.editor.project();
+        let project = self.editor.project().clone();
         self.autosave.changed(project.clone(), self.editor.path.clone());
-        let main = &project.main;
-        self.selection.retain(|id| main.item(*id).is_some());
-        if main.layer(self.layer).is_none() {
-            self.layer = main.layers[0].id;
+        self.leave_missing_scenes();
+        let timeline = project.timeline(self.which()).unwrap_or(&project.main);
+        self.selection.retain(|id| timeline.item(*id).is_some());
+        if timeline.layer(self.layer).is_none() {
+            self.layer = timeline.layers[0].id;
+        }
+        self.chosen = self.chosen.filter(|id| project.scene(*id).is_some());
+        self.swatch = self.swatch.filter(|id| project.palette.iter().any(|s| s.id == *id));
+        // A paint tied to a swatch that's gone falls back to a plain color.
+        for paint in [&mut self.fill, &mut self.line] {
+            if let Paint::Swatch(id) = *paint
+                && !project.palette.iter().any(|s| s.id == id && s.locked)
+            {
+                *paint = Paint::Color(engine::palette::color_of(&project.palette, *paint));
+            }
         }
     }
 
@@ -187,12 +278,12 @@ impl App {
     }
     pub(crate) fn last_frame(&self) -> i64 {
         let p = self.project();
-        (p.rate.frame_at(p.main.end()) - 1).max(0)
+        (p.rate.frame_at(self.timeline().end()) - 1).max(0)
     }
     /// The start of the next or previous cel on the current layer.
     pub(crate) fn neighbor(&self, forward: bool) -> i64 {
         let p = self.project();
-        let Some(layer) = p.main.layer(self.layer) else { return self.frame() };
+        let Some(layer) = self.timeline().layer(self.layer) else { return self.frame() };
         let starts = layer.items.iter().flat_map(|i| i.cels().into_iter().map(move |c| p.rate.frame_at(i.start + c.at)));
         let now = self.frame();
         let found = if forward { starts.filter(|f| *f > now).min() } else { starts.filter(|f| *f < now).max() };
@@ -200,7 +291,7 @@ impl App {
     }
 
     pub fn play(&mut self, now: Instant) {
-        let end = self.project().main.end();
+        let end = self.timeline().end();
         if end == Tick::ZERO {
             return self.say("There's nothing to play yet.");
         }
@@ -218,7 +309,7 @@ impl App {
     }
     fn tick(&mut self, ctx: &egui::Context) {
         let Some(playing) = self.playing else { return };
-        match playing.at(Instant::now(), self.project().main.end(), self.is_on(settings::LOOP)) {
+        match playing.at(Instant::now(), self.timeline().end(), self.is_on(settings::LOOP)) {
             Some(t) => {
                 self.playhead = t;
                 self.view.follow = true;
@@ -243,11 +334,16 @@ impl App {
 
     /// Swaps in another project and starts a fresh recovery file for it.
     fn show_project(&mut self, editor: Editor) {
+        self.finish_merging();
         let old = std::mem::replace(&mut self.autosave, Autosave::start(&self.folders.recovery));
         old.finish();
         self.layer = editor.project().main.layers[0].id;
         self.editor = editor;
         self.selection.clear();
+        self.inside.clear();
+        self.drop_gesture();
+        self.fit_stage();
+        (self.picked, self.chosen, self.swatch) = (None, None, None);
         (self.trying, self.drag, self.renaming, self.playing) = (None, None, None, None);
         self.playhead = Tick::ZERO;
         self.view = View::default();
@@ -299,6 +395,7 @@ impl App {
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
+        self.finish_merging();
         let project = self.editor.project().clone();
         match file::save(&project, path) {
             Ok(()) => {
@@ -329,7 +426,8 @@ impl App {
         }
     }
 
-    pub(crate) fn save_settings(&mut self) {
+    fn save_settings(&mut self) {
+        self.unsaved_settings = false;
         if let Err(why) = settings::save(&self.folders.settings, &self.user) {
             self.say(format!("Your settings couldn't be saved. {why}"));
         }
@@ -337,9 +435,8 @@ impl App {
 
     /// How many cels are in the selection, counting those inside groups.
     pub(crate) fn selected_cels(&self) -> usize {
-        let main = &self.project().main;
-        let count = |k: &Kind| if let Kind::Group(c) = k { c.len() } else { 1 };
-        self.selection.iter().filter_map(|id| main.item(*id)).map(|(_, i)| count(&i.kind)).sum()
+        let timeline = self.timeline();
+        self.selection.iter().filter_map(|id| timeline.item(*id)).map(|(_, i)| i.cels().len()).sum()
     }
 }
 
@@ -353,19 +450,30 @@ fn blank(user: &Values) -> Project {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_merging(&ctx);
         self.tick(&ctx);
+        self.drop_stale_picks();
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.may_close && self.editor.unsaved() {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing {
+            self.finish_merging();
+        }
+        if closing && !self.may_close && self.editor.unsaved() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Unsaved(Then::Quit));
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.drag.take().is_some() {
+            if self.drag.take().is_some() || self.drop_gesture() {
                 self.trying = None;
             } else if self.full_screen {
                 self.set_full_screen(false, &ctx);
-            } else if self.dialog.is_none() && self.renaming.is_none() {
-                self.selection.clear();
+            } else if self.dialog.is_none() && self.renaming.is_none() && !ctx.text_edit_focused() {
+                if self.selection.is_empty() && self.picked.is_none() {
+                    self.leave_scene();
+                } else {
+                    self.selection.clear();
+                    self.picked = None;
+                }
             }
         }
         self.shortcuts(&ctx);
@@ -383,6 +491,9 @@ impl eframe::App for App {
             self.panels(ui, frame);
         }
         self.dialogs(&ctx);
+        if self.unsaved_settings && !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings();
+        }
 
         let title = format!("{}{} – Live Animator", self.editor.name(), if self.editor.unsaved() { " (unsaved)" } else { "" });
         if title != self.title {
@@ -392,6 +503,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.finish_merging();
+        if self.unsaved_settings {
+            self.save_settings();
+        }
         // If the user didn't choose to drop their changes, the recovery file stays, and the
         // next launch offers them back. This covers quitting from the Dock or shutting down.
         if self.may_close || !self.editor.unsaved() {

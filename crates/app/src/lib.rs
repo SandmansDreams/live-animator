@@ -3,8 +3,13 @@
 
 mod actions;
 mod app;
+mod clipboard;
 mod dialogs;
+mod merging;
 mod panels;
+mod pen;
+mod scenes;
+mod select;
 mod stage;
 mod theme;
 mod timeline;

@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::theme::{Colors, colors};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use engine::settings::SNAP;
-use engine::{Command, Edge, Id, Item, Kind, Layer, Project, Tick};
+use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Project, Tick, Timeline};
 use std::sync::Arc;
 
 const NAMES: f32 = 170.0;
@@ -49,6 +49,8 @@ pub enum Drag {
     Items { items: Vec<Id>, grabbed: Id, from: Pos2, row: usize },
     Edge { item: Id, edge: Edge, from: Pos2 },
     Layer { layer: Id },
+    /// A keyframe, and the frame it was on.
+    Key { item: Id, frame: i64, from: Pos2 },
     Box { from: Pos2, before: Vec<Id> },
     Playhead,
 }
@@ -106,7 +108,7 @@ impl App {
 
     /// Scrolling, zooming, fitting and following the playhead.
     fn move_view(&mut self, ui: &Ui, area: Rect, tracks_x: f32) {
-        let frames = self.project().rate.frame_at(self.project().main.end()) as f32;
+        let frames = self.project().rate.frame_at(self.timeline().end()) as f32;
         let now = self.frame() as f32;
         let v = &mut self.view;
         if std::mem::take(&mut v.fit) && frames > 0.0 {
@@ -166,14 +168,15 @@ impl App {
 
     fn rows(&mut self, ui: &mut Ui, c: &Colors, body: Rect, tracks_x: f32) {
         let project = self.project().clone();
-        let count = project.main.layers.len();
+        let timeline = self.timeline().clone();
+        let count = timeline.layers.len();
         let (all, _) = ui.allocate_exact_size(vec2(body.width(), (count as f32 * ROW).max(ui.available_height())), Sense::hover());
         let m = self.map(pos2(tracks_x, all.top()));
         let tracks = Rect::from_min_max(pos2(tracks_x, all.top()), all.max);
 
         // Under everything, for clicks on empty space.
         let empty = ui.interact(tracks, ui.scope_id().with("tracks"), Sense::click_and_drag());
-        for (n, layer) in project.main.layers.iter().enumerate() {
+        for (n, layer) in timeline.layers.iter().enumerate() {
             let row = Rect::from_min_size(pos2(all.left(), all.top() + n as f32 * ROW), vec2(all.width(), ROW));
             if !ui.is_rect_visible(row) {
                 continue;
@@ -188,8 +191,8 @@ impl App {
             }
             self.name(ui, c, layer, Rect::from_min_max(row.min, pos2(tracks_x, row.bottom())));
         }
-        self.empty_space(ui, &empty, &project, m);
-        self.dragging(ui, c, &project, m, tracks);
+        self.empty_space(ui, &empty, &timeline, m);
+        self.dragging(ui, c, &timeline, m, tracks);
     }
 
     fn grid(&self, ui: &Ui, c: &Colors, m: Map, track: Rect) {
@@ -296,6 +299,7 @@ impl App {
                 let inner = paint.with_clip_rect(rect.shrink(3.0).intersect(clip));
                 inner.text(rect.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{} cels", cels.len()), FontId::proportional(11.0), c.text);
             }
+            Kind::Instance(i) => draw_instance(&paint, c, project, item, i, rect, &x, &fade),
         }
         if selected {
             paint.rect_stroke(rect, 2, Stroke::new(2.0, c.accent), StrokeKind::Inside);
@@ -303,7 +307,11 @@ impl App {
 
         let r = ui.interact(rect.intersect(clip), ui.scope_id().with(("item", item.id)), Sense::click_and_drag());
         let (first, frames) = (rate.frame_at(item.start) + 1, rate.frame_at(item.len));
-        let what = if matches!(item.kind, Kind::Cel(_)) { "Cel" } else { "Frame group" };
+        let what = match &item.kind {
+            Kind::Cel(_) => "Cel",
+            Kind::Group(_) => "Frame group",
+            Kind::Instance(i) => project.scene(i.scene).map_or("Scene", |s| s.name.as_str()),
+        };
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, format!("{what} on {}, frame {first}, {frames} long", layer.name)));
 
         let edge = r.hover_pos().or(r.interact_pointer_pos()).and_then(|p| near_edge(rect, p.x));
@@ -311,6 +319,13 @@ impl App {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        if r.clicked() || r.drag_started() {
+            self.on_stage = false;
+            self.picked = None;
+        }
+        if r.double_clicked() && item.instance().is_some() {
+            return self.enter_in_place(item.id);
+        }
         if r.clicked() {
             self.layer = layer.id;
             if !more {
@@ -340,14 +355,61 @@ impl App {
                 None => Drag::Items { items: self.selection.clone(), grabbed: item.id, from, row },
             });
         }
+        if let Some(i) = item.instance().filter(|i| i.keys.len() > 1) {
+            self.keyframes(ui, c, project, layer, item, i, rect, m, clip);
+        }
     }
 
-    fn empty_space(&mut self, ui: &Ui, r: &egui::Response, project: &Project, m: Map) {
+    /// The diamonds of an instance's keyframes, for clicking and dragging.
+    #[allow(clippy::too_many_arguments)]
+    fn keyframes(&mut self, ui: &mut Ui, c: &Colors, project: &Project, layer: &Layer, item: &Item, i: &Instance, rect: Rect, m: Map, clip: Rect) {
+        let paint = ui.painter().with_clip_rect(clip);
+        for (n, k) in i.keys.iter().enumerate() {
+            let t = item.start + k.at;
+            if !item.contains(t) {
+                continue;
+            }
+            let frame = project.rate.frame_at(t);
+            let at = pos2(m.x(frame as f32 + 0.5), rect.bottom() - 7.0);
+            let size = (m.scale / 2.0).clamp(2.5, 5.0);
+            // By its place in the list, so it's still the same one while it moves.
+            let area = Rect::from_center_size(at, vec2(size * 2.0 + 2.0, 13.0)).intersect(clip);
+            let r = ui.interact(area, ui.scope_id().with(("key", item.id, n)), Sense::click_and_drag());
+            r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Keyframe on {}, frame {}", layer.name, frame + 1)));
+            let here = self.frame() == frame && self.selection.contains(&item.id);
+            let fill = if here || r.hovered() { c.accent } else { c.text };
+            diamond(&paint, at, size, fill, c.cel_edge);
+            if r.clicked() || r.drag_started() {
+                self.stop();
+                (self.layer, self.selection, self.picked, self.on_stage) = (layer.id, vec![item.id], None, false);
+            }
+            if r.clicked() {
+                self.go_to(frame);
+            }
+            if r.drag_started()
+                && let Some(from) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.drag = Some(Drag::Key { item: item.id, frame, from });
+            }
+            r.context_menu(|ui| {
+                if ui.button("Delete Keyframe").clicked() {
+                    self.run(&Command::DeleteKey { item: item.id, frame });
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn empty_space(&mut self, ui: &Ui, r: &egui::Response, timeline: &Timeline, m: Map) {
         let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         let here = r.interact_pointer_pos();
+        if r.clicked() || r.drag_started() {
+            self.on_stage = false;
+            self.picked = None;
+        }
         if let Some(p) = here
             && (r.clicked() || r.drag_started())
-            && let Some(l) = usize::try_from(m.row(p.y)).ok().and_then(|n| project.main.layers.get(n))
+            && let Some(l) = usize::try_from(m.row(p.y)).ok().and_then(|n| timeline.layers.get(n))
         {
             self.layer = l.id;
         }
@@ -369,7 +431,8 @@ impl App {
     // ----- dragging -------------------------------------------------------------------------------
 
     /// Works from the mouse itself, not from the thing under it, which moves as it's dragged.
-    fn dragging(&mut self, ui: &Ui, c: &Colors, project: &Arc<Project>, m: Map, tracks: Rect) {
+    fn dragging(&mut self, ui: &Ui, c: &Colors, timeline: &Timeline, m: Map, tracks: Rect) {
+        let rate = self.project().rate;
         let Some(drag) = self.drag.take() else { return };
         let (at, down, keys) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_down(), i.modifiers));
         let Some(at) = at else {
@@ -380,7 +443,7 @@ impl App {
             Drag::Playhead => {}
             Drag::Items { items, grabbed, from, row } => {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                let layers = m.row(at.y).clamp(0, project.main.layers.len() as isize - 1) - *row as isize;
+                let layers = m.row(at.y).clamp(0, timeline.layers.len() as isize - 1) - *row as isize;
                 let frames = self.snapped(m, at.x - from.x, items, *grabbed, None, keys);
                 let done = Command::MoveItems { items: items.clone(), frames, layers, insert: keys.alt };
                 if frames == 0 && layers == 0 {
@@ -398,8 +461,20 @@ impl App {
                     self.try_out(Command::ResizeItem { item: *item, edge: *edge, frames });
                 }
             }
+            Drag::Key { item, frame, from } => {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                if let Some((_, i)) = self.settled_timeline().item(*item) {
+                    let (first, last) = (rate.frame_at(i.start), rate.frame_at(i.end()) - 1);
+                    let to = (*frame + ((at.x - from.x) / m.scale).round() as i64).clamp(first, last);
+                    if to == *frame {
+                        self.trying = None;
+                    } else {
+                        self.try_out(Command::MoveKey { item: *item, frame: *frame, to });
+                    }
+                }
+            }
             Drag::Layer { layer } => {
-                let to = m.row(at.y).clamp(0, project.main.layers.len() as isize - 1) as usize;
+                let to = m.row(at.y).clamp(0, timeline.layers.len() as isize - 1) as usize;
                 self.try_out(Command::MoveLayer { layer: *layer, to });
             }
             Drag::Box { from, before } => {
@@ -407,12 +482,12 @@ impl App {
                 let paint = ui.painter().with_clip_rect(tracks.intersect(ui.clip_rect()));
                 paint.rect(area, 0, c.accent.gamma_multiply(0.15), Stroke::new(1.0, c.accent), StrokeKind::Inside);
                 self.selection.clone_from(before);
-                for (n, l) in project.main.layers.iter().enumerate() {
+                for (n, l) in timeline.layers.iter().enumerate() {
                     let y = m.origin.y + n as f32 * ROW;
                     if y > area.bottom() || y + ROW < area.top() {
                         continue;
                     }
-                    let x = |t: Tick| m.x(project.rate.frame_at(t) as f32);
+                    let x = |t: Tick| m.x(rate.frame_at(t) as f32);
                     let inside = l.items.iter().filter(|i| x(i.start) < area.right() && x(i.end()) > area.left());
                     self.selection.extend(inside.map(|i| i.id).filter(|id| !before.contains(id)));
                 }
@@ -433,19 +508,19 @@ impl App {
     /// How many frames a drag covers, after snapping. Holding Command turns snapping off.
     fn snapped(&self, m: Map, dx: f32, moving: &[Id], grabbed: Id, edge: Option<Edge>, keys: Modifiers) -> i64 {
         let frames = (dx / m.scale).round() as i64;
-        let project = self.editor.project();
-        let Some((_, item)) = project.main.item(grabbed) else { return frames };
+        let timeline = self.settled_timeline();
+        let Some((_, item)) = timeline.item(grabbed) else { return frames };
         if keys.command || !self.is_on(SNAP) || dx.abs() < 3.0 {
             return frames;
         }
-        let rate = project.rate;
+        let rate = self.project().rate;
         let (start, end) = (rate.frame_at(item.start), rate.frame_at(item.end()));
         let mine: &[i64] = match edge {
             Some(Edge::Start) => &[start],
             Some(Edge::End) => &[end],
             None => &[start, end],
         };
-        let others = project.main.layers.iter().flat_map(|l| &l.items).filter(|i| !moving.contains(&i.id));
+        let others = timeline.layers.iter().flat_map(|l| &l.items).filter(|i| !moving.contains(&i.id));
         let targets = others.flat_map(|i| [rate.frame_at(i.start), rate.frame_at(i.end())]).chain([self.frame(), 0]);
         targets
             .flat_map(|t| mine.iter().map(move |f| t - f))
@@ -465,6 +540,39 @@ impl App {
         paint.rect_filled(Rect::from_min_max(pos2(x, ruler.top()), pos2(end.max(x + 4.0), ruler.bottom())), 2, c.playhead.gamma_multiply(0.55));
         paint.vline(x, clip.y_range(), Stroke::new(1.5, c.playhead));
     }
+}
+
+fn diamond(paint: &egui::Painter, at: Pos2, r: f32, fill: Color32, edge: Color32) {
+    let around = vec![at + vec2(0.0, -r), at + vec2(r, 0.0), at + vec2(0.0, r), at + vec2(-r, 0.0)];
+    paint.add(egui::Shape::convex_polygon(around, fill, Stroke::new(1.0, edge)));
+}
+
+/// An instance is a named block, with a mark wherever its scene starts over.
+#[allow(clippy::too_many_arguments)]
+fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &Item, i: &Instance, rect: Rect, x: &dyn Fn(Tick) -> f32, fade: &dyn Fn(Color32) -> Color32) {
+    let block = rect.shrink2(vec2(0.5, 0.0));
+    paint.rect_filled(block, 3, fade(c.scene));
+    let len = project.scene_len(i.scene);
+    // One frame long means it holds still, so there's no loop to see.
+    if i.looping && len > project.rate.frame() && x(item.start + len) - x(item.start) >= 5.0 {
+        let mut t = item.start - Tick(i.offset.0.rem_euclid(len.0)) + len;
+        while t < item.end() {
+            let at = x(t);
+            if at > paint.clip_rect().right() {
+                break;
+            }
+            paint.vline(at, block.y_range(), Stroke::new(1.0, fade(c.cel_edge)));
+            let notch = vec![pos2(at - 4.0, block.top()), pos2(at + 4.0, block.top()), pos2(at, block.top() + 5.0)];
+            paint.add(egui::Shape::convex_polygon(notch, fade(c.text), Stroke::NONE));
+            t = t + len;
+        }
+    }
+    let name = project.scene(i.scene).map_or("", |s| s.name.as_str());
+    let inner = paint.with_clip_rect(rect.shrink2(vec2(3.0, 0.0)).intersect(paint.clip_rect()));
+    // Keyframes go along the bottom.
+    let y = if i.keys.len() > 1 { rect.top() + 7.0 } else { rect.center().y };
+    let size = if i.keys.len() > 1 { 10.0 } else { 11.0 };
+    inner.text(pos2(rect.left() + 6.0, y), Align2::LEFT_CENTER, name, FontId::proportional(size), fade(c.text));
 }
 
 fn near_edge(rect: Rect, x: f32) -> Option<Edge> {

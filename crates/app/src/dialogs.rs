@@ -125,6 +125,12 @@ impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui) -> bool {
         ui.set_width(520.0);
         ui.heading("Settings");
+        egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 190.0).show(ui, |ui| self.settings_list(ui));
+        ui.add_space(12.0);
+        ui.button("Done").clicked()
+    }
+
+    fn settings_list(&mut self, ui: &mut egui::Ui) {
         let mut group = "";
         for s in settings::ALL {
             if s.group != group {
@@ -140,8 +146,7 @@ impl App {
                 let name = name.inner;
                 let current = self.user.get(s.key).filter(|v| s.accepts(v)).cloned().unwrap_or_else(|| s.default());
                 if let Some(v) = control(ui, s, &current, name) {
-                    self.user.insert(s.key.to_owned(), v);
-                    self.save_settings();
+                    self.set(s.key, v);
                     theme::apply(ui.ctx(), &self.user);
                 }
                 if s.per_project {
@@ -149,8 +154,6 @@ impl App {
                 }
             });
         }
-        ui.add_space(12.0);
-        ui.button("Done").clicked()
     }
 
     fn override_ui(&mut self, ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id) {
@@ -170,7 +173,7 @@ impl App {
 }
 
 /// The right control for a setting. Returns the new value once it's settled.
-fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id) -> Option<Value> {
+pub fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id) -> Option<Value> {
     match (&s.control, current) {
         (Control::Toggle(_), Value::Toggle(on)) => {
             let mut on = *on;

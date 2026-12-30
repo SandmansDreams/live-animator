@@ -1,0 +1,485 @@
+//! The drawing tools, the selection, colors, scenes and tweens, used as a person would.
+
+mod kit;
+
+use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, vec2};
+use egui_kittest::kittest::Queryable;
+use engine::art;
+use engine::{Color, Command, Ease, Paint, Shape, evaluate};
+use kit::*;
+use live_animator::Tool;
+
+const WHITE: [u8; 3] = [255, 255, 255];
+const ORANGE: [u8; 3] = [242, 100, 48];
+const BLUE: Color = Color([30, 90, 220, 255]);
+
+/// The shapes in the drawing showing on the current layer.
+fn shapes(w: &Window) -> Vec<Shape> {
+    let now = w.state().playhead;
+    let layer = w.state().timeline().layer(w.state().layer).unwrap().clone();
+    layer.item_at(now).and_then(|i| i.drawing_at(now)).map(|d| d.shapes().to_vec()).unwrap_or_default()
+}
+fn at(w: &Window, x: f32, y: f32) -> Option<Paint> {
+    let all = shapes(w);
+    art::hit(&all, point(x, y), 0.0).map(|n| all[n].paint)
+}
+fn orange() -> Option<Paint> {
+    Some(Paint::Color(Color([242, 100, 48, 255])))
+}
+fn blue() -> Option<Paint> {
+    Some(Paint::Color(BLUE))
+}
+/// Orange, 600 to 1000 across and 300 to 700 down, with a blue square in the middle of it.
+fn two_squares(w: &mut Window) {
+    plain(w, Key::R);
+    push(w, "Outline it");
+    drag_stage(w, (600.0, 300.0), (1000.0, 700.0), Modifiers::NONE);
+    w.state_mut().fill = Paint::Color(BLUE);
+    drag_stage(w, (700.0, 400.0), (800.0, 500.0), Modifiers::NONE);
+    plain(w, Key::V);
+}
+
+#[test]
+fn the_brush_draws_and_the_eraser_rubs_out() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    assert!(w.state().tool == Tool::Brush);
+    let wave: Vec<(f32, f32)> = (0..60).map(|k| (300.0 + 20.0 * k as f32, 540.0 + 200.0 * (k as f32 / 7.0).sin())).collect();
+    // Partway through, the stroke already shows.
+    let from = on_stage(&w, wave[0].0, wave[0].1);
+    button(&mut w, from, true, Modifiers::NONE);
+    for p in &wave[1..30] {
+        let p = on_stage(&w, p.0, p.1);
+        w.input_mut().events.push(Event::PointerMoved(p));
+        w.step();
+    }
+    assert_eq!(pixel(&mut w, wave[15].0, wave[15].1), ORANGE);
+    assert_eq!(spans(&w, 0), [], "the stroke was committed too early");
+    // Escape drops it.
+    plain(&mut w, Key::Escape);
+    assert_eq!(pixel(&mut w, wave[15].0, wave[15].1), WHITE);
+    let end = on_stage(&w, wave[29].0, wave[29].1);
+    button(&mut w, end, false, Modifiers::NONE);
+    assert_eq!(spans(&w, 0), []);
+
+    stroke(&mut w, &wave);
+    assert_eq!((spans(&w, 0), shapes(&w).len()), (vec![(0, 1)], 1));
+    assert_eq!(pixel(&mut w, wave[40].0, wave[40].1), ORANGE);
+    // A dot, by clicking.
+    click_stage(&mut w, 200.0, 200.0);
+    assert_eq!(at(&w, 200.0, 200.0), orange());
+
+    plain(&mut w, Key::E);
+    stroke(&mut w, &[(840.0, 200.0), (840.0, 900.0)]);
+    assert_eq!(at(&w, wave[27].0, wave[27].1), None);
+    assert_eq!(shapes(&w).len(), 3, "the wave should be in two pieces, beside the dot");
+    key(&mut w, CMD, Key::Z);
+    assert_eq!(at(&w, wave[27].0, wave[27].1), orange());
+}
+
+#[test]
+fn shapes_can_be_selected_moved_and_deleted() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    click_stage(&mut w, 720.0, 430.0);
+    w.run_steps(3);
+    picture(&mut w, "select");
+    // Dropped still on the orange, then carried on to the outside. The first stop does no harm.
+    drag_stage(&mut w, (720.0, 430.0), (820.0, 530.0), Modifiers::NONE);
+    assert_eq!((at(&w, 720.0, 430.0), at(&w, 850.0, 550.0)), (None, blue()));
+    drag_stage(&mut w, (820.0, 530.0), (1220.0, 530.0), Modifiers::NONE);
+    assert_eq!((at(&w, 850.0, 550.0), at(&w, 1250.0, 550.0)), (orange(), blue()));
+    assert_eq!(w.state().editor.can_undo(), Some("Move"));
+    plain(&mut w, Key::Backspace);
+    assert_eq!((shapes(&w).len(), at(&w, 1250.0, 550.0)), (1, None));
+    key(&mut w, CMD, Key::Z);
+    assert_eq!(at(&w, 1250.0, 550.0), blue());
+
+    // Shift adds to the selection and takes away from it, but with a drag it keeps things level.
+    let shift = |w: &mut Window, x: f32, y: f32| {
+        let p = on_stage(w, x, y);
+        button(w, p, true, Modifiers::SHIFT);
+        button(w, p, false, Modifiers::SHIFT);
+        w.run_steps(30);
+        w.state().picked.as_ref().map_or(0, |p| p.shapes.len())
+    };
+    click_stage(&mut w, 800.0, 600.0);
+    assert_eq!((shift(&mut w, 1250.0, 550.0), shift(&mut w, 1250.0, 550.0), shift(&mut w, 1250.0, 550.0)), (2, 1, 2));
+    drag_stage(&mut w, (800.0, 600.0), (900.0, 630.0), Modifiers::SHIFT);
+    assert_eq!((at(&w, 1000.0, 310.0), at(&w, 650.0, 310.0), at(&w, 1350.0, 550.0)), (orange(), None, blue()));
+    key(&mut w, CMD, Key::Z);
+
+    // Clicking away selects nothing, and a click alone changes nothing.
+    let before = w.state().editor.project().clone();
+    click_stage(&mut w, 800.0, 600.0);
+    assert!(w.state().picked.is_some());
+    click_stage(&mut w, 200.0, 900.0);
+    assert!(w.state().picked.is_none());
+    assert_eq!(*w.state().editor.project(), before);
+}
+
+#[test]
+fn the_selection_can_be_scaled_and_turned() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    click_stage(&mut w, 720.0, 430.0);
+    // The right side, pulled to twice the width. The left side stays.
+    drag_stage(&mut w, (800.0, 450.0), (900.0, 450.0), Modifiers::NONE);
+    assert_eq!((at(&w, 710.0, 450.0), at(&w, 890.0, 450.0), at(&w, 910.0, 450.0)), (blue(), blue(), orange()));
+    // A quarter turn, by the handle above it.
+    let top = on_stage(&w, 800.0, 400.0) - vec2(0.0, 22.0);
+    let right = on_stage(&w, 900.0, 450.0) + vec2(30.0, 0.0);
+    drag(&mut w, top, right, Modifiers::SHIFT);
+    assert_eq!((at(&w, 800.0, 540.0), at(&w, 890.0, 450.0)), (blue(), orange()));
+}
+
+#[test]
+fn a_box_cuts_out_part_of_the_drawing() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    let before = w.state().editor.project().clone();
+    drag_stage(&mut w, (500.0, 200.0), (750.0, 800.0), Modifiers::NONE);
+    assert_eq!(*w.state().editor.project(), before, "drawing a box shouldn't change anything yet");
+    drag_stage(&mut w, (650.0, 600.0), (250.0, 600.0), Modifiers::NONE);
+    assert_eq!((at(&w, 650.0, 350.0), at(&w, 250.0, 350.0)), (None, orange()));
+    assert_eq!((at(&w, 320.0, 450.0), at(&w, 780.0, 450.0)), (blue(), blue()));
+}
+
+#[test]
+fn edges_and_corners_can_be_pulled() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    drag_stage(&mut w, (1000.0, 500.0), (1150.0, 500.0), Modifiers::NONE);
+    assert_eq!(w.state().editor.can_undo(), Some("Reshape"));
+    assert_eq!((at(&w, 1100.0, 500.0), at(&w, 1100.0, 320.0)), (orange(), None));
+    drag_stage(&mut w, (600.0, 300.0), (450.0, 150.0), Modifiers::NONE);
+    assert_eq!(at(&w, 480.0, 180.0), orange());
+    picture(&mut w, "reshape");
+}
+
+#[test]
+fn lines_ovals_the_bucket_and_the_eyedropper() {
+    let dir = folder();
+    let mut w = window(&dir, "light");
+    plain(&mut w, Key::L);
+    for (a, b) in [((600.0, 300.0), (900.0, 300.0)), ((900.0, 300.0), (900.0, 600.0)), ((900.0, 600.0), (600.0, 600.0)), ((600.0, 600.0), (600.0, 306.0))] {
+        drag_stage(&mut w, a, b, Modifiers::NONE);
+    }
+    plain(&mut w, Key::G);
+    // The gap in the corner is small enough to count as closed.
+    click_stage(&mut w, 750.0, 450.0);
+    assert_eq!((at(&w, 750.0, 450.0), at(&w, 610.0, 590.0), at(&w, 950.0, 450.0)), (orange(), orange(), None));
+    click_stage(&mut w, 100.0, 100.0);
+    w.get_by_label("That area isn't closed. Close the opening, or let the bucket cross bigger gaps.");
+
+    w.state_mut().line = Paint::Color(BLUE);
+    plain(&mut w, Key::O);
+    drag_stage(&mut w, (1100.0, 300.0), (1500.0, 420.0), Modifiers::SHIFT);
+    assert_eq!((at(&w, 1300.0, 500.0), at(&w, 1100.0, 500.0)), (orange(), blue()), "Shift should make it a circle");
+    picture(&mut w, "shapes");
+    plain(&mut w, Key::I);
+    w.state_mut().fill = Paint::Color(BLUE);
+    click_stage(&mut w, 1300.0, 500.0);
+    assert_eq!(Some(w.state().fill), orange());
+    click_stage(&mut w, 750.0, 300.0);
+    assert_eq!(w.state().line, Paint::Color(Color([0, 0, 0, 255])));
+}
+
+#[test]
+fn a_locked_swatch_recolors_everything_drawn_with_it() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    push(&mut w, "Blue");
+    push(&mut w, "Locked");
+    let swatch = w.state().project().palette.iter().find(|s| s.name == "Blue").unwrap().clone();
+    assert!(swatch.locked);
+    stroke(&mut w, &[(300.0, 300.0), (900.0, 500.0)]);
+    assert_eq!(at(&w, 600.0, 400.0), Some(Paint::Swatch(swatch.id)));
+    w.state_mut().run(&Command::ChangeSwatch(engine::Swatch { color: Color([20, 200, 40, 255]), ..swatch }));
+    assert_eq!(pixel(&mut w, 600.0, 400.0), [20, 200, 40]);
+    // Choosing a color recolors what's selected.
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 600.0, 400.0);
+    push(&mut w, "Red");
+    assert_eq!(at(&w, 600.0, 400.0), Some(Paint::Color(Color([0xD9, 0x30, 0x25, 255]))));
+    assert_eq!(w.state().editor.can_undo(), Some("Change Color"));
+    picture(&mut w, "swatches");
+}
+
+#[test]
+fn onion_skin_shows_the_cels_around_this_one() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    for k in 0..4 {
+        if k > 0 {
+            plain(&mut w, Key::N);
+        }
+        let x = 400.0 + 250.0 * k as f32;
+        stroke(&mut w, &[(x, 300.0), (x + 40.0, 800.0)]);
+    }
+    plain(&mut w, Key::ArrowLeft);
+    assert_eq!(pixel(&mut w, 670.0, 550.0), WHITE);
+    key(&mut w, Modifiers::SHIFT, Key::O);
+    assert!(w.state().tool == Tool::Brush, "Shift+O also picked the oval");
+    picture(&mut w, "onion");
+    let (before, now, after) = (pixel(&mut w, 670.0, 550.0), pixel(&mut w, 920.0, 550.0), pixel(&mut w, 1170.0, 550.0));
+    assert!(before != WHITE && before[0] > before[1], "the cel before isn't red: {before:?}");
+    assert!(after != WHITE && after[1] > after[0], "the cel after isn't green: {after:?}");
+    assert_eq!(now, ORANGE);
+    // It's only a guide.
+    assert_eq!(evaluate(w.state().project(), w.state().playhead).drawings.len(), 1);
+}
+
+#[test]
+fn zooming_and_panning_keep_the_place_under_the_pointer() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    let here = on_stage(&w, 700.0, 400.0);
+    w.input_mut().events.push(Event::PointerMoved(here));
+    w.step();
+    w.input_mut().events.push(Event::Zoom(4.0));
+    w.run_steps(20);
+    let now = on_stage(&w, 700.0, 400.0);
+    assert!(now.distance(here) < 1.5, "the place moved from {here:?} to {now:?}");
+    let far = on_stage(&w, 800.0, 400.0);
+    assert!((far.x - now.x) > 150.0, "it didn't zoom in");
+    w.input_mut().events.push(Event::MouseWheel { source: MouseWheelSource::Trackpad, unit: MouseWheelUnit::Point, delta: vec2(-40.0, 30.0), phase: TouchPhase::Move, modifiers: Modifiers::NONE });
+    w.run_steps(30);
+    let moved = on_stage(&w, 700.0, 400.0) - now;
+    assert!((moved - vec2(-40.0, 30.0)).length() < 2.0, "it scrolled by {moved:?}");
+    // Drawing still lands under the pointer.
+    stroke(&mut w, &[(690.0, 400.0), (720.0, 410.0)]);
+    assert_eq!(at(&w, 705.0, 405.0), orange());
+    key(&mut w, CMD, Key::Num1);
+    assert!(on_stage(&w, 700.0, 400.0).distance(here) < 1.0);
+}
+
+#[test]
+fn scenes_open_in_place_and_change_everywhere() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    let stage = find(&w, "Stage");
+    two_squares(&mut w);
+    click_stage(&mut w, 720.0, 430.0);
+    plain(&mut w, Key::F8);
+    assert_eq!(find(&w, "Stage"), stage, "the stage moved when the panels changed");
+    assert_eq!(w.state().project().scenes.len(), 1);
+    // It went onto a layer of its own, looking just the same.
+    assert_eq!(spans(&w, 0), [(0, 1)]);
+    assert_eq!(w.state().timeline().layers.len(), 2);
+    assert_eq!(pixel(&mut w, 750.0, 450.0), [30, 90, 220]);
+    // A second instance, moved well away and turned.
+    push(&mut w, "Place");
+    drag_stage(&mut w, (960.0, 540.0), (1400.0, 540.0), Modifiers::NONE);
+    picture(&mut w, "two-instances");
+    assert_eq!(pixel(&mut w, 1400.0, 540.0), [30, 90, 220]);
+
+    double_click_stage(&mut w, 1400.0, 540.0);
+    find(&w, "Main timeline");
+    assert!(w.state().which().is_some());
+    assert_eq!(find(&w, "Stage"), stage, "the stage moved when the scene opened");
+    // Inside, places are the scene's own, so this is where it was first drawn.
+    let inside = on_stage(&w, 750.0, 450.0);
+    plain(&mut w, Key::B);
+    w.state_mut().fill = Paint::Color(Color([250, 220, 0, 255]));
+    click(&mut w, inside);
+    w.state_mut().finish_merging();
+    picture(&mut w, "in-place");
+    // Undoing past the scene's creation puts us back outside.
+    plain(&mut w, Key::Escape);
+    assert!(w.state().which().is_none());
+    for x in [750.0, 1400.0] {
+        let y = if x < 1000.0 { 450.0 } else { 540.0 };
+        assert_eq!(pixel(&mut w, x, y), [250, 220, 0], "the instance at {x} didn't change");
+    }
+    plain(&mut w, Key::V);
+    double_click_stage(&mut w, 1400.0, 540.0);
+    assert!(w.state().which().is_some());
+    while w.state().editor.can_undo().is_some() {
+        key(&mut w, CMD, Key::Z);
+    }
+    assert!(w.state().which().is_none());
+    assert_eq!(w.state().timeline().layers.len(), 1);
+}
+
+#[test]
+fn a_motion_tween_moves_eases_and_can_be_retimed() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::O);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (200.0, 200.0), (400.0, 400.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    // K makes the first keyframe. Then go to frame 25, and moving it there makes another.
+    plain(&mut w, Key::K);
+    w.state_mut().go_to(24);
+    plain(&mut w, Key::K);
+    assert_eq!(spans(&w, 0), [(0, 25)]);
+    drag_stage(&mut w, (300.0, 300.0), (1500.0, 300.0), Modifiers::NONE);
+    let x = |w: &Window, f: i64| {
+        let p = w.state().project();
+        evaluate(p, p.rate.frames(f)).drawings[0].at.apply(point(300.0, 300.0)).x.round() as i32
+    };
+    assert_eq!([0, 12, 24].map(|f| x(&w, f)), [300, 900, 1500]);
+    w.state_mut().go_to(12);
+    w.run_steps(3);
+    drag_stage(&mut w, (900.0, 300.0), (900.0, 800.0), Modifiers::NONE);
+    picture(&mut w, "tween");
+    // Drag that new keyframe earlier.
+    let k = find(&w, "Keyframe on Layer 1, frame 13").center();
+    drag(&mut w, k, k - vec2(6.0 * FRAME, 0.0), Modifiers::NONE);
+    assert_eq!(x(&w, 6), 900);
+    find(&w, "Keyframe on Layer 1, frame 7");
+    let item = w.state().selection[0];
+    w.state_mut().run(&Command::SetEase { item, frame: 6, ease: Ease::SpeedUp });
+    assert!(x(&w, 15) < 1200);
+}
+
+#[test]
+fn copies_can_be_pasted_on_another_frame() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    click_stage(&mut w, 720.0, 430.0);
+    w.input_mut().events.push(Event::Copy);
+    w.step();
+    w.state_mut().go_to(5);
+    w.input_mut().events.push(Event::Paste("Artwork from Live Animator".into()));
+    w.run_steps(3);
+    assert_eq!((spans(&w, 0), at(&w, 750.0, 450.0)), (vec![(0, 1), (5, 1)], blue()));
+    assert!(w.state().picked.is_some());
+    // Items too, from the timeline.
+    push(&mut w, "Cel on Layer 1, frame 1, 1 long");
+    w.input_mut().events.push(Event::Copy);
+    w.step();
+    w.state_mut().go_to(9);
+    w.input_mut().events.push(Event::Paste("Artwork from Live Animator".into()));
+    w.run_steps(3);
+    assert_eq!(spans(&w, 0), [(0, 1), (5, 1), (9, 1)]);
+}
+
+#[test]
+fn a_dragged_corner_joins_what_its_near() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::L);
+    for (a, b) in [((300.0, 300.0), (600.0, 300.0)), ((900.0, 200.0), (900.0, 700.0)), ((300.0, 700.0), (600.0, 800.0))] {
+        drag_stage(&mut w, a, b, Modifiers::NONE);
+    }
+    let ends = |w: &Window, x: f32, y: f32| {
+        let p = w.state().project();
+        let segs = p.drawings().flat_map(|d| d.shapes().to_vec()).flat_map(|s| geom::raw::subpaths(&s.path)).flat_map(|s| s.segs);
+        segs.flat_map(|g| [g.c[0], g.c[3]]).filter(|q| q.distance(geom::Vec2::new(x, y)) < 0.6).count()
+    };
+    plain(&mut w, Key::V);
+    // Onto the middle of a line, from a little way off, and then away with that line in tow.
+    let (from, near) = (on_stage(&w, 600.0, 300.0), on_stage(&w, 888.0, 400.0));
+    press(&mut w, from, near, Modifiers::NONE);
+    picture(&mut w, "snapping");
+    // The line has already reached the place it snapped to, not a step behind.
+    let middle = on_stage(&w, 750.0, 375.0);
+    assert!(w.render().unwrap().get_pixel(middle.x as u32, middle.y as u32).0[0] < 160);
+    button(&mut w, near, false, Modifiers::NONE);
+    w.run_steps(40);
+    assert!(ends(&w, 900.0, 400.0) >= 1);
+    drag_stage(&mut w, (900.0, 400.0), (1000.0, 450.0), Modifiers::NONE);
+    assert_eq!(ends(&w, 1000.0, 450.0), 3);
+    // Onto the end of a line.
+    drag_stage(&mut w, (600.0, 800.0), (890.0, 706.0), Modifiers::NONE);
+    assert_eq!(ends(&w, 900.0, 700.0), 2);
+    // Command turns it off.
+    drag_stage(&mut w, (300.0, 300.0), (310.0, 692.0), Modifiers::COMMAND);
+    assert_eq!((ends(&w, 300.0, 700.0), ends(&w, 310.0, 692.0)), (1, 1));
+}
+
+#[test]
+fn shift_drags_a_corner_and_shift_clicks_still_select() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    two_squares(&mut w);
+    let before = w.state().project().clone();
+    let corner = on_stage(&w, 600.0, 300.0);
+    button(&mut w, corner, true, Modifiers::SHIFT);
+    button(&mut w, corner, false, Modifiers::SHIFT);
+    w.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+    w.run_steps(40);
+    assert_eq!(*w.state().project(), before);
+    assert!(w.state().picked.is_some());
+    plain(&mut w, Key::Escape);
+    drag_stage(&mut w, (600.0, 300.0), (450.0, 150.0), Modifiers::SHIFT);
+    assert_eq!(at(&w, 480.0, 180.0), orange());
+    assert!(!w.state().picked.is_some());
+}
+
+#[test]
+fn the_frame_rate_can_be_typed() {
+    let dir = folder();
+    let mut w = window(&dir, "light");
+    plain(&mut w, Key::V);
+    let box_now = |w: &Window| {
+        let b = w.get_all_by_role(eframe::egui::accesskit::Role::TextInput).find(|n| n.value().is_some_and(|v| v.parse::<engine::Rate>().is_ok())).unwrap();
+        (b.rect().center(), b.value().unwrap())
+    };
+    let set = |w: &mut Window, text: &str| {
+        let (at, _) = box_now(w);
+        click(w, at);
+        key(w, CMD, Key::A);
+        w.input_mut().events.push(Event::Text(text.to_owned()));
+        w.run_steps(2);
+        plain(w, Key::Enter);
+        w.run_steps(3);
+        box_now(w).1
+    };
+    assert_eq!((set(&mut w, "15"), w.state().project().rate), ("15".to_owned(), engine::Rate::whole(15).unwrap()));
+    assert_eq!((set(&mut w, "23.98"), w.state().project().rate), ("23.976".to_owned(), engine::Rate::COMMON[1]));
+    // Nonsense leaves it alone, and says why.
+    assert_eq!(set(&mut w, "0"), "23.976");
+    picture(&mut w, "frame-rate");
+}
+
+#[test]
+fn curves_flow_and_join_under_the_pointer() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::R);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (500.0, 400.0), (1400.0, 800.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    // Bend the two sides by a corner, then pull the corner out.
+    drag_stage(&mut w, (950.0, 400.0), (950.0, 350.0), Modifiers::NONE);
+    drag_stage(&mut w, (1400.0, 600.0), (1440.0, 600.0), Modifiers::NONE);
+    picture(&mut w, "corner-before");
+    let count = |w: &Window| shapes(w).iter().flat_map(|s| geom::raw::subpaths(&s.path)).map(|s| s.segs.len()).sum::<usize>();
+    assert_eq!(count(&w), 4);
+    drag_stage(&mut w, (1400.0, 400.0), (1500.0, 250.0), Modifiers::NONE);
+    picture(&mut w, "corner-flow");
+    w.state_mut().editor.undo();
+    w.run_steps(3);
+    drag_stage(&mut w, (1400.0, 400.0), (1500.0, 250.0), Modifiers::SHIFT);
+    picture(&mut w, "corner-stiff");
+    assert_eq!(count(&w), 4);
+    w.state_mut().editor.undo();
+    w.run_steps(3);
+    // Near where one curve would run, the two become one.
+    let (mut joined, mut tries) = (Vec::new(), 0);
+    for x in (1220..1400).step_by(20) {
+        for y in (420..600).step_by(20) {
+            drag_stage(&mut w, (1400.0, 400.0), (x as f32, y as f32), Modifiers::NONE);
+            if count(&w) == 3 {
+                if joined.len() == 3 {
+                    picture(&mut w, "corner-joined");
+                }
+                joined.push((x, y));
+            }
+            tries += 1;
+            w.state_mut().editor.undo();
+            w.run_steps(2);
+        }
+    }
+    println!("joined at {} of {tries}: {joined:?}", joined.len());
+    assert!((4..tries / 2).contains(&joined.len()), "{joined:?}");
+}

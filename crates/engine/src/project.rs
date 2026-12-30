@@ -3,8 +3,11 @@
 //! Unchanged parts are shared between copies through `Arc`, so keeping a whole project for each
 //! undo step costs almost nothing.
 
+use crate::palette::{Swatch, starters};
+use crate::scene::{Instance, Scene};
 use crate::settings::Values;
 use crate::time::{Rate, Tick};
+use geom::{Affine, Rect};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -36,6 +39,11 @@ pub struct Project {
     /// Settings this project overrides.
     #[serde(default)]
     pub settings: Values,
+    #[serde(default)]
+    pub palette: Arc<Vec<Swatch>>,
+    /// The library's scenes.
+    #[serde(default)]
+    pub scenes: Vec<Arc<Scene>>,
     pub main: Arc<Timeline>,
 }
 
@@ -70,6 +78,7 @@ pub enum Kind {
     Cel(#[serde(with = "by_id")] Arc<Drawing>),
     /// A frame group: cels that move together.
     Group(Vec<Cel>),
+    Instance(Instance),
 }
 
 /// One cel inside a frame group.
@@ -100,12 +109,32 @@ pub enum Art {
 pub struct Shape {
     pub path: geom::Path,
     pub paint: Paint,
+    /// How wide a line is. A fill has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+}
+
+impl Shape {
+    pub fn fill(path: geom::Path, paint: Paint) -> Shape {
+        Shape { path, paint, width: None }
+    }
+    pub fn line(path: geom::Path, paint: Paint, width: f32) -> Shape {
+        Shape { path, paint, width: Some(width) }
+    }
+    pub fn bounds(&self) -> Rect {
+        self.path.bounds().inflate(self.width.unwrap_or(0.0) / 2.0)
+    }
+    pub fn transformed(&self, by: &Affine) -> Shape {
+        Shape { path: self.path.transformed(by), paint: self.paint, width: self.width.map(|w| w * by.mean_scale()) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Paint {
     Color(Color),
+    /// Tied to a locked swatch.
+    Swatch(Id),
 }
 
 /// The same id always means the same artwork, so there's no need to compare every curve.
@@ -142,6 +171,7 @@ impl Item {
             return None;
         }
         match &self.kind {
+            Kind::Instance(_) => None,
             Kind::Cel(d) => Some(d),
             Kind::Group(cels) => {
                 let t = t - self.start;
@@ -149,9 +179,13 @@ impl Item {
             }
         }
     }
-    /// Its cels, whether it is one or a group of them.
+    pub fn instance(&self) -> Option<&Instance> {
+        if let Kind::Instance(i) = &self.kind { Some(i) } else { None }
+    }
+    /// Its cels, whether it is one or a group of them. An instance has none of its own.
     pub fn cels(&self) -> Vec<Cel> {
         match &self.kind {
+            Kind::Instance(_) => Vec::new(),
             Kind::Cel(d) => vec![Cel { at: Tick::ZERO, len: self.len, drawing: d.clone() }],
             Kind::Group(cels) => cels.clone(),
         }
@@ -164,6 +198,11 @@ impl Item {
         }
         match &self.kind {
             Kind::Cel(_) => Some(Item { start: from, len: to - from, ..self.clone() }),
+            Kind::Instance(i) => {
+                let mut i = i.clone();
+                i.start_later(from - self.start);
+                Some(Item { id: self.id, start: from, len: to - from, kind: Kind::Instance(i) })
+            }
             Kind::Group(cels) => {
                 // A group can have gaps, so it shrinks to fit the cels that are left.
                 let kept: Vec<(Tick, Tick, &Cel)> = cels
@@ -207,25 +246,52 @@ impl Timeline {
 impl Project {
     pub fn new(rate: Rate, stage: (u32, u32)) -> Project {
         let main = Timeline { layers: vec![Arc::new(Layer::new("Layer 1"))] };
-        Project { rate, stage, background: Color::WHITE, settings: Values::default(), main: Arc::new(main) }
+        Project { rate, stage, background: Color::WHITE, settings: Values::default(), palette: Arc::new(starters()), scenes: Vec::new(), main: Arc::new(main) }
+    }
+
+    /// The main timeline, or a scene's.
+    pub fn timeline(&self, which: Option<Id>) -> Option<&Arc<Timeline>> {
+        which.map_or(Some(&self.main), |id| self.scene(id).map(|s| &s.timeline))
+    }
+    pub(crate) fn timeline_mut(&mut self, which: Option<Id>) -> Option<&mut Timeline> {
+        let Some(id) = which else { return Some(Arc::make_mut(&mut self.main)) };
+        let scene = self.scenes.iter_mut().find(|s| s.id == id)?;
+        Some(Arc::make_mut(&mut Arc::make_mut(scene).timeline))
+    }
+    fn timelines(&self) -> impl Iterator<Item = &Arc<Timeline>> {
+        std::iter::once(&self.main).chain(self.scenes.iter().map(|s| &s.timeline))
+    }
+    pub(crate) fn timelines_mut(&mut self) -> impl Iterator<Item = &mut Timeline> {
+        let scenes = self.scenes.iter_mut().map(|s| &mut Arc::make_mut(s).timeline);
+        std::iter::once(&mut self.main).chain(scenes).map(Arc::make_mut)
+    }
+    /// Which timeline a layer or item is on: `Some(None)` is the main one.
+    pub fn home(&self, id: Id) -> Option<Option<Id>> {
+        let has = |t: &Timeline| t.layer(id).is_some() || t.item(id).is_some();
+        if has(&self.main) {
+            return Some(None);
+        }
+        self.scenes.iter().find(|s| has(&s.timeline)).map(|s| Some(s.id))
     }
 
     /// Every drawing in use, each possibly more than once.
     pub fn drawings(&self) -> impl Iterator<Item = &Arc<Drawing>> {
-        self.main.layers.iter().flat_map(|l| &l.items).flat_map(|i| -> Box<dyn Iterator<Item = &Arc<Drawing>>> {
+        self.timelines().flat_map(|t| &t.layers).flat_map(|l| &l.items).flat_map(|i| -> Box<dyn Iterator<Item = &Arc<Drawing>>> {
             match &i.kind {
                 Kind::Cel(d) => Box::new(std::iter::once(d)),
                 Kind::Group(cels) => Box::new(cels.iter().map(|c| &c.drawing)),
+                Kind::Instance(_) => Box::new(std::iter::empty()),
             }
         })
     }
 
     pub fn drawings_mut(&mut self) -> impl Iterator<Item = &mut Arc<Drawing>> {
-        Arc::make_mut(&mut self.main).layers.iter_mut().flat_map(|l| &mut Arc::make_mut(l).items).flat_map(
+        self.timelines_mut().flat_map(|t| &mut t.layers).flat_map(|l| &mut Arc::make_mut(l).items).flat_map(
             |i| -> Box<dyn Iterator<Item = &mut Arc<Drawing>>> {
                 match &mut i.kind {
                     Kind::Cel(d) => Box::new(std::iter::once(d)),
                     Kind::Group(cels) => Box::new(cels.iter_mut().map(|c| &mut c.drawing)),
+                    Kind::Instance(_) => Box::new(std::iter::empty()),
                 }
             },
         )
@@ -237,18 +303,70 @@ impl Project {
 pub struct Picture {
     pub stage: (u32, u32),
     pub background: Color,
+    pub palette: Arc<Vec<Swatch>>,
     /// Bottom first.
-    pub drawings: Vec<Arc<Drawing>>,
+    pub drawings: Vec<Placed>,
+}
+
+/// A drawing, and how it appears on the stage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub drawing: Arc<Drawing>,
+    pub at: Affine,
+    /// The item on the evaluated timeline that it came from.
+    pub item: Id,
+    /// 1 is solid.
+    pub alpha: f32,
+    /// Drawn all in one color, as onion skin is.
+    pub tint: Option<Color>,
+    /// Rubbed out so far by an eraser that's still down.
+    pub cut: Option<Arc<geom::Path>>,
+}
+
+impl Placed {
+    pub fn new(drawing: Arc<Drawing>, at: Affine, item: Id) -> Placed {
+        Placed { drawing, at, item, alpha: 1.0, tint: None, cut: None }
+    }
 }
 
 /// The one question everything else asks: what does the project look like at `t`?
 /// The stage, playback and every export use this answer.
 pub fn evaluate(project: &Project, t: Tick) -> Picture {
-    let shown = project.main.layers.iter().rev().filter(|l| !l.hidden);
-    Picture {
-        stage: project.stage,
-        background: project.background,
-        drawings: shown.filter_map(|l| l.item_at(t)?.drawing_at(t).cloned()).collect(),
+    evaluate_in(project, None, t)
+}
+
+/// The same for any timeline. `None` is the main one.
+pub fn evaluate_in(project: &Project, which: Option<Id>, t: Tick) -> Picture {
+    let mut drawings = Vec::new();
+    // Pictures only change on whole frames, even while playing.
+    let t = project.rate.frames(project.rate.frame_at(t));
+    if let Some(timeline) = project.timeline(which) {
+        for (item, layer_t) in showing(timeline, t) {
+            place(project, item, layer_t, &Affine::IDENTITY, item.id, 0, &mut drawings);
+        }
+    }
+    Picture { stage: project.stage, background: project.background, palette: project.palette.clone(), drawings }
+}
+
+/// The items showing at `t`, bottom first.
+fn showing(timeline: &Timeline, t: Tick) -> impl Iterator<Item = (&Item, Tick)> {
+    timeline.layers.iter().rev().filter(|l| !l.hidden).filter_map(move |l| Some((l.item_at(t)?, t)))
+}
+
+/// Scenes this deep only come from a damaged file.
+const DEEPEST: usize = 64;
+
+fn place(project: &Project, item: &Item, t: Tick, at: &Affine, top: Id, depth: usize, out: &mut Vec<Placed>) {
+    let Some(i) = item.instance() else {
+        out.extend(item.drawing_at(t).filter(|d| !d.is_empty()).map(|d| Placed::new(d.clone(), *at, top)));
+        return;
+    };
+    let Some(scene) = project.scene(i.scene).filter(|_| depth < DEEPEST) else { return };
+    let t = t - item.start;
+    let at = at.mul(&i.matrix_at(t));
+    let inner = i.scene_time(t, project.scene_len(i.scene), project.rate.frame());
+    for (item, t) in showing(&scene.timeline, inner) {
+        place(project, item, t, &at, top, depth + 1, out);
     }
 }
 

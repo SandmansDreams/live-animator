@@ -11,7 +11,7 @@ pub const EXTENSION: &str = "live";
 /// Marks an SQLite file as ours ("Live").
 const OURS: i32 = 0x4C69_7665;
 /// Goes up whenever the format changes. [`upgrade`] brings older files up to date.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 
 #[derive(Debug)]
 pub enum Error {
@@ -120,11 +120,28 @@ pub(crate) fn read(db: &Connection) -> Result<Project, Error> {
     for d in project.drawings_mut() {
         *d = drawings.get(&d.id).cloned().ok_or_else(|| Error::Damaged("a drawing is missing".into()))?;
     }
+    // A scene inside itself would never finish drawing.
+    for s in &project.scenes {
+        let inside = s.timeline.layers.iter().flat_map(|l| &l.items).filter_map(|i| i.instance());
+        for i in inside {
+            if project.is_inside(s.id, i.scene) {
+                return Err(Error::Damaged(format!("{} contains itself", s.name)));
+            }
+        }
+    }
     Ok(project)
 }
 
 /// Brings an older project's structure up to date, one version at a time.
-fn upgrade(_from: i32, body: serde_json::Value) -> serde_json::Value {
+///
+/// Version 2 added scenes, instances, the palette and lines. A version 1 project has none, so it
+/// only needs a palette to start with.
+fn upgrade(from: i32, mut body: serde_json::Value) -> serde_json::Value {
+    if from < 2
+        && let (Some(project), Ok(palette)) = (body.as_object_mut(), serde_json::to_value(crate::palette::starters()))
+    {
+        project.insert("palette".into(), palette);
+    }
     body
 }
 

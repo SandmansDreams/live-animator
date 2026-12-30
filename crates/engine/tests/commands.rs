@@ -20,16 +20,28 @@ fn spans(p: &Project, n: usize) -> Vec<(i64, i64)> {
     p.main.layers[n].items.iter().map(|i| (p.rate.frame_at(i.start), p.rate.frame_at(i.len))).collect()
 }
 fn square() -> Shape {
-    Shape { path: geom::Path::rect(0.0, 0.0, 10.0, 10.0), paint: Paint::Color(Color([255, 0, 0, 255])) }
+    Shape::fill(geom::Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Color(Color([255, 0, 0, 255])))
 }
 fn check(p: &Project) {
-    for l in &p.main.layers {
+    let all = p.scenes.iter().map(|s| &s.timeline).chain([&p.main]);
+    for s in &p.scenes {
+        assert!(!s.timeline.layers.is_empty(), "a scene has no layers");
+        for l in &s.timeline.layers {
+            assert!(l.items.iter().filter_map(Item::instance).all(|i| !p.is_inside(s.id, i.scene)), "a scene is inside itself");
+        }
+    }
+    for l in all.flat_map(|t| &t.layers) {
         let mut free = Tick::ZERO;
         for i in &l.items {
             assert!(i.start >= free, "items overlap or are out of order: {:?}", spans(p, 0));
             assert!(i.len >= p.rate.frame(), "an item is shorter than a frame");
             assert!(p.rate.on_grid(i.start) && p.rate.on_grid(i.len), "a cel is off the grid");
             free = i.end();
+            if let Kind::Instance(i) = &i.kind {
+                assert!(p.scene(i.scene).is_some(), "an instance of a missing scene");
+                assert!(!i.keys.is_empty() && i.keys.is_sorted_by(|a, b| a.at < b.at), "keyframes are missing or out of order");
+                assert!(i.keys.iter().all(|k| p.rate.on_grid(k.at) && k.place.is_finite()));
+            }
             if let Kind::Group(cels) = &i.kind {
                 let mut at = Tick::ZERO;
                 assert!(!cels.is_empty(), "an empty group");
@@ -55,7 +67,9 @@ fn every_common_rate_is_exact() {
         }
     }
     assert_eq!(Rate::new(0, 1), None);
-    assert_eq!(Rate::whole(11), None);
+    assert_eq!((Rate::whole(0), Rate::whole(241), Rate::new(1, 2)), (None, None, None));
+    let day = Rate::whole(11).unwrap().frames(11 * 86_400).seconds();
+    assert!((day - 86_400.0).abs() < 1e-4, "a day at 11 fps came out as {day}");
 }
 
 #[test]
@@ -137,12 +151,12 @@ fn a_new_cel_in_a_group_makes_the_group_longer() {
 fn hidden_layers_are_not_in_the_picture() {
     let mut e = editor();
     let l = layer(&e, 0);
-    e.run(&Command::AddShape { layer: l, frame: 0, hold: 1, shape: square() }).unwrap();
+    e.run(&Command::Draw { layer: l, frame: 0, hold: 1, shapes: vec![square()] }).unwrap();
     assert_eq!(evaluate(e.project(), Tick::ZERO).drawings.len(), 1);
     assert_eq!(evaluate(e.project(), rate().frames(1)).drawings.len(), 0);
     e.run(&Command::HideLayer { layer: l, hidden: true }).unwrap();
     assert_eq!(evaluate(e.project(), Tick::ZERO).drawings.len(), 0);
-    assert!(e.run(&Command::AddShape { layer: l, frame: 0, hold: 1, shape: square() }).is_err());
+    assert!(e.run(&Command::Draw { layer: l, frame: 0, hold: 1, shapes: vec![square()] }).is_err());
 }
 
 #[test]
@@ -181,11 +195,17 @@ fn random_editing_never_breaks_the_timeline() {
         let mut history = vec![first.clone()];
         for _ in 0..150 {
             let p = e.project().clone();
-            let l = p.main.layers[r.usize(..p.main.layers.len())].id;
-            let all: Vec<Id> = p.main.layers.iter().flat_map(|l| l.items.iter().map(|i| i.id)).collect();
+            // On the main timeline or inside any scene.
+            let which = p.scenes.get(r.usize(..p.scenes.len() * 2 + 1)).map(|s| s.id);
+            let t = p.timeline(which).unwrap();
+            let l = t.layers[r.usize(..t.layers.len())].id;
+            let all: Vec<Id> = t.layers.iter().flat_map(|l| l.items.iter().map(|i| i.id)).collect();
             let some: Vec<Id> = all.iter().copied().filter(|_| r.u8(..4) == 0).collect();
             let one = if all.is_empty() { Id(0) } else { all[r.usize(..all.len())] };
-            let c = match r.u8(..13) {
+            let frame = r.i64(0..40);
+            let place = Place { at: geom::Vec2::new(r.f32() * 500.0, r.f32() * 500.0), scale: geom::Vec2::new(1.5, 0.5), turn: r.f32() * 360.0 };
+            let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
+            let c = match r.u8(..24) {
                 0 => Command::AddLayer { above: Some(l) },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
@@ -195,11 +215,25 @@ fn random_editing_never_breaks_the_timeline() {
                 8 => Command::ResizeItem { item: one, edge: if r.bool() { Edge::Start } else { Edge::End }, frames: r.i64(-9..9) },
                 9 => Command::Group(some),
                 10 => Command::Ungroup(some),
-                11 => Command::AddShape { layer: l, frame: r.i64(0..40), hold: 1, shape: square() },
+                11 => Command::Draw { layer: l, frame: r.i64(0..40), hold: 1, shapes: vec![square()] },
+                12 if !some.is_empty() => Command::MakeScene(some),
+                13 if !p.scenes.is_empty() => Command::PlaceScene { scene: p.scenes[r.usize(..p.scenes.len())].id, layer: l, frame, at: place.at },
+                14 | 15 => Command::AddKey { item: one, frame },
+                16 => Command::SetPlaces { places: vec![(one, place)], frame },
+                17 => Command::DeleteKey { item: one, frame },
+                18 => Command::MoveKey { item: one, frame, to: r.i64(0..40) },
+                19 => Command::SetLooping { item: one, looping: r.bool() },
+                20 => Command::Paste { layer: l, frame, items: instances(&some).into_iter().map(|i| (r.usize(..3), i)).collect() },
+                21 if !p.scenes.is_empty() => Command::DeleteScene(p.scenes[r.usize(..p.scenes.len())].id),
+                22 => match t.layer(l).and_then(|l| l.item_at(p.rate.frames(frame))?.drawing_at(p.rate.frames(frame)).cloned()) {
+                    Some(from) if !from.is_empty() => Command::MakeSceneOf { layer: l, frame, from, shapes: vec![0] },
+                    _ => continue,
+                },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };
             let _ = e.run(&c);
             check(e.project());
+            evaluate(e.project(), e.project().rate.frames(frame));
             if !Arc::ptr_eq(&p, e.project()) {
                 history.push(e.project().clone());
             }
@@ -211,5 +245,19 @@ fn random_editing_never_breaks_the_timeline() {
         assert_eq!(e.project(), &first);
         while e.redo() {}
         assert_eq!(e.project(), history.last().unwrap());
+    }
+}
+
+#[test]
+fn frame_rates_can_be_typed() {
+    let read = |s: &str| s.parse::<Rate>().ok();
+    for r in Rate::COMMON {
+        assert_eq!(read(&r.to_string()), Some(r), "{r}");
+    }
+    assert_eq!((read("23.98"), read("23.976 fps"), read("24000/1001")), (Some(Rate::COMMON[1]), Some(Rate::COMMON[1]), Some(Rate::COMMON[1])));
+    assert_eq!((read(" 15 "), read("12.5"), read("12,5")), (Rate::whole(15), Rate::new(25, 2), Rate::new(25, 2)));
+    assert_eq!(read("12.5").unwrap().to_string(), "12.5");
+    for bad in ["", "fps", "0", "-3", "999", "nan", "inf", "5/0", "fast"] {
+        assert_eq!(read(bad), None, "{bad}");
     }
 }

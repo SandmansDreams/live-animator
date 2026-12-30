@@ -17,3 +17,9 @@ serde_json = "1"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Merging shapes is ten times slower without this.
+[profile.dev.package.geom]
+opt-level = 2
+[profile.dev.package.engine]
+opt-level = 1

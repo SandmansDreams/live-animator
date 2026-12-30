@@ -1,0 +1,262 @@
+//! Drawing the way Flash does it: shapes merge, cut and fill each other.
+
+use engine::art::{self, Grab};
+use engine::corners::Curves;
+use engine::*;
+use geom::brush::{self, Sample, Tip};
+use geom::{Affine, Path, Vec2};
+use std::time::Instant;
+
+const RED: Paint = Paint::Color(Color([255, 0, 0, 255]));
+const BLUE: Paint = Paint::Color(Color([0, 0, 255, 255]));
+
+fn v(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
+}
+fn rect(x: f32, y: f32, w: f32, h: f32, p: Paint) -> Shape {
+    Shape::fill(Path::rect(x, y, w, h), p)
+}
+fn line(a: Vec2, b: Vec2) -> Shape {
+    Shape::line(Path::line(a, b), BLUE, 4.0)
+}
+fn draw(all: &[Shape]) -> Vec<Shape> {
+    all.iter().fold(Vec::new(), |d, s| art::add(&d, std::slice::from_ref(s)).0)
+}
+/// The color showing at a point.
+fn at(shapes: &[Shape], x: f32, y: f32) -> Option<Paint> {
+    art::hit(shapes, v(x, y), 0.0).map(|n| shapes[n].paint)
+}
+fn area(shapes: &[Shape]) -> f32 {
+    let of = |s: &Shape| {
+        let loops = s.path.flatten(&Affine::IDENTITY, 0.05);
+        loops.iter().map(|l| (0..l.points.len()).map(|i| l.points[i].cross(l.points[(i + 1) % l.points.len()])).sum::<f32>() / 2.0).sum::<f32>().abs()
+    };
+    shapes.iter().filter(|s| s.width.is_none()).map(of).sum()
+}
+
+#[test]
+fn same_colors_join_and_other_colors_cut() {
+    let joined = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED), rect(50.0, 0.0, 100.0, 100.0, RED)]);
+    assert_eq!(joined.len(), 1);
+    assert!((area(&joined) - 15_000.0).abs() < 20.0);
+    let cut = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED), rect(25.0, 25.0, 50.0, 50.0, BLUE)]);
+    assert_eq!(cut.len(), 2);
+    assert_eq!((at(&cut, 10.0, 10.0), at(&cut, 50.0, 50.0)), (Some(RED), Some(BLUE)));
+    assert!((area(&cut) - 10_000.0).abs() < 20.0, "the red shape kept what the blue one covers");
+}
+
+#[test]
+fn moving_a_shape_away_leaves_the_hole_it_cut() {
+    let d = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED), rect(25.0, 25.0, 50.0, 50.0, BLUE)]);
+    let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (640, 360)));
+    let layer = e.project().main.layers[0].id;
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: d }).unwrap();
+    let from = e.project().drawings().next().unwrap().clone();
+    let blue = art::hit(from.shapes(), v(50.0, 50.0), 0.0).unwrap();
+    let go = |by: f32| Command::ChangeShapes { layer, frame: 0, from: from.clone(), shapes: vec![blue], change: Change::Move(Affine::translate(by, 0.0)) };
+    // Dropped on the red, then carried on past it. Working from where it was picked up means
+    // the stop along the way does no damage.
+    e.run(&go(20.0)).unwrap();
+    let done = e.run(&go(200.0)).unwrap();
+    let now = e.project().drawings().next().unwrap().shapes().to_vec();
+    assert_eq!(at(&now, 50.0, 50.0), None);
+    assert_eq!((at(&now, 90.0, 50.0), at(&now, 250.0, 50.0)), (Some(RED), Some(BLUE)));
+    assert_eq!(done.shapes.iter().map(|n| now[*n].paint).collect::<Vec<_>>(), [BLUE]);
+    assert!((area(&now) - 10_000.0).abs() < 20.0);
+}
+
+#[test]
+fn erasing_splits_fills_and_lines() {
+    let d = draw(&[rect(0.0, 0.0, 100.0, 40.0, RED), line(v(-20.0, 20.0), v(120.0, 20.0))]);
+    let left = art::erase(&d, &Path::rect(40.0, -10.0, 20.0, 60.0)).unwrap();
+    assert_eq!(at(&left, 50.0, 10.0), None);
+    assert_eq!(at(&left, 50.0, 20.0), None);
+    assert_eq!((at(&left, 20.0, 10.0), at(&left, 80.0, 10.0), at(&left, 20.0, 20.0)), (Some(RED), Some(RED), Some(BLUE)));
+    assert_eq!(art::erase(&left, &Path::rect(-100.0, -100.0, 400.0, 400.0)).unwrap(), []);
+}
+
+#[test]
+fn the_bucket_fills_closed_areas_only() {
+    let (a, b, c, d) = (v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0));
+    let closed = draw(&[line(a, b), line(b, c), line(c, d), line(d, a)]);
+    let filled = art::fill(&closed, v(50.0, 50.0), RED, 0.0).unwrap();
+    assert_eq!(at(&filled, 50.0, 50.0), Some(RED));
+    assert_eq!(at(&filled, 0.0, 50.0), Some(BLUE), "the fill covered the line");
+    assert!((area(&filled) - 10_000.0).abs() < 20.0);
+    assert!(art::fill(&closed, v(150.0, 50.0), RED, 48.0).is_err(), "filled the outside");
+    // Recoloring joins it to its neighbors of the same color.
+    let blue = art::fill(&filled, v(50.0, 50.0), BLUE, 0.0).unwrap();
+    assert_eq!(at(&blue, 50.0, 50.0), Some(BLUE));
+
+    let open = draw(&[line(a, b), line(b, c), line(c, d), line(d, v(0.0, 8.0))]);
+    assert!(art::fill(&open, v(50.0, 50.0), RED, 0.0).is_err());
+    let filled = art::fill(&open, v(50.0, 50.0), RED, 12.0).unwrap();
+    assert!((area(&filled) - 10_000.0).abs() < 120.0, "area {}", area(&filled));
+    assert_eq!((at(&filled, 96.0, 96.0), at(&filled, -10.0, 5.0)), (Some(RED), None));
+}
+
+/// A wobbly brush stroke along some points.
+fn stroke(points: &[Vec2], size: f32) -> Path {
+    let samples: Vec<Sample> = points.iter().enumerate().map(|(n, p)| Sample::new(*p, 0.6 + 0.4 * (n as f32).sin())).collect();
+    brush::outline(&samples, &Tip::round(size), 1.0, 0.25)
+}
+
+#[test]
+fn the_bucket_fills_a_circle_drawn_with_the_brush() {
+    let ring = |from: f32, to: f32| -> Vec<Vec2> {
+        (0..=60).map(|k| (from + (to - from) * k as f32 / 60.0).to_radians()).map(|a| v(300.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin())).collect()
+    };
+    let closed = draw(&[Shape::fill(stroke(&ring(0.0, 370.0), 8.0), BLUE)]);
+    let filled = art::fill(&closed, v(300.0, 300.0), RED, 0.0).unwrap();
+    assert_eq!((at(&filled, 300.0, 300.0), at(&filled, 385.0, 300.0)), (Some(RED), Some(RED)));
+    // A gap of about 9 px.
+    let open = draw(&[Shape::fill(stroke(&ring(0.0, 351.0), 8.0), BLUE)]);
+    assert!(art::fill(&open, v(300.0, 300.0), RED, 0.0).is_err());
+    let filled = art::fill(&open, v(300.0, 300.0), RED, 24.0).unwrap();
+    assert_eq!((at(&filled, 300.0, 300.0), at(&filled, 220.0, 300.0), at(&filled, 420.0, 300.0)), (Some(RED), Some(RED), None));
+}
+
+#[test]
+fn pulling_an_edge_bends_both_shapes_along_it() {
+    let d = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED), rect(100.0, 0.0, 100.0, 100.0, BLUE)]);
+    let grab = art::grab(&d, v(101.0, 50.0), 4.0).unwrap();
+    assert!(matches!(grab, Grab::Edge(..)));
+    let bent = art::reshape(&d, grab, v(30.0, 0.0), Curves::Stiff).unwrap();
+    assert_eq!((at(&bent, 120.0, 50.0), at(&bent, 104.0, 3.0), at(&bent, 140.0, 50.0)), (Some(RED), Some(BLUE), Some(BLUE)));
+    assert!((area(&bent) - 20_000.0).abs() < 40.0, "a crack or an overlap opened between them");
+    // A corner takes both edges with it.
+    let grab = art::grab(&d, v(1.0, 1.0), 4.0).unwrap();
+    assert!(matches!(grab, Grab::Corner(_)));
+    for curves in [Curves::Stiff, Curves::Flow { unify: 5.0 }] {
+        let pulled = art::reshape(&d, grab, v(-50.0, -50.0), curves).unwrap();
+        assert_eq!(at(&pulled, -30.0, -30.0), Some(RED));
+    }
+}
+
+#[test]
+fn a_marquee_cuts_what_it_crosses() {
+    let d = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED)]);
+    let (cut, inside) = art::cut(&d, &Path::rect(50.0, -10.0, 100.0, 200.0)).unwrap();
+    assert_eq!((cut.len(), inside.len()), (2, 1));
+    let half = &cut[inside[0]];
+    assert!((area(std::slice::from_ref(half)) - 5000.0).abs() < 20.0);
+}
+
+#[test]
+fn a_marquee_cuts_every_shape_in_its_way() {
+    let d = draw(&[rect(600.0, 300.0, 400.0, 400.0, RED), rect(700.0, 400.0, 100.0, 100.0, BLUE)]);
+    let (cut, inside) = art::cut(&d, &Path::rect(500.0, 200.0, 250.0, 600.0)).unwrap();
+    let picked: Vec<Shape> = inside.iter().map(|n| cut[*n].clone()).collect();
+    let rest = art::without(&cut, &inside);
+    for (x, y, p) in [(650.0, 350.0, Some(RED)), (720.0, 450.0, Some(BLUE)), (780.0, 450.0, None), (900.0, 650.0, None)] {
+        assert_eq!(at(&picked, x, y), p, "picked at {x} {y}");
+    }
+    assert_eq!((at(&rest, 720.0, 450.0), at(&rest, 780.0, 450.0), at(&rest, 900.0, 650.0)), (None, Some(BLUE), Some(RED)));
+}
+
+#[test]
+fn locked_swatches_change_everything_tied_to_them() {
+    let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (640, 360)));
+    let layer = e.project().main.layers[0].id;
+    let mut s = Swatch { locked: true, ..Swatch::new("Shirt", Color([1, 2, 3, 255])) };
+    e.run(&Command::AddSwatch(s.clone())).unwrap();
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![rect(0.0, 0.0, 9.0, 9.0, s.paint())] }).unwrap();
+    s.color = Color([9, 9, 9, 255]);
+    e.run(&Command::ChangeSwatch(s.clone())).unwrap();
+    let paint = |e: &Editor| e.project().drawings().next().unwrap().shapes()[0].paint;
+    assert_eq!(palette::color_of(&e.project().palette, paint(&e)), s.color);
+    // Without the swatch, the artwork keeps its color.
+    e.run(&Command::DeleteSwatch(s.id)).unwrap();
+    assert_eq!(paint(&e), Paint::Color(s.color));
+    e.undo();
+    s.locked = false;
+    e.run(&Command::ChangeSwatch(s.clone())).unwrap();
+    s.color = Color([200, 0, 0, 255]);
+    e.run(&Command::ChangeSwatch(s)).unwrap();
+    assert_eq!(paint(&e), Paint::Color(Color([9, 9, 9, 255])));
+}
+
+/// A messy drawing session. Nothing may crash, and what's drawn must be what shows.
+#[test]
+fn a_long_messy_drawing_stays_right() {
+    let mut rng = fastrand::Rng::with_seed(7);
+    let paints = [RED, BLUE, Paint::Color(Color([0, 200, 0, 255])), Paint::Swatch(Id(5))];
+    let mut d: Vec<Shape> = Vec::new();
+    let (mut wrong, mut worst, mut checked, mut unfillable) = (0, 0.0_f64, 0, 0);
+    let mut times = Vec::new();
+    for n in 0..400 {
+        let mut p = v(rng.f32() * 1800.0, rng.f32() * 1000.0);
+        let mut heading = rng.f32() * std::f32::consts::TAU;
+        let points: Vec<Vec2> = (0..20)
+            .map(|_| {
+                heading += rng.f32() - 0.5;
+                p = p + v(heading.cos(), heading.sin()) * 9.0;
+                p
+            })
+            .collect();
+        let path = stroke(&points, 6.0 + rng.f32() * 18.0);
+        let paint = paints[rng.usize(..4)];
+        let began = Instant::now();
+        if n % 7 == 6 {
+            if let Some(left) = art::erase(&d, &path) {
+                d = left;
+                for q in &points[2..18] {
+                    checked += 1;
+                    wrong += usize::from(art::hit(&d, *q, 0.0).is_some_and(|n| d[n].width.is_none()));
+                }
+            }
+        } else if n % 7 == 5 {
+            d = art::add(&d, &[Shape::line(Path::line(points[0], points[19]), paint, 3.0)]).0;
+        } else if n % 7 == 4 {
+            match art::fill(&d, points[10], paint, 12.0) {
+                Ok(new) => {
+                    d = new;
+                    checked += 1;
+                    wrong += usize::from(!d.iter().any(|s| s.width.is_none() && s.paint == paint && s.path.contains(points[10], &Affine::IDENTITY, art::RULE)));
+                }
+                Err(_) => unfillable += 1,
+            }
+        } else {
+            d = art::add(&d, &[Shape::fill(path, paint)]).0;
+            for q in &points[2..18] {
+                checked += 1;
+                let shows = d.iter().rev().find(|s| s.width.is_none() && s.path.contains(*q, &Affine::IDENTITY, art::RULE));
+                wrong += usize::from(shows.map(|s| s.paint) != Some(paint));
+            }
+        }
+        let ms = began.elapsed().as_secs_f64() * 1e3;
+        times.push(ms);
+        worst = worst.max(ms);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("{} shapes. {wrong} of {checked} points wrong. {unfillable} clicks found nothing closed. Median {:.1} ms, worst {worst:.0} ms", d.len(), times[200]);
+    assert!(wrong * 500 <= checked, "{wrong} of {checked} points show the wrong thing");
+}
+
+/// Rings drawn by hand, with openings of different sizes.
+#[test]
+fn the_bucket_crosses_gaps_reliably() {
+    let mut rng = fastrand::Rng::with_seed(3);
+    let (mut filled, mut leaked, mut slowest) = (0, 0, 0.0_f64);
+    for _ in 0..60 {
+        let (r, size) = (40.0 + rng.f32() * 150.0, 4.0 + rng.f32() * 10.0);
+        let gap = 2.0 + rng.f32() * 14.0;
+        let sweep = 360.0 - ((gap + size) / r).to_degrees();
+        let wobble = rng.f32() * 6.0;
+        let ring: Vec<Vec2> = (0..=80)
+            .map(|k| (sweep * k as f32 / 80.0).to_radians())
+            .map(|a| (a, r + wobble * (a * 5.0).sin()))
+            .map(|(a, r)| v(400.0 + r * a.cos(), 400.0 + r * a.sin()))
+            .collect();
+        let d = draw(&[Shape::fill(stroke(&ring, size), BLUE)]);
+        let began = Instant::now();
+        if let Ok(d) = art::fill(&d, v(400.0, 400.0), RED, 24.0) {
+            filled += 1;
+            let outside = (0..36).map(|k| (k as f32 * 10.0).to_radians()).map(|a| at(&d, 400.0 + (r + 40.0) * a.cos(), 400.0 + (r + 40.0) * a.sin()));
+            leaked += usize::from(outside.flatten().count() > 0 || at(&d, 400.0, 400.0) != Some(RED));
+        }
+        slowest = slowest.max(began.elapsed().as_secs_f64() * 1e3);
+    }
+    println!("filled {filled} of 60, {leaked} leaked, slowest {slowest:.0} ms");
+    assert!(filled >= 57 && leaked == 0, "filled {filled} of 60, {leaked} leaked");
+}

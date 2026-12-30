@@ -44,6 +44,9 @@ _Avoid_: Symbol, actor, movie clip, component
 One placement of a scene on a layer, with its own position, length and effects. Changing the scene changes every instance.
 _Avoid_: Copy
 
+**Edit in place**:
+Opening a scene where one of its instances stands, with everything around it faded but still showing.
+
 **Loop point**:
 The mark on an instance where its scene starts again, because the instance is longer than the scene.
 
@@ -72,7 +75,7 @@ Whether an item starts exactly on a frame. Only clips can be off-grid.
 _Avoid_: Snapped, unsnapped
 
 **Snapping**:
-The pull that lines an item up with a nearby frame, playhead or edge of another item, including off-grid ones.
+The pull that lines something up with what it's dragged near. An item snaps to frames, the playhead and the edges of other items, including off-grid ones. A point snaps to other points and to lines, and joins them.
 _Avoid_: Magnet, align
 
 **Link**:
@@ -102,8 +105,11 @@ A value set at a moment in time, such as a position, a volume or an effect's str
 _Avoid_: Key, cel
 
 **Motion tween**:
-Movement the app fills in between one cel and the next.
+Movement of an instance that the app fills in between one keyframe and the next.
 _Avoid_: Classic tween, interpolation
+
+**Easing**:
+How a tween speeds up or slows down on its way from one keyframe to the next.
 
 **Shape tween**:
 A change of outline the app fills in between one cel's drawing and the next.
@@ -126,6 +132,13 @@ _Avoid_: Frame, image, sketch
 **Shape**:
 A filled or outlined area in a vector drawing. Shapes in the same drawing merge with and cut into each other.
 _Avoid_: Object, path
+
+**Fill**:
+A shape that is a colored area. The brush draws fills.
+
+**Line**:
+A shape that is a path with a width.
+_Avoid_: Stroke, outline
 
 **Shape group**:
 Shapes on the stage that are kept together and don't merge with others. Unrelated to a frame group.

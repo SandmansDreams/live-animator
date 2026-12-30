@@ -39,6 +39,16 @@ pub const THEME: &str = "look.theme";
 pub const SNAP: &str = "timeline.snap";
 pub const HOLD: &str = "timeline.hold";
 pub const LOOP: &str = "playback.loop";
+pub const BRUSH: &str = "draw.brush";
+pub const ERASER: &str = "draw.eraser";
+pub const LINE: &str = "draw.line";
+pub const SMOOTH: &str = "draw.smooth";
+pub const PRESSURE: &str = "draw.pressure";
+pub const GAP: &str = "draw.gap";
+pub const SNAP_POINTS: &str = "draw.snap";
+pub const ONION: &str = "onion.show";
+pub const ONION_BEFORE: &str = "onion.before";
+pub const ONION_AFTER: &str = "onion.after";
 pub const NEW_RATE: &str = "new.rate";
 pub const NEW_WIDTH: &str = "new.width";
 pub const NEW_HEIGHT: &str = "new.height";
@@ -77,11 +87,91 @@ pub const ALL: &[Setting] = &[
         per_project: true,
     },
     Setting {
+        key: BRUSH,
+        group: "Drawing",
+        name: "Brush size",
+        help: "How wide the brush is at full pressure.",
+        control: Control::Number { default: 12, min: 1, max: 500, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: ERASER,
+        group: "Drawing",
+        name: "Eraser size",
+        help: "How wide the eraser is at full pressure.",
+        control: Control::Number { default: 30, min: 1, max: 500, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: LINE,
+        group: "Drawing",
+        name: "Line width",
+        help: "How wide new lines and outlines are.",
+        control: Control::Number { default: 4, min: 1, max: 200, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: SMOOTH,
+        group: "Drawing",
+        name: "Smoothing",
+        help: "How much the brush evens out a shaky hand.",
+        control: Control::Number { default: 20, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PRESSURE,
+        group: "Drawing",
+        name: "Pen pressure",
+        help: "Press harder with a pen for a thicker stroke.",
+        control: Control::Toggle(true),
+        per_project: false,
+    },
+    Setting {
+        key: GAP,
+        group: "Drawing",
+        name: "Bucket gaps",
+        help: "The widest opening the paint bucket treats as closed.",
+        control: Control::Number { default: 12, min: 0, max: 48, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: SNAP_POINTS,
+        group: "Drawing",
+        name: "Snap points",
+        help: "Join a point to other points and lines when it's dragged near them. Hold Command (Ctrl on Windows and Linux) to turn this off for a moment.",
+        control: Control::Toggle(true),
+        per_project: false,
+    },
+    Setting {
+        key: ONION,
+        group: "Onion skin",
+        name: "Show onion skin",
+        help: "Show faint views of the cels before and after this one.",
+        control: Control::Toggle(false),
+        per_project: false,
+    },
+    Setting {
+        key: ONION_BEFORE,
+        group: "Onion skin",
+        name: "Cels before",
+        help: "How many earlier cels to show.",
+        control: Control::Number { default: 2, min: 0, max: 10, unit: "cels" },
+        per_project: false,
+    },
+    Setting {
+        key: ONION_AFTER,
+        group: "Onion skin",
+        name: "Cels after",
+        help: "How many later cels to show.",
+        control: Control::Number { default: 1, min: 0, max: 10, unit: "cels" },
+        per_project: false,
+    },
+    Setting {
         key: NEW_RATE,
         group: "New projects",
         name: "Frame rate",
         help: "Used when you make a new project.",
-        control: Control::Number { default: 24, min: 1, max: 60, unit: "fps" },
+        control: Control::Number { default: 24, min: 1, max: 240, unit: "fps" },
         per_project: false,
     },
     Setting {

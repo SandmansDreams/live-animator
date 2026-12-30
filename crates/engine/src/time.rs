@@ -55,10 +55,12 @@ impl Rate {
         Rate { num: 60, den: 1 },
     ];
 
-    /// `None` unless a frame is a whole number of ticks.
+    pub const FASTEST: u32 = 240;
+
+    /// `None` outside 1 to [`Rate::FASTEST`] frames per second.
     pub fn new(num: u32, den: u32) -> Option<Rate> {
-        let ticks = Tick::PER_SECOND.checked_mul(i64::from(den))?;
-        (num > 0 && den > 0 && ticks % i64::from(num) == 0).then_some(Rate { num, den })
+        let (n, d) = (u64::from(num), u64::from(den));
+        (d > 0 && n >= d && n <= d * u64::from(Self::FASTEST) && num <= 1_000_000).then_some(Rate { num, den })
     }
     pub fn whole(fps: u32) -> Option<Rate> {
         Rate::new(fps, 1)
@@ -66,9 +68,11 @@ impl Rate {
     pub fn fps(self) -> f64 {
         f64::from(self.num) / f64::from(self.den)
     }
-    /// How long one frame lasts.
+    /// How long one frame lasts. Exact for every common rate. For the few that don't divide
+    /// evenly, such as 11, it's the nearest tick, which is out by less than 0.1 ms a day.
     pub fn frame(self) -> Tick {
-        Tick(Tick::PER_SECOND * i64::from(self.den) / i64::from(self.num))
+        let num = i64::from(self.num);
+        Tick((Tick::PER_SECOND * i64::from(self.den) + num / 2) / num)
     }
     /// How long `n` frames last, which is also when frame `n` starts.
     pub fn frames(self, n: i64) -> Tick {
@@ -100,8 +104,38 @@ impl From<Rate> for (u32, u32) {
     }
 }
 
+/// Reads what someone types: `24`, `12.5`, `29.97`, `24000/1001`, with or without `fps`.
+impl std::str::FromStr for Rate {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Rate, ()> {
+        let s = s.trim().to_lowercase();
+        let s = s.strip_suffix("fps").unwrap_or(&s).trim().replace(',', ".");
+        if let Some((n, d)) = s.split_once('/') {
+            return Rate::new(n.trim().parse().map_err(drop)?, d.trim().parse().map_err(drop)?).ok_or(());
+        }
+        let fps: f64 = s.parse().map_err(drop)?;
+        if !(1.0..=f64::from(Self::FASTEST)).contains(&fps) {
+            return Err(());
+        }
+        // 23.98 and 29.97 are short for rates that never come out even.
+        for whole in [24u32, 30, 48, 60, 120] {
+            let exact = f64::from(whole) * 1000.0 / 1001.0;
+            if (fps - exact).abs() < 0.006 {
+                return Rate::new(whole * 1000, 1001).ok_or(());
+            }
+        }
+        let (num, den) = ((fps * 1000.0).round() as u32, 1000);
+        let (mut a, mut b) = (num, den);
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        Rate::new(num / a, den / a).ok_or(())
+    }
+}
+
 impl std::fmt::Display for Rate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.den == 1 { write!(f, "{}", self.num) } else { write!(f, "{:.2}", self.fps()) }
+        let s = format!("{:.3}", self.fps());
+        f.write_str(s.trim_end_matches('0').trim_end_matches('.'))
     }
 }
