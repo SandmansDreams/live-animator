@@ -105,7 +105,7 @@ A value set at a moment in time, such as a position, a volume or an effect's str
 _Avoid_: Key, cel
 
 **Motion tween**:
-Movement of an instance that the app fills in between one keyframe and the next.
+Movement the app fills in between one keyframe and the next. A cel, frame group, instance, video or image can have one, and stays the kind of item it was.
 _Avoid_: Classic tween, interpolation
 
 **Easing**:
@@ -172,6 +172,14 @@ Anything heard, in general. One piece of it on a timeline is a sound.
 **Waveform**:
 The drawn outline of a sound's loudness.
 
+**Volume curve**:
+How loud a sound plays from moment to moment, shaped by dragging its volume points.
+_Avoid_: Envelope, automation
+
+**Recording**:
+A sound made in the app with a microphone. It's saved as a file, so it's media like any other.
+_Avoid_: Take, voiceover
+
 ### Editing
 
 **Trim**:
@@ -183,7 +191,7 @@ Changing how fast an item plays, so it fills more or less time.
 _Avoid_: Retime, resize
 
 **Split**:
-Cutting one item into two at the playhead.
+Cutting one item into two at one moment, which can be between frames.
 _Avoid_: Razor, cut, slice
 
 **Break into frames**:

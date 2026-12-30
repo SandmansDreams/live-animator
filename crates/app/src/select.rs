@@ -7,7 +7,7 @@ use engine::{Change, Command, Drawing, Id, Kind, Place, Shape};
 use geom::{Affine, Rect, Vec2};
 use std::sync::Arc;
 
-/// Shapes picked up from a drawing. They're kept apart from the drawing they came from until
+/// Shapes picked up from a drawing, with all their places in that drawing's own space. They're kept apart from the drawing they came from until
 /// something else is selected, so passing over other shapes on the way does no damage.
 #[derive(Clone)]
 pub struct Picked {
@@ -151,7 +151,8 @@ pub enum Pull {
 
 /// What's under the pointer on the stage.
 pub enum Under {
-    Instance(Id),
+    /// An instance, video, image or tweened drawing, which moves as a whole.
+    Item(Id),
     Shape { layer: Id, drawing: Arc<Drawing>, shape: usize },
     /// The edge or corner of a shape.
     Edge { layer: Id, drawing: Arc<Drawing>, grab: Grab },
@@ -163,8 +164,42 @@ impl App {
         self.timeline().layer(layer)?.item_at(self.playhead)?.drawing_at(self.playhead).cloned()
     }
 
+    /// How a layer's drawing lies on the timeline at the playhead. Only tweened ones are anywhere
+    /// but where they were drawn.
+    pub(crate) fn drawing_lies(&self, layer: Id) -> Affine {
+        let now = self.project().rate.frames(self.frame());
+        let item = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead));
+        item.and_then(|i| Some(i.tween.as_ref()?.matrix_at(now - i.start))).unwrap_or(Affine::IDENTITY)
+    }
+    /// The other way: turns places on the timeline into places in the layer's drawing.
+    pub(crate) fn drawing_from(&self, layer: Id) -> Affine {
+        self.drawing_lies(layer).inverse().unwrap_or(Affine::IDENTITY)
+    }
+    /// Whether what a layer shows now moves in one piece.
+    pub(crate) fn moves_whole(&self, layer: Id) -> bool {
+        let item = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead));
+        item.is_some_and(|i| i.motion().is_some() && self.shaping != Some(i.id))
+    }
+    /// Lets the shapes of a tweened drawing be changed one by one.
+    pub(crate) fn edit_shapes(&mut self, item: Id) {
+        self.stop();
+        self.picked = None;
+        self.selection = vec![item];
+        self.follow_selected_layer();
+        self.selection.clear();
+        self.tool = crate::Tool::Select;
+        self.on_stage = true;
+        self.shaping = Some(item);
+        self.say("You can change its shapes now. Press Esc to go back to moving it.");
+    }
+
     /// Shapes stay picked only while the drawing they're in is still the one that shows.
     pub(crate) fn drop_stale_picks(&mut self) {
+        // Selecting something else, or leaving the drawing, ends working on its shapes.
+        let there = |id| self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some() && i.contains(self.playhead));
+        if self.trying.is_none() && self.shaping.is_some_and(|id| !self.selection.is_empty() || !there(id)) {
+            self.shaping = None;
+        }
         let Some(p) = &self.picked else { return };
         // While they're being dragged the drawing keeps changing.
         if self.trying.is_none() && (p.frame != self.frame() || self.drawing_on(p.layer).is_none_or(|d| d.id != p.now)) {
@@ -180,6 +215,9 @@ impl App {
         let lines = shapes.iter().filter(|n| from.shapes().get(**n).is_some_and(|s| s.width.is_some())).count();
         if lines == 0 || lines == shapes.len() {
             self.coloring_lines = lines > 0;
+        }
+        if !shapes.is_empty() {
+            self.shaping = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead)).filter(|i| i.tween.is_some()).map(|i| i.id);
         }
         self.picked = (!shapes.is_empty()).then(|| Picked { layer, frame: self.frame(), from, shapes, by: Affine::IDENTITY, now: now.id });
     }
@@ -214,7 +252,7 @@ impl App {
     pub(crate) fn selection_frame(&self) -> Option<Frame> {
         if let Some(p) = &self.picked {
             let rect = p.bounds();
-            return (rect.width() + rect.height() > 0.0).then_some(Frame { rect, at: p.by });
+            return (rect.width() + rect.height() > 0.0).then_some(Frame { rect, at: self.drawing_lies(p.layer).mul(&p.by) });
         }
         let [one] = self.selection.as_slice() else { return None };
         self.instance_frame(*one)
@@ -224,19 +262,36 @@ impl App {
         let p = self.project();
         let timeline = self.timeline();
         let (n, item) = timeline.item(id)?;
-        let i = item.instance().filter(|_| item.contains(self.playhead) && !timeline.layers[n].hidden)?;
+        let motion = item.motion().filter(|_| item.contains(self.playhead) && !timeline.layers[n].hidden)?;
         let t = p.rate.frames(self.frame()) - item.start;
-        let rect = p.scene_bounds(i.scene, i.scene_time(t, p.scene_len(i.scene), p.rate.frame()));
-        (!rect.is_empty()).then(|| Frame { rect, at: i.matrix_at(t) })
+        let rect = match &item.kind {
+            Kind::Instance(i) => p.scene_bounds(i.scene, i.scene_time(t, p.scene_len(i.scene), p.rate.frame())),
+            Kind::Clip(c) => p.media(c.media).map(|m| Rect::new(0.0, 0.0, m.size.0 as f32, m.size.1 as f32))?,
+            Kind::Cel(_) | Kind::Group(_) => item.drawing_at(self.playhead)?.bounds().fold(Rect::EMPTY, |a, b| a.union(&b)),
+        };
+        (!rect.is_empty()).then(|| Frame { rect, at: motion.matrix_at(t) })
     }
 
-    /// The places of the selected instances at the playhead.
+    /// Whether it's a video or image covering the whole stage, which is easy to move by mistake.
+    pub(crate) fn is_backdrop(&self, id: Id) -> bool {
+        let is_clip = self.timeline().item(id).is_some_and(|(_, i)| i.clip().is_some());
+        let (w, h) = self.project().stage;
+        let corners = [(0.0, 0.0), (w as f32, 0.0), (0.0, h as f32), (w as f32, h as f32)];
+        let inside = |f: &Frame, (x, y): (f32, f32)| {
+            let Some(p) = f.at.inverse().map(|back| back.apply(Vec2::new(x, y))) else { return false };
+            // Rounding can leave a corner just outside.
+            p.x >= f.rect.min.x - 1.0 && p.x <= f.rect.max.x + 1.0 && p.y >= f.rect.min.y - 1.0 && p.y <= f.rect.max.y + 1.0
+        };
+        is_clip && self.instance_frame(id).is_some_and(|f| corners.into_iter().all(|c| inside(&f, c)))
+    }
+
+    /// The places of the selected items at the playhead.
     pub(crate) fn selected_places(&self) -> Vec<(Id, Place)> {
         let now = self.project().rate.frames(self.frame());
         let timeline = self.timeline();
         let of = |id: &Id| {
             let (_, item) = timeline.item(*id)?;
-            Some((*id, item.instance().filter(|_| item.contains(now))?.place_at(now - item.start)))
+            Some((*id, item.motion().filter(|_| item.contains(now))?.place_at(now - item.start)))
         };
         self.selection.iter().filter_map(of).collect()
     }
@@ -250,9 +305,9 @@ impl App {
             let Some(back) = p.at.inverse() else { continue };
             let (local, reach) = (back.apply(at), reach / p.at.mean_scale().max(1e-3));
             let hit = art::hit(p.drawing.shapes(), local, reach);
-            if matches!(item.kind, Kind::Instance(_)) {
-                if hit.is_some() {
-                    return Some(Under::Instance(item.id));
+            if item.motion().is_some() && self.shaping != Some(item.id) {
+                if hit.is_some() || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
+                    return Some(Under::Item(item.id));
                 }
                 continue;
             }
@@ -274,8 +329,10 @@ impl App {
         if area.is_empty() {
             return;
         }
-        if let Some(d) = self.drawing_on(self.layer).filter(|_| self.timeline().layer(self.layer).is_some_and(|l| !l.hidden))
-            && let Some((shapes, inside)) = art::cut(d.shapes(), &geom::Path::rect(area.min.x, area.min.y, area.width(), area.height()))
+        let whole = self.moves_whole(self.layer);
+        let within = geom::Path::rect(area.min.x, area.min.y, area.width(), area.height()).transformed(&self.drawing_from(self.layer));
+        if let Some(d) = self.drawing_on(self.layer).filter(|_| !whole && self.timeline().layer(self.layer).is_some_and(|l| !l.hidden))
+            && let Some((shapes, inside)) = art::cut(d.shapes(), &within)
             && !inside.is_empty()
         {
             return self.pick(self.layer, Arc::new(Drawing::new(shapes)), inside);
@@ -283,6 +340,7 @@ impl App {
         let timeline = self.timeline().clone();
         let showing = timeline.layers.iter().filter(|l| !l.hidden).filter_map(|l| l.item_at(self.playhead));
         self.selection = showing
+            .filter(|i| !self.is_backdrop(i.id))
             .filter(|i| self.instance_frame(i.id).is_some_and(|f| !f.rect.transformed(&f.at).intersect(&area).is_empty()))
             .map(|i| i.id)
             .collect();

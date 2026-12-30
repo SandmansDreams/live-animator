@@ -288,7 +288,7 @@ fn a_big_project_stays_quick() {
         for f in 0..1000 {
             let path = geom::Path::ellipse((f % 90) as f32 * 20.0, l as f32 * 30.0, 40.0, 25.0);
             let drawing = engine::Drawing::new(vec![engine::Shape::fill(path, paint)]);
-            layer.items.push(engine::Item { id: Id::new(), start: rate.frames(f), len: rate.frame(), kind: Kind::Cel(drawing.into()) });
+            layer.items.push(engine::Item::new(rate.frames(f), rate.frame(), Kind::Cel(drawing.into())));
         }
         main.layers.push(layer.into());
     }

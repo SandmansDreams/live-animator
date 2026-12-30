@@ -53,9 +53,6 @@ fn a_bouncing_ball() {
     plain(&mut w, Key::O);
     drag_stage(&mut w, (200.0, 100.0), (400.0, 300.0), Modifiers::SHIFT);
     plain(&mut w, Key::V);
-    click_stage(&mut w, 300.0, 200.0);
-    double_click_stage(&mut w, 300.0, 200.0); // with its outline
-    plain(&mut w, Key::F8);
     // Up, down, up and down again.
     let places = [(0, 300.0, 200.0), (8, 700.0, 850.0), (16, 1100.0, 420.0), (24, 1500.0, 850.0)];
     for n in 0..places.len() {

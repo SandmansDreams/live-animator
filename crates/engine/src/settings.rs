@@ -39,6 +39,7 @@ pub const THEME: &str = "look.theme";
 pub const SNAP: &str = "timeline.snap";
 pub const HOLD: &str = "timeline.hold";
 pub const LOOP: &str = "playback.loop";
+pub const SCRUB: &str = "playback.scrub";
 pub const BRUSH: &str = "draw.brush";
 pub const ERASER: &str = "draw.eraser";
 pub const LINE: &str = "draw.line";
@@ -85,6 +86,14 @@ pub const ALL: &[Setting] = &[
         help: "Start again from the beginning at the end.",
         control: Control::Toggle(true),
         per_project: true,
+    },
+    Setting {
+        key: SCRUB,
+        group: "Playback",
+        name: "Sound while scrubbing",
+        help: "Hear what's under the playhead as you drag it.",
+        control: Control::Toggle(true),
+        per_project: false,
     },
     Setting {
         key: BRUSH,

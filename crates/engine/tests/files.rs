@@ -140,6 +140,13 @@ fn every_older_version_still_opens() {
     assert_eq!(spans, [(0, 2, 2), (2, 1, 1), (3, 1, 1)]);
     assert_eq!(p.drawings().filter(|d| d.shapes().len() == 1).count(), 4);
     assert!(p.scenes.is_empty() && !p.palette.is_empty());
+
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-2.live"))).unwrap();
+    let i = p.main.layers[0].items[0].instance().unwrap();
+    let keys: Vec<(i64, f32)> = i.motion.keys.iter().map(|k| (p.rate.frame_at(k.at), k.place.turn)).collect();
+    assert_eq!(keys, [(0, 0.0), (5, 45.0)]);
+    assert_eq!(p.drawings().map(|d| d.shapes().len()).collect::<Vec<_>>(), [2]);
+    assert!(p.media.is_empty() && p.main.layers[0].items[0].link.is_none());
 }
 
 #[test]
@@ -152,7 +159,7 @@ fn scenes_swatches_and_keyframes_survive_saving() {
     let layer = e.project().main.layers[0].id;
     let line = Shape::line(geom::Path::line(geom::Vec2::new(0.0, 90.0), geom::Vec2::new(50.0, 90.0)), swatch.paint(), 3.0);
     e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![line] }).unwrap();
-    e.run(&Command::ResizeItem { item, edge: Edge::End, frames: 9 }).unwrap();
+    e.run(&Command::ResizeItem { item, edge: Edge::End, by: Rate::whole(24).unwrap().frames(9) }).unwrap();
     let id = e.run(&Command::AddKey { item, frame: 5 }).unwrap().items[0];
     e.run(&Command::SetEase { item: id, frame: 0, ease: Ease::SpeedUp }).unwrap();
     let path = dir.join("Scenes.live");

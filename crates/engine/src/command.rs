@@ -3,15 +3,17 @@
 //! A command never edits the project it is given. It returns a changed copy, so a drag can show
 //! its result as it goes and only becomes an undo step when it ends.
 
+use crate::arrange::{self, Around, open_gap, put, resize, set_rate, take};
 use crate::art::{self, Grab};
 use crate::corners::Curves;
+use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::palette::{self, Swatch};
 use crate::project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
-use crate::scene::{Ease, Instance, Key, Place, Scene};
+use crate::scene::{Ease, Instance, Key, Motion, Place, Scene};
 use crate::settings::{self, Value};
 use crate::time::{Rate, Tick};
-use geom::{Affine, Path, Vec2};
-use std::collections::HashSet;
+use geom::{Affine, Path, Rect, Vec2};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +36,29 @@ pub enum Command {
     NewCel { layer: Id, frame: i64, hold: i64, copy: bool },
     DeleteItems(Vec<Id>),
     /// Overwrites whatever it lands on, or moves it later when `insert` is set.
-    MoveItems { items: Vec<Id>, frames: i64, layers: isize, insert: bool },
-    ResizeItem { item: Id, edge: Edge, frames: i64 },
+    /// Whatever they're linked to moves in time with them. Rounds to whole frames unless only
+    /// clips move.
+    MoveItems { items: Vec<Id>, by: Tick, layers: isize, insert: bool },
+    /// Holds a cel longer or shorter, or trims a clip.
+    ResizeItem { item: Id, edge: Edge, by: Tick },
+    /// Moves a clip's edge by changing how fast it plays.
+    Stretch { item: Id, edge: Edge, by: Tick },
+    SetSpeed { items: Vec<Id>, speed: f64 },
+    /// Clips split at exactly this moment, and drawings at the nearest frame.
+    Split { items: Vec<Id>, at: Tick },
+    Link(Vec<Id>),
+    Unlink(Vec<Id>),
+    AddMedia(Vec<Media>),
+    /// Changes what the project knows about a media file, such as where it is.
+    ChangeMedia(Media),
+    DeleteMedia(Id),
+    /// Places media one after another, adding any that aren't in the library yet. A video's
+    /// sounds go on layers of their own, linked to the picture. `skip` leaves out that much of the
+    /// beginning.
+    PlaceMedia { media: Vec<Media>, layer: Id, at: Tick, skip: Tick, onto: Onto },
+    SetLevels { item: Id, levels: Vec<Level> },
+    /// Turns video clips and images into cels that can be drawn on.
+    BreakIntoFrames(Vec<Id>),
     /// Makes frame groups, one on each layer.
     Group(Vec<Id>),
     Ungroup(Vec<Id>),
@@ -59,7 +82,14 @@ pub enum Command {
     DeleteScene(Id),
     /// Moves instances. One with several keyframes gets another at `frame`.
     SetPlaces { places: Vec<(Id, Place)>, frame: i64 },
-    /// A cel becomes a scene first. Past its end, the item is held or looped up to `frame`.
+    /// Lets items move from their first frame to their last, with a keyframe on each. Cels on the
+    /// same layer are grouped first, and one that lasts a single frame is held for a second.
+    Tween(Vec<Id>),
+    /// The same for some of a drawing's shapes, which move to a layer of their own.
+    TweenShapes { layer: Id, frame: i64, from: Arc<Drawing>, shapes: Vec<usize> },
+    /// Everything stays where it is at `frame`.
+    RemoveTween { items: Vec<Id>, frame: i64 },
+    /// Past its end, the item is held or looped up to `frame`.
     AddKey { item: Id, frame: i64 },
     DeleteKey { item: Id, frame: i64 },
     MoveKey { item: Id, frame: i64, to: i64 },
@@ -76,6 +106,17 @@ pub enum Command {
     SetBackground(Color),
     /// `None` goes back to the user's own setting.
     SetSetting { key: String, value: Option<Value> },
+}
+
+/// What happens to anything already where something is being placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Onto {
+    /// It stays, and a new layer is added if there's no room.
+    FreeSpace,
+    /// It always gets a new layer.
+    NewLayer,
+    Overwrite,
+    Insert,
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +147,7 @@ pub struct Done {
 type Outcome = Result<Done, Refused>;
 
 const EMPTY: Refused = Refused("There's no drawing here.");
-const GONE: Refused = Refused("That isn't in the project any more.");
+pub(crate) const GONE: Refused = Refused("That isn't in the project any more.");
 
 impl Command {
     /// For the Edit menu, as in "Undo Move".
@@ -122,7 +163,17 @@ impl Command {
             Command::NewCel { .. } => "New Cel",
             Command::DeleteItems(_) => "Delete",
             Command::MoveItems { .. } => "Move",
-            Command::ResizeItem { .. } => "Change Hold",
+            Command::ResizeItem { .. } => "Change Length",
+            Command::Stretch { .. } | Command::SetSpeed { .. } => "Change Speed",
+            Command::Split { .. } => "Split",
+            Command::Link(_) => "Link",
+            Command::Unlink(_) => "Unlink",
+            Command::AddMedia(_) => "Import",
+            Command::ChangeMedia(_) => "Find File",
+            Command::DeleteMedia(_) => "Remove File",
+            Command::PlaceMedia { .. } => "Place Clip",
+            Command::SetLevels { .. } => "Change Volume",
+            Command::BreakIntoFrames(_) => "Break into Frames",
             Command::Group(_) => "Group",
             Command::Ungroup(_) => "Ungroup",
             Command::Draw { .. } => "Draw",
@@ -140,6 +191,8 @@ impl Command {
             Command::RenameScene { .. } => "Rename Scene",
             Command::DeleteScene(_) => "Delete Scene",
             Command::SetPlaces { .. } => "Move",
+            Command::Tween(_) | Command::TweenShapes { .. } => "Create Motion Tween",
+            Command::RemoveTween { .. } => "Remove Tween",
             Command::AddKey { .. } => "Add Keyframe",
             Command::DeleteKey { .. } => "Delete Keyframe",
             Command::MoveKey { .. } => "Move Keyframe",
@@ -165,10 +218,10 @@ impl Command {
         let home = p.home(*layer).ok_or(GONE)?;
         let layer = layer_mut(p.timeline_mut(home).ok_or(GONE)?, *layer)?;
         if can_draw(layer, rate, *frame)? {
-            new_cel(layer, rate, *frame, *hold, false)?;
+            cel_in_space(layer, rate, *frame, *hold, None)?;
         }
         let d = drawing_mut(layer, rate, *frame)?;
-        *d = Arc::new(Drawing::new(d.shapes().iter().chain(shapes).cloned().collect()));
+        *d = Arc::new(d.with(d.shapes().iter().chain(shapes).cloned().collect()));
         Ok(Done { project: p, items: Vec::new(), frame: None, shapes: Vec::new() })
     }
 
@@ -187,12 +240,20 @@ impl Command {
             | Command::ChangeShapes { layer, .. }
             | Command::Reshape { layer, .. }
             | Command::MakeSceneOf { layer, .. }
+            | Command::TweenShapes { layer, .. }
             | Command::PlaceScene { layer, .. }
+            | Command::PlaceMedia { layer, .. }
             | Command::Paste { layer, .. } => Some(*layer),
             Command::DeleteItems(items) | Command::MoveItems { items, .. } | Command::Group(items) | Command::Ungroup(items) | Command::MakeScene(items) => {
                 items.first().copied()
             }
+            Command::Tween(items) | Command::RemoveTween { items, .. } => items.first().copied(),
+            Command::SetSpeed { items, .. } | Command::Split { items, .. } | Command::Link(items) | Command::Unlink(items) | Command::BreakIntoFrames(items) => {
+                items.first().copied()
+            }
             Command::ResizeItem { item, .. }
+            | Command::Stretch { item, .. }
+            | Command::SetLevels { item, .. }
             | Command::AddKey { item, .. }
             | Command::DeleteKey { item, .. }
             | Command::MoveKey { item, .. }
@@ -265,33 +326,50 @@ impl Command {
                 let bounds = p.scene_bounds(*scene, Tick::ZERO);
                 let pivot = if bounds.is_empty() { *at } else { bounds.center() };
                 let kind = Kind::Instance(Instance::new(*scene, pivot, *at));
-                let item = Item { id: Id::new(), start, len, kind };
+                let item = Item::new(start, len, kind);
                 done.items.push(item.id);
-                put_free(p.timeline_mut(home).ok_or(GONE)?, *layer, item)?;
-            }
-            Command::AddKey { item, frame } => {
-                let mut id = *item;
-                let is_cel = p.timeline(home).and_then(|t| t.item(id)).ok_or(GONE)?.1.instance().is_none();
-                if is_cel {
-                    // Only instances have keyframes, so drawings become a scene first.
-                    id = make_scene(&mut p, home, &[id])?;
-                }
-                add_key(p.timeline_mut(home).ok_or(GONE)?, rate, id, *frame)?;
-                done.items.push(id);
+                put_free(p.timeline_mut(home).ok_or(GONE)?, rate, *layer, item)?;
             }
             Command::Paste { layer, frame, items } => {
                 for scene in items.iter().filter_map(|(_, i)| i.instance()).map(|i| i.scene) {
                     fits(&p, home, scene)?;
                 }
+                if items.iter().filter_map(|(_, i)| i.clip()).any(|c| p.media(c.media).is_none()) {
+                    return Err(Refused("The file that uses has been removed from the library."));
+                }
                 done.items = paste(p.timeline_mut(home).ok_or(GONE)?, rate, *layer, *frame, items)?;
             }
-            _ => self.apply_to(p.timeline_mut(home).ok_or(GONE)?, rate, &mut done)?,
+            Command::AddMedia(media) => add_media(&mut p, media),
+            Command::ChangeMedia(new) => {
+                let m = p.media.iter_mut().find(|m| m.id == new.id).ok_or(GONE)?;
+                *m = Arc::new(new.clone());
+            }
+            Command::DeleteMedia(id) => {
+                if p.media_uses(*id) > 0 {
+                    return Err(Refused("That file is in use. Delete its clips first."));
+                }
+                p.media.retain(|m| m.id != *id);
+            }
+            Command::PlaceMedia { media, layer, at, skip, onto } => {
+                add_media(&mut p, media);
+                done.items = place_media(&mut p, home, media, *layer, (*at, *skip), *onto)?;
+            }
+            Command::BreakIntoFrames(ids) => {
+                let media = p.media.clone();
+                done.items = break_into_frames(p.timeline_mut(home).ok_or(GONE)?, rate, &media, ids)?;
+            }
+            _ => {
+                let around = around(&p);
+                self.apply_to(p.timeline_mut(home).ok_or(GONE)?, &around, &mut done)?;
+            }
         }
+        arrange::tidy_links(&mut p);
         Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes })
     }
 
     /// The commands that only change one timeline.
-    fn apply_to(&self, t: &mut Timeline, rate: Rate, done: &mut Changes) -> Result<(), Refused> {
+    fn apply_to(&self, t: &mut Timeline, around: &Around, done: &mut Changes) -> Result<(), Refused> {
+        let rate = around.rate;
         match self {
             Command::AddLayer { above } => add_layer(t, *above),
             Command::DeleteLayer(id) => {
@@ -314,28 +392,55 @@ impl Command {
             }
             Command::HideLayer { layer, hidden } => layer_mut(t, *layer)?.hidden = *hidden,
             Command::NewCel { layer, frame, hold, copy } => {
-                let (id, to) = new_cel(layer_mut(t, *layer)?, rate, *frame, *hold, *copy)?;
+                let (id, to) = new_cel(t, *layer, rate, *frame, *hold, *copy)?;
                 done.items.push(id);
                 done.frame = Some(to);
             }
             Command::DeleteItems(ids) => {
                 take(t, ids)?;
             }
-            Command::MoveItems { items, frames, layers, insert } => done.items = move_items(t, rate, items, *frames, *layers, *insert)?,
-            Command::ResizeItem { item, edge, frames } => {
-                resize(t, rate, *item, *edge, *frames)?;
+            Command::MoveItems { items, by, layers, insert } => done.items = arrange::move_items(t, rate, items, *by, *layers, *insert)?,
+            Command::ResizeItem { item, edge, by } => {
+                let ends = t.item(*item).ok_or(GONE)?.1.key_ends(rate);
+                resize(t, around, *item, *edge, *by)?;
+                item_mut(t, *item)?.keep_key_ends(rate, *edge, ends);
                 done.items.push(*item);
             }
-            Command::Group(ids) => done.items = group(t, ids)?,
-            Command::Ungroup(ids) => done.items = ungroup(t, ids)?,
+            Command::Stretch { item, edge, by } => {
+                arrange::stretch(t, around, *item, *edge, *by)?;
+                done.items.push(*item);
+            }
+            Command::SetSpeed { items, speed } => {
+                arrange::set_speed(t, around, items, *speed)?;
+                done.items.clone_from(items);
+            }
+            Command::Split { items, at } => {
+                done.items = arrange::split(t, rate, items, *at, true);
+                if done.items.is_empty() {
+                    return Err(Refused("There's nothing here to split. Move the playhead inside an item first."));
+                }
+            }
+            Command::Link(ids) => done.items = arrange::link(t, ids)?,
+            Command::Unlink(ids) => done.items = arrange::unlink(t, ids)?,
+            Command::SetLevels { item, levels } => {
+                let (n, _) = t.item(*item).ok_or(GONE)?;
+                let i = Arc::make_mut(&mut t.layers[n]).items.iter_mut().find(|i| i.id == *item).ok_or(GONE)?;
+                let Kind::Clip(Clip { part: Part::Sound(s), .. }) = &mut i.kind else { return Err(Refused("Only sounds have a volume.")) };
+                s.levels = levels.iter().filter(|l| l.db.is_finite()).map(|l| Level { db: l.db.clamp(Level::SILENT, Level::LOUDEST), ..*l }).collect();
+                s.levels.sort_by_key(|l| l.at);
+                s.levels.dedup_by_key(|l| l.at);
+                done.items.push(*item);
+            }
+            Command::Group(ids) => done.items = arrange::group(t, ids)?,
+            Command::Ungroup(ids) => done.items = arrange::ungroup(t, ids)?,
             Command::Draw { layer, frame, hold, shapes } => {
                 let layer = layer_mut(t, *layer)?;
                 if can_draw(layer, rate, *frame)? {
-                    new_cel(layer, rate, *frame, *hold, false)?;
+                    cel_in_space(layer, rate, *frame, *hold, None)?;
                 }
                 let d = drawing_mut(layer, rate, *frame)?;
                 let (all, new) = art::add(d.shapes(), shapes);
-                *d = Arc::new(Drawing::new(all));
+                *d = Arc::new(d.with(all));
                 done.shapes = new;
             }
             Command::Erase { layer, frame, along } => {
@@ -344,7 +449,7 @@ impl Command {
                     let d = drawing_mut(layer, rate, *frame)?;
                     let left = art::erase(d.shapes(), along).ok_or(Refused("That couldn't be erased. Try a slightly different stroke."))?;
                     if left != d.shapes() {
-                        *d = Arc::new(Drawing::new(left));
+                        *d = Arc::new(d.with(left));
                     }
                 }
             }
@@ -354,7 +459,7 @@ impl Command {
                     return Err(EMPTY);
                 }
                 let d = drawing_mut(layer, rate, *frame)?;
-                *d = Arc::new(Drawing::new(art::fill(d.shapes(), *at, *paint, *gap)?));
+                *d = Arc::new(d.with(art::fill(d.shapes(), *at, *paint, *gap)?));
             }
             Command::ChangeShapes { layer, frame, from, shapes, change } => {
                 let layer = layer_mut(t, *layer)?;
@@ -372,36 +477,66 @@ impl Command {
                     Change::Width(w) => picked.map(|s| Shape { width: s.width.map(|_| w.max(0.1)), ..s }).collect(),
                 };
                 let (all, new) = art::add(&rest, &new);
-                *d = Arc::new(Drawing::new(all));
+                *d = Arc::new(d.with(all));
                 done.shapes = new;
             }
             Command::Reshape { layer, frame, grab, by, curves } => {
                 let layer = layer_mut(t, *layer)?;
                 can_draw(layer, rate, *frame)?;
                 let d = drawing_mut(layer, rate, *frame)?;
-                *d = Arc::new(Drawing::new(art::reshape(d.shapes(), *grab, *by, *curves).ok_or(GONE)?));
+                *d = Arc::new(d.with(art::reshape(d.shapes(), *grab, *by, *curves).ok_or(GONE)?));
             }
             Command::SetPlaces { places, frame } => {
                 for (id, place) in places {
                     if !place.is_finite() {
                         return Err(Refused("That isn't a place on the stage."));
                     }
-                    let (i, at) = instance_at(t, rate, *id, *frame)?;
+                    let (i, at) = motion_at(t, rate, *id, *frame)?;
                     let n = if i.keys.len() == 1 { 0 } else { key_at(i, at) };
                     i.keys[n].place = *place;
                     done.items.push(*id);
                 }
             }
+            Command::Tween(ids) => {
+                let (items, last) = tween(t, around, ids)?;
+                (done.items, done.frame) = (items, Some(last));
+            }
+            Command::TweenShapes { layer, frame, from, shapes } => {
+                let (item, last) = tween_shapes(t, around, *layer, *frame, from, shapes)?;
+                done.items.push(item);
+                done.frame = last;
+            }
+            Command::RemoveTween { items, frame } => {
+                for id in items {
+                    if remove_tween(item_mut(t, *id)?, rate, *frame) {
+                        done.items.push(*id);
+                    }
+                }
+                if done.items.is_empty() {
+                    return Err(Refused("There's no tween here to remove."));
+                }
+            }
+            Command::AddKey { item, frame } => {
+                start_tween(item_mut(t, *item)?)?;
+                add_key(t, around, *item, *frame)?;
+                done.items.push(*item);
+            }
             Command::DeleteKey { item, frame } => {
-                let (i, at) = instance_at(t, rate, *item, *frame)?;
+                let i = item_mut(t, *item)?;
+                if i.tween.as_ref().is_some_and(|m| m.keys.len() == 1) {
+                    // A drawing doesn't need any.
+                    remove_tween(i, rate, *frame);
+                    return Ok(());
+                }
+                let (i, at) = motion_at(t, rate, *item, *frame)?;
                 if i.keys.len() == 1 {
-                    return Err(Refused("An instance needs at least one keyframe."));
+                    return Err(Refused("It needs at least one keyframe."));
                 }
                 let n = i.keys.iter().position(|k| k.at == at).ok_or(Refused("There's no keyframe here."))?;
                 i.keys.remove(n);
             }
             Command::MoveKey { item, frame, to } => {
-                let (i, at) = instance_at(t, rate, *item, *frame)?;
+                let (i, at) = motion_at(t, rate, *item, *frame)?;
                 let n = i.keys.iter().position(|k| k.at == at).ok_or(Refused("There's no keyframe here."))?;
                 let key = i.keys.remove(n);
                 let to = at + rate.frames(to - frame);
@@ -409,7 +544,7 @@ impl Command {
                 i.keys.insert(i.keys.partition_point(|k| k.at < to), Key { at: to, ..key });
             }
             Command::SetEase { item, frame, ease } => {
-                let (i, at) = instance_at(t, rate, *item, *frame)?;
+                let (i, at) = motion_at(t, rate, *item, *frame)?;
                 let n = i.keys.partition_point(|k| k.at <= at).max(1) - 1;
                 i.keys[n].ease = *ease;
             }
@@ -448,153 +583,58 @@ fn add_layer(t: &mut Timeline, above: Option<Id>) {
 
 // ----- items --------------------------------------------------------------------------------------
 
-/// Removes items and returns them with the layer each was on.
-fn take(t: &mut Timeline, ids: &[Id]) -> Result<Vec<(usize, Item)>, Refused> {
-    let mut taken = Vec::new();
-    for (n, layer) in t.layers.iter_mut().enumerate() {
-        if layer.items.iter().any(|i| ids.contains(&i.id)) {
-            taken.extend(Arc::make_mut(layer).items.extract_if(.., |i| ids.contains(&i.id)).map(|i| (n, i)));
-        }
-    }
-    if taken.is_empty() { Err(GONE) } else { Ok(taken) }
+fn blank() -> Arc<Drawing> {
+    Arc::new(Drawing::new(Vec::new()))
 }
 
-/// Empties a stretch of a layer. An item sticking out of both sides becomes two.
-fn clear(layer: &mut Layer, from: Tick, to: Tick) {
-    let mut kept = Vec::with_capacity(layer.items.len() + 1);
-    for item in layer.items.drain(..) {
-        let before = item.part(Tick(i64::MIN / 2), from);
-        let after = item.part(to, Tick(i64::MAX / 2));
-        let split = before.is_some() && after.is_some();
-        kept.extend(before);
-        kept.extend(after.map(|i| if split { Item { id: Id::new(), ..i } } else { i }));
-    }
-    layer.items = kept;
-}
-
-/// Makes room at `at` by moving everything after it later. An item across `at` is split.
-fn open_gap(layer: &mut Layer, at: Tick, len: Tick) {
-    clear(layer, at, at);
-    for i in layer.items.iter_mut().filter(|i| i.start >= at) {
-        i.start = i.start + len;
-    }
-}
-
-fn put(layer: &mut Layer, item: Item) {
-    clear(layer, item.start, item.end());
-    let n = layer.items.partition_point(|i| i.start < item.start);
-    layer.items.insert(n, item);
-}
-
-fn move_items(t: &mut Timeline, rate: Rate, ids: &[Id], frames: i64, layers: isize, insert: bool) -> Result<Vec<Id>, Refused> {
-    let mut moved = take(t, ids)?;
-    // The whole selection stops together at the start of the timeline and at the outer layers.
-    let earliest = moved.iter().map(|(_, i)| rate.frame_at(i.start)).min().unwrap_or(0);
-    let by = rate.frames(frames.max(-earliest));
-    let top = moved.iter().map(|(n, _)| *n).min().unwrap_or(0) as isize;
-    let bottom = moved.iter().map(|(n, _)| *n).max().unwrap_or(0) as isize;
-    let down = layers.clamp(-top, t.layers.len() as isize - 1 - bottom);
-    for (n, i) in &mut moved {
-        *n = (*n as isize + down) as usize;
-        i.start = i.start + by;
-    }
-    for (n, layer) in t.layers.iter_mut().enumerate() {
-        let here: Vec<&Item> = moved.iter().filter(|(m, _)| *m == n).map(|(_, i)| i).collect();
-        let (Some(from), Some(to)) = (here.iter().map(|i| i.start).min(), here.iter().map(|i| i.end()).max()) else { continue };
-        let layer = Arc::make_mut(layer);
-        if insert {
-            open_gap(layer, from, to - from);
-        }
-        for i in here {
-            put(layer, i.clone());
-        }
-    }
-    Ok(moved.into_iter().map(|(_, i)| i.id).collect())
-}
-
-fn resize(t: &mut Timeline, rate: Rate, id: Id, edge: Edge, frames: i64) -> Result<(), Refused> {
-    let (n, mut item) = take(t, &[id])?.pop().ok_or(GONE)?;
-    let one = rate.frame();
-    let by = rate.frames(frames);
-    // In a group, only the cel at that edge changes. It keeps at least one frame.
-    let end_cel = |c: Option<&Cel>| c.map_or(item.len, |c| c.len);
-    match edge {
-        Edge::End => {
-            let room = match &item.kind {
-                Kind::Cel(_) | Kind::Instance(_) => item.len,
-                Kind::Group(cels) => end_cel(cels.last()),
-            };
-            let by = by.max(one - room);
-            item.len = item.len + by;
-            if let Kind::Group(cels) = &mut item.kind
-                && let Some(last) = cels.last_mut()
-            {
-                last.len = last.len + by;
-            }
-        }
-        Edge::Start => {
-            let room = match &item.kind {
-                Kind::Cel(_) | Kind::Instance(_) => item.len,
-                Kind::Group(cels) => end_cel(cels.first()),
-            };
-            let by = by.min(room - one).max(Tick::ZERO - item.start);
-            item.start = item.start + by;
-            item.len = item.len - by;
-            if let Kind::Instance(i) = &mut item.kind {
-                i.start_later(by);
-            }
-            if let Kind::Group(cels) = &mut item.kind {
-                for (k, c) in cels.iter_mut().enumerate() {
-                    if k == 0 {
-                        c.len = c.len - by;
-                    } else {
-                        c.at = c.at - by;
-                    }
-                }
-            }
-        }
-    }
-    put(Arc::make_mut(&mut t.layers[n]), item);
-    Ok(())
-}
-
-fn new_cel(layer: &mut Layer, rate: Rate, frame: i64, hold: i64, copy: bool) -> Result<(Id, i64), Refused> {
+/// Adds a cel where there isn't one yet: in empty space or in a gap in a group.
+fn cel_in_space(layer: &mut Layer, rate: Rate, frame: i64, hold: i64, drawing: Option<Arc<Drawing>>) -> Result<Id, Refused> {
     let t = rate.frames(frame.max(0));
     let hold = rate.frames(hold.max(1));
-    let blank = || Arc::new(Drawing::new(Vec::new()));
-    let Some(n) = layer.items.iter().position(|i| i.contains(t)) else {
-        // Empty space: up to the next item at most.
-        let drawing = if copy {
-            let before = layer.items.iter().rfind(|i| i.end() <= t).ok_or(Refused("There's no cel here to duplicate."))?;
-            before.cels().last().map(|c| c.drawing.clone()).ok_or(GONE)?
-        } else {
-            blank()
-        };
-        let next = layer.items.iter().map(|i| i.start).find(|s| *s > t);
-        let len = next.map_or(hold, |s| hold.min(s - t));
-        let item = Item { id: Id::new(), start: t, len, kind: Kind::Cel(drawing) };
-        let id = item.id;
-        put(layer, item);
-        return Ok((id, rate.frame_at(t)));
-    };
-
-    if layer.items[n].instance().is_some() {
-        return Err(SCENE_HERE);
+    let drawing = drawing.unwrap_or_else(blank);
+    if let Some(item) = layer.items.iter_mut().find(|i| i.contains(t)) {
+        let at = t - item.start;
+        let Kind::Group(cels) = &mut item.kind else { return Err(GONE) };
+        let next = cels.iter().map(|c| c.at).find(|s| *s > at).unwrap_or(at + hold);
+        let j = cels.partition_point(|c| c.at < at);
+        cels.insert(j, Cel { at, len: hold.min(next - at), drawing });
+        return Ok(item.id);
     }
-    let start = layer.items[n].start;
+    // Up to the next item at most.
+    let next = layer.items.iter().map(|i| i.start).find(|s| *s > t);
+    let len = next.map_or(hold, |s| hold.min(s - t));
+    let item = Item::new(t, len, Kind::Cel(drawing));
+    let id = item.id;
+    put(layer, item, rate);
+    Ok(id)
+}
+
+fn new_cel(timeline: &mut Timeline, layer: Id, rate: Rate, frame: i64, hold: i64, copy: bool) -> Result<(Id, i64), Refused> {
+    const NOTHING: Refused = Refused("There's no cel here to duplicate.");
+    let row = place(timeline, layer)?;
+    let t = rate.frames(frame.max(0));
+    let long = rate.frames(hold.max(1));
+    let layer = Arc::make_mut(&mut timeline.layers[row]);
+    let Some(n) = layer.items.iter().position(|i| i.contains(t)) else {
+        let drawing = if copy {
+            let before = layer.items.iter().rfind(|i| i.end() <= t).ok_or(NOTHING)?;
+            Some(before.cels().last().map(|c| c.drawing.clone()).ok_or(NOTHING)?)
+        } else {
+            None
+        };
+        return Ok((cel_in_space(layer, rate, frame, hold, drawing)?, rate.frame_at(t)));
+    };
+    refuse_undrawable(&layer.items[n])?;
+    let (start, end, id) = (layer.items[n].start, layer.items[n].end(), layer.items[n].id);
     let showing = layer.items[n].drawing_at(t).cloned();
-    let drawing = if copy { showing.clone().ok_or(Refused("There's no cel here to duplicate."))? } else { blank() };
+    let drawing = if copy { showing.clone().ok_or(NOTHING)? } else { blank() };
+    // One that's straight after pushes the next one along if it's in the way.
+    let blocked = layer.items.get(n + 1).is_some_and(|i| i.start < rate.round_up(end) + long);
+
     if let Kind::Group(cels) = &mut layer.items[n].kind {
         let at = t - start;
-        let k = cels.iter().position(|c| c.at <= at && at < c.at + c.len);
-        let id = layer.items[n].id;
-        let Kind::Group(cels) = &mut layer.items[n].kind else { return Err(GONE) };
-        let Some(k) = k else {
-            // A gap in the group.
-            let next = cels.iter().map(|c| c.at).find(|s| *s > at).unwrap_or(at + hold);
-            let j = cels.partition_point(|c| c.at < at);
-            cels.insert(j, Cel { at, len: hold.min(next - at), drawing });
-            return Ok((id, rate.frame_at(t)));
+        let Some(k) = cels.iter().position(|c| c.at <= at && at < c.at + c.len) else {
+            return Ok((cel_in_space(layer, rate, frame, hold, Some(drawing))?, rate.frame_at(t)));
         };
         if at > cels[k].at {
             let rest = cels[k].at + cels[k].len - at;
@@ -602,89 +642,49 @@ fn new_cel(layer: &mut Layer, rate: Rate, frame: i64, hold: i64, copy: bool) -> 
             cels.insert(k + 1, Cel { at, len: rest, drawing });
             return Ok((id, rate.frame_at(t)));
         }
-        let at = cels[k].at + cels[k].len;
+        // The last cel can have been cut short between frames.
+        let at = rate.round_up(cels[k].at + cels[k].len);
         for c in &mut cels[k + 1..] {
-            c.at = c.at + hold;
+            c.at = c.at + long;
         }
-        cels.insert(k + 1, Cel { at, len: hold, drawing });
-        let end = layer.items[n].end();
-        layer.items[n].len = layer.items[n].len + hold;
-        // Whatever follows the group makes way for it.
-        if layer.items.get(n + 1).is_some_and(|i| i.start < end + hold) {
-            for i in &mut layer.items[n + 1..] {
-                i.start = i.start + hold;
-            }
+        cels.insert(k + 1, Cel { at, len: long, drawing });
+        let len = cels.last().map_or(long, |c| c.at + c.len);
+        if blocked {
+            open_gap(timeline, rate, &[row], end, long);
+        }
+        if let Some(i) = Arc::make_mut(&mut timeline.layers[row]).items.iter_mut().find(|i| i.id == id) {
+            i.len = len;
         }
         return Ok((id, rate.frame_at(start + at)));
     }
-
-    let id = Id::new();
-    let (at, len) = if t > start {
-        (t, layer.items[n].end() - t)
-    } else {
-        let end = layer.items[n].end();
-        // Straight after this cel, pushing the next one along if it's in the way.
-        if layer.items.get(n + 1).is_some_and(|i| i.start < end + hold) {
-            open_gap(layer, end, hold);
-        }
-        (end, hold)
-    };
-    put(layer, Item { id, start: at, len, kind: Kind::Cel(drawing) });
+    let (at, len) = if t > start { (t, end - t) } else { (rate.round_up(end), long) };
+    // A copy carries on from where the first one is by then.
+    let mut tween = layer.items[n].tween.clone().filter(|_| copy);
+    if let Some(m) = &mut tween {
+        m.start_later(at - start);
+    }
+    let new = Item { tween, ..Item::new(at, len, Kind::Cel(drawing)) };
+    let id = new.id;
+    if t == start && blocked {
+        open_gap(timeline, rate, &[row], end, long);
+    }
+    put(Arc::make_mut(&mut timeline.layers[row]), new, rate);
     Ok((id, rate.frame_at(at)))
-}
-
-fn group(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
-    let mut made = Vec::new();
-    for layer in &mut t.layers {
-        let picked: Vec<usize> = (0..layer.items.len()).filter(|&n| ids.contains(&layer.items[n].id)).collect();
-        let (Some(&first), Some(&last)) = (picked.first(), picked.last()) else { continue };
-        if picked.len() < 2 {
-            continue;
-        }
-        if last - first + 1 != picked.len() {
-            return Err(Refused("There's something between those cels. Select it too, or move it away first."));
-        }
-        if layer.items[first..=last].iter().any(|i| i.instance().is_some()) {
-            return Err(Refused("Frame groups can only hold cels. Make a scene from these instead."));
-        }
-        let layer = Arc::make_mut(layer);
-        let parts: Vec<Item> = layer.items.drain(first..=last).collect();
-        let start = parts[0].start;
-        let len = parts[parts.len() - 1].end() - start;
-        let cels = parts.iter().flat_map(|i| i.cels().into_iter().map(move |c| Cel { at: i.start - start + c.at, ..c })).collect();
-        let item = Item { id: Id::new(), start, len, kind: Kind::Group(cels) };
-        made.push(item.id);
-        layer.items.insert(first, item);
-    }
-    if made.is_empty() { Err(Refused("Select two or more cels on the same layer to group them.")) } else { Ok(made) }
-}
-
-fn ungroup(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
-    let mut made = Vec::new();
-    for layer in &mut t.layers {
-        let is_picked = |i: &Item| ids.contains(&i.id) && matches!(i.kind, Kind::Group(_));
-        if !layer.items.iter().any(is_picked) {
-            continue;
-        }
-        let layer = Arc::make_mut(layer);
-        for item in std::mem::take(&mut layer.items) {
-            if !is_picked(&item) {
-                layer.items.push(item);
-                continue;
-            }
-            for c in item.cels() {
-                let cel = Item { id: Id::new(), start: item.start + c.at, len: c.len, kind: Kind::Cel(c.drawing) };
-                made.push(cel.id);
-                layer.items.push(cel);
-            }
-        }
-    }
-    if made.is_empty() { Err(Refused("Select a frame group to ungroup it.")) } else { Ok(made) }
 }
 
 // ----- drawings -----------------------------------------------------------------------------------
 
 const SCENE_HERE: Refused = Refused("There's a scene here. Draw on another layer, or double-click the scene to draw inside it.");
+
+const CLIP_HERE: Refused = Refused("There's a clip here. Draw on another layer, or break the clip into frames to draw on it.");
+
+fn refuse_undrawable(item: &Item) -> Result<(), Refused> {
+    match item.kind {
+        Kind::Instance(_) => Err(SCENE_HERE),
+        Kind::Clip(_) => Err(CLIP_HERE),
+        Kind::Cel(_) | Kind::Group(_) => Ok(()),
+    }
+}
 
 /// Whether a cel is needed before drawing at a frame.
 fn can_draw(layer: &Layer, rate: Rate, frame: i64) -> Result<bool, Refused> {
@@ -693,8 +693,7 @@ fn can_draw(layer: &Layer, rate: Rate, frame: i64) -> Result<bool, Refused> {
     }
     let t = rate.frames(frame.max(0));
     match layer.item_at(t) {
-        Some(i) if i.instance().is_some() => Err(SCENE_HERE),
-        Some(i) => Ok(i.drawing_at(t).is_none()),
+        Some(i) => refuse_undrawable(i).map(|()| i.drawing_at(t).is_none()),
         None => Ok(true),
     }
 }
@@ -707,6 +706,7 @@ fn drawing_mut(layer: &mut Layer, rate: Rate, frame: i64) -> Result<&mut Arc<Dra
         Kind::Cel(d) => Ok(d),
         Kind::Group(cels) => cels.iter_mut().find(|c| c.at <= local && local < c.at + c.len).map(|c| &mut c.drawing).ok_or(EMPTY),
         Kind::Instance(_) => Err(SCENE_HERE),
+        Kind::Clip(_) => Err(CLIP_HERE),
     }
 }
 
@@ -724,13 +724,13 @@ fn fits(p: &Project, home: Option<Id>, scene: Id) -> Result<(), Refused> {
 }
 
 /// Puts an item on a layer if there's room, or else on a new layer just above it.
-fn put_free(t: &mut Timeline, layer: Id, item: Item) -> Result<(), Refused> {
+fn put_free(t: &mut Timeline, rate: Rate, layer: Id, item: Item) -> Result<(), Refused> {
     let n = place(t, layer)?;
     let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end());
     if taken || t.layers[n].hidden {
         add_layer(t, Some(layer));
     }
-    put(Arc::make_mut(&mut t.layers[n]), item);
+    put(Arc::make_mut(&mut t.layers[n]), item, rate);
     Ok(())
 }
 
@@ -743,16 +743,22 @@ fn new_scene(p: &mut Project, timeline: Timeline) -> Id {
 }
 
 /// An instance showing a new scene exactly where its contents already were.
-fn in_place(p: &Project, scene: Id) -> Kind {
+fn in_place(p: &Project, scene: Id, tween: Option<Motion>) -> Kind {
+    if let Some(motion) = tween {
+        return Kind::Instance(Instance { motion, ..Instance::new(scene, Vec2::ZERO, Vec2::ZERO) });
+    }
     let bounds = p.scene_bounds(scene, Tick::ZERO);
     let pivot = if bounds.is_empty() { Vec2::new(p.stage.0 as f32 / 2.0, p.stage.1 as f32 / 2.0) } else { bounds.center() };
     Kind::Instance(Instance::new(scene, pivot, pivot))
 }
 
 fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refused> {
+    let rate = p.rate;
     let t = p.timeline_mut(home).ok_or(GONE)?;
-    let taken = take(t, ids)?;
-    let start = taken.iter().map(|(_, i)| i.start).min().unwrap_or_default();
+    let mut taken = take(t, ids)?;
+    // A tween moves the whole scene, so the artwork in it holds still.
+    let tween = if let [(_, one)] = taken.as_mut_slice() { one.tween.take() } else { None };
+    let start = rate.frames(rate.frame_at(taken.iter().map(|(_, i)| i.start).min().unwrap_or_default()));
     let end = taken.iter().map(|(_, i)| i.end()).max().unwrap_or_default();
     let top = taken.iter().map(|(n, _)| *n).min().unwrap_or(0);
     let mut layers: Vec<(usize, Layer)> = Vec::new();
@@ -766,80 +772,231 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
     }
     let above = t.layers[top].id;
     let scene = new_scene(p, Timeline { layers: layers.into_iter().map(|(_, l)| Arc::new(l)).collect() });
-    let item = Item { id: Id::new(), start, len: end - start, kind: in_place(p, scene) };
+    let item = Item::new(start, end - start, in_place(p, scene, tween));
     let id = item.id;
-    put_free(p.timeline_mut(home).ok_or(GONE)?, above, item)?;
+    put_free(p.timeline_mut(home).ok_or(GONE)?, rate, above, item)?;
     Ok(id)
 }
 
-fn make_scene_of(p: &mut Project, home: Option<Id>, layer: Id, frame: i64, from: &Arc<Drawing>, shapes: &[usize]) -> Result<Id, Refused> {
-    let rate = p.rate;
+/// Some shapes taken out of a drawing, and what's known about the cel they came from.
+struct Lifted {
+    drawing: Arc<Drawing>,
+    start: Tick,
+    len: Tick,
+    tween: Option<Motion>,
+}
+
+/// Takes shapes out of a drawing. A cel with nothing left in it goes too.
+fn lift(l: &mut Layer, rate: Rate, frame: i64, from: &Arc<Drawing>, shapes: &[usize]) -> Result<Lifted, Refused> {
     let picked: Vec<Shape> = shapes.iter().filter_map(|n| from.shapes().get(*n)).cloned().collect();
     if picked.is_empty() {
-        return Err(Refused("Select something to make a scene from."));
+        return Err(Refused("Select some artwork first."));
     }
-    let l = layer_mut(p.timeline_mut(home).ok_or(GONE)?, layer)?;
     let rest = art::without(from.shapes(), shapes);
     let t = rate.frames(frame.max(0));
     let item = l.item_at(t).ok_or(EMPTY)?;
     // The cel it came from, which can be one of a group.
     let cel = item.cels().into_iter().find(|c| item.start + c.at <= t && t < item.start + c.at + c.len).ok_or(EMPTY)?;
-    let (start, len, whole) = (item.start + cel.at, cel.len, rest.is_empty() && matches!(item.kind, Kind::Cel(_)));
-    let old = item.id;
-    if whole {
+    let mut tween = item.tween.clone();
+    if let Some(m) = &mut tween {
+        m.start_later(cel.at);
+    }
+    let lifted = Lifted { drawing: Arc::new(Drawing::new(picked)), start: item.start + cel.at, len: cel.len, tween };
+    if rest.is_empty() && from.still().is_none() && matches!(item.kind, Kind::Cel(_)) {
+        let old = item.id;
         l.items.retain(|i| i.id != old);
     } else {
-        *drawing_mut(l, rate, frame)? = Arc::new(Drawing::new(rest));
+        let d = drawing_mut(l, rate, frame)?;
+        *d = Arc::new(d.with(rest));
     }
+    Ok(lifted)
+}
+
+fn make_scene_of(p: &mut Project, home: Option<Id>, layer: Id, frame: i64, from: &Arc<Drawing>, shapes: &[usize]) -> Result<Id, Refused> {
+    let rate = p.rate;
+    let l = lift(layer_mut(p.timeline_mut(home).ok_or(GONE)?, layer)?, rate, frame, from, shapes)?;
     let mut inner = Layer::new("Layer 1");
-    inner.items.push(Item { id: Id::new(), start: Tick::ZERO, len: rate.frame(), kind: Kind::Cel(Arc::new(Drawing::new(picked))) });
+    inner.items.push(Item::new(Tick::ZERO, rate.frame(), Kind::Cel(l.drawing)));
     let scene = new_scene(p, Timeline { layers: vec![Arc::new(inner)] });
-    let item = Item { id: Id::new(), start, len, kind: in_place(p, scene) };
+    let item = Item::new(l.start, l.len, in_place(p, scene, l.tween));
     let id = item.id;
-    put_free(p.timeline_mut(home).ok_or(GONE)?, layer, item)?;
+    put_free(p.timeline_mut(home).ok_or(GONE)?, rate, layer, item)?;
     Ok(id)
 }
 
 fn paste(t: &mut Timeline, rate: Rate, layer: Id, frame: i64, items: &[(usize, Item)]) -> Result<Vec<Id>, Refused> {
     let first = place(t, layer)?;
     let mut made = Vec::new();
+    let mut links: HashMap<Id, Id> = HashMap::new();
     for (down, item) in items {
         while t.layers.len() <= first + down {
             add_layer(t, None);
             let new = t.layers.remove(0);
             t.layers.push(new);
         }
-        let item = Item { id: Id::new(), start: item.start + rate.frames(frame.max(0)), ..item.clone() };
+        let link = item.link.map(|l| *links.entry(l).or_insert_with(Id::new));
+        let start = if item.clip().is_some() { item.start } else { rate.frames(rate.nearest(item.start)) };
+        let item = Item { id: Id::new(), start: start + rate.frames(frame.max(0)), link, ..item.clone() };
         made.push(item.id);
-        put(Arc::make_mut(&mut t.layers[first + down]), item);
+        put(Arc::make_mut(&mut t.layers[first + down]), item, rate);
     }
     Ok(made)
 }
 
-// ----- keyframes ----------------------------------------------------------------------------------
+// ----- tweens and keyframes -----------------------------------------------------------------------
+
+/// How long something that lasts a single frame is held when it's tweened.
+const TWEEN_SECONDS: i64 = 1;
+
+const NO_ROOM: Refused = Refused("There's no time for it to move. Make it last longer first.");
+
+fn item_mut(t: &mut Timeline, id: Id) -> Result<&mut Item, Refused> {
+    let (n, _) = t.item(id).ok_or(GONE)?;
+    Arc::make_mut(&mut t.layers[n]).items.iter_mut().find(|i| i.id == id).ok_or(GONE)
+}
+
+impl Item {
+    /// Its last frame, counted from its start.
+    fn last_frame(&self, rate: Rate) -> Tick {
+        rate.frames(rate.frame_at(self.end() - Tick(1))) - self.start
+    }
+    /// Whether a tween's first and last keyframes are right at its start and end.
+    fn key_ends(&self, rate: Rate) -> (bool, bool) {
+        let Some(m) = self.motion().filter(|m| m.keys.len() > 1) else { return (false, false) };
+        (m.keys.first().is_some_and(|k| k.at == Tick::ZERO), m.keys.last().is_some_and(|k| k.at == self.last_frame(rate)))
+    }
+    /// Keyframes that were at the ends stay there after an edge has moved, so the movement still
+    /// takes all of its time.
+    fn keep_key_ends(&mut self, rate: Rate, edge: Edge, (first, last): (bool, bool)) {
+        let end = self.last_frame(rate);
+        let Some(keys) = self.motion_mut().map(|m| &mut m.keys) else { return };
+        match (edge, keys.as_mut_slice()) {
+            (Edge::Start, [a, b, ..]) if first && b.at > Tick::ZERO => a.at = Tick::ZERO,
+            (Edge::End, [.., a, b]) if last && a.at < end => b.at = end,
+            _ => {}
+        }
+    }
+}
+
+/// Gives a drawing a place on the stage of its own, which every other kind of item has already.
+fn start_tween(item: &mut Item) -> Result<(), Refused> {
+    if item.sound().is_some() {
+        return Err(Refused("A sound has no place on the stage, so it can't move around it."));
+    }
+    if item.motion().is_none() {
+        let area = item.cels().iter().flat_map(|c| c.drawing.bounds().collect::<Vec<_>>()).fold(Rect::EMPTY, |a, b| a.union(&b));
+        if area.is_empty() {
+            return Err(Refused("There's nothing here to move yet. Draw something first."));
+        }
+        item.tween = Some(Motion::new(area.center(), area.center()));
+    }
+    Ok(())
+}
+
+/// Returns what now has a tween, and the last frame of it.
+fn tween(t: &mut Timeline, around: &Around, ids: &[Id]) -> Result<(Vec<Id>, i64), Refused> {
+    let rate = around.rate;
+    let still = |i: &Item| i.sound().is_none() && i.motion().is_none_or(|m| m.keys.len() < 2);
+    let found: Vec<Id> = ids.iter().copied().filter(|id| t.item(*id).is_some_and(|(_, i)| still(i))).collect();
+    if found.is_empty() {
+        let sounds = ids.iter().filter_map(|id| t.item(*id)).any(|(_, i)| i.sound().is_some());
+        return Err(Refused(if sounds {
+            "A sound has no place on the stage, so it can't move around it."
+        } else {
+            "That already has a motion tween. Go to another frame and move it there."
+        }));
+    }
+    let (found, _) = arrange::group_loose(t, found)?;
+    let mut last = 0;
+    for id in &found {
+        start_tween(item_mut(t, *id)?)?;
+        let item = t.item(*id).ok_or(GONE)?.1;
+        if rate.count(item.len) < 2 {
+            let more = rate.frames(rate.nearest(Tick(TWEEN_SECONDS * Tick::PER_SECOND))) - item.len;
+            let more = more.min(arrange::room_after(t, *id));
+            resize(t, around, *id, Edge::End, more)?;
+        }
+        let item = item_mut(t, *id)?;
+        let end = item.last_frame(rate);
+        last = last.max(rate.frame_at(item.start + end));
+        let motion = item.motion_mut().ok_or(GONE)?;
+        if motion.keys.last().is_none_or(|k| k.at >= end) {
+            return Err(NO_ROOM);
+        }
+        key_at(motion, end);
+    }
+    Ok((found, last))
+}
+
+fn tween_shapes(t: &mut Timeline, around: &Around, layer: Id, frame: i64, from: &Arc<Drawing>, shapes: &[usize]) -> Result<(Id, Option<i64>), Refused> {
+    let rate = around.rate;
+    let source = t.layer(layer).and_then(|l| l.item_at(rate.frames(frame.max(0)))).map(|i| (i.id, i.len)).ok_or(EMPTY)?;
+    if from.still().is_none() && art::without(from.shapes(), shapes).is_empty() {
+        let (made, last) = tween(t, around, &[source.0])?;
+        return Ok((made.first().copied().unwrap_or(source.0), Some(last)));
+    }
+    let l = lift(layer_mut(t, layer)?, rate, frame, from, shapes)?;
+    let moves = l.tween.as_ref().is_some_and(|m| m.keys.len() > 1);
+    let item = Item { tween: l.tween, ..Item::new(l.start, l.len, Kind::Cel(l.drawing)) };
+    let (id, end) = (item.id, item.end());
+    put_free(t, rate, layer, item)?;
+    if moves {
+        // It came out of a drawing that was moving, and carries on the same way.
+        return Ok((id, None));
+    }
+    let (_, last) = tween(t, around, &[id])?;
+    // What was left behind stays on screen for as long.
+    let longer = t.item(id).ok_or(GONE)?.1.end() - end;
+    if longer > Tick::ZERO && t.item(source.0).is_some_and(|(_, i)| i.end() == end) {
+        let longer = longer.min(arrange::room_after(t, source.0));
+        resize(t, around, source.0, Edge::End, longer)?;
+    }
+    Ok((id, Some(last)))
+}
+
+/// Leaves an item where it is at a frame. `false` if it wasn't moving.
+fn remove_tween(item: &mut Item, rate: Rate, frame: i64) -> bool {
+    let at = (rate.frames(frame) - item.start).min(item.last_frame(rate)).max(Tick::ZERO);
+    if let Some(m) = item.tween.take() {
+        let by = m.matrix_at(at);
+        let move_to = |d: &mut Arc<Drawing>| *d = Arc::new(d.transformed(&by));
+        match &mut item.kind {
+            Kind::Cel(d) => move_to(d),
+            Kind::Group(cels) => cels.iter_mut().for_each(|c| move_to(&mut c.drawing)),
+            Kind::Instance(_) | Kind::Clip(_) => {}
+        }
+        return true;
+    }
+    let Some(m) = item.motion_mut().filter(|m| m.keys.len() > 1) else { return false };
+    m.keys = vec![Key { at: Tick::ZERO, place: m.place_at(at), ease: Ease::Even }];
+    true
+}
 
 /// An instance, and when it starts.
 fn instance_mut(t: &mut Timeline, id: Id) -> Result<(Tick, &mut Instance), Refused> {
     let (n, _) = t.item(id).ok_or(GONE)?;
     let item = Arc::make_mut(&mut t.layers[n]).items.iter_mut().find(|i| i.id == id).ok_or(GONE)?;
     match &mut item.kind {
-        Kind::Instance(i) if !i.keys.is_empty() => Ok((item.start, i)),
-        _ => Err(Refused("Only scenes can have keyframes.")),
+        Kind::Instance(i) => Ok((item.start, i)),
+        _ => Err(Refused("Only scenes can loop.")),
     }
 }
 
-/// An instance, and the moment of a frame counted from its start.
-fn instance_at(t: &mut Timeline, rate: Rate, id: Id, frame: i64) -> Result<(&mut Instance, Tick), Refused> {
+/// How something moves, and the moment of a frame counted from its start.
+fn motion_at(t: &mut Timeline, rate: Rate, id: Id, frame: i64) -> Result<(&mut Motion, Tick), Refused> {
     let at = rate.frames(frame);
-    if !t.item(id).ok_or(GONE)?.1.contains(at) {
-        return Err(Refused("Move the playhead onto the scene first."));
+    let (n, item) = t.item(id).ok_or(GONE)?;
+    if !item.contains(at) {
+        return Err(Refused("Move the playhead onto it first."));
     }
-    let (start, i) = instance_mut(t, id)?;
-    Ok((i, at - start))
+    let start = item.start;
+    let item = Arc::make_mut(&mut t.layers[n]).items.iter_mut().find(|i| i.id == id).ok_or(GONE)?;
+    let motion = item.motion_mut().filter(|m| !m.keys.is_empty()).ok_or(Refused("That has no keyframes yet."))?;
+    Ok((motion, at - start))
 }
 
 /// Finds the keyframe at a moment, adding one that changes nothing if it isn't there.
-fn key_at(i: &mut Instance, at: Tick) -> usize {
+fn key_at(i: &mut Motion, at: Tick) -> usize {
     let n = i.keys.partition_point(|k| k.at < at);
     if i.keys.get(n).is_none_or(|k| k.at != at) {
         let ease = n.checked_sub(1).map_or(Ease::Even, |b| i.keys[b].ease);
@@ -848,16 +1005,20 @@ fn key_at(i: &mut Instance, at: Tick) -> usize {
     n
 }
 
-fn add_key(t: &mut Timeline, rate: Rate, id: Id, frame: i64) -> Result<(), Refused> {
+fn add_key(t: &mut Timeline, around: &Around, id: Id, frame: i64) -> Result<(), Refused> {
+    let rate = around.rate;
     let (n, item) = t.item(id).ok_or(GONE)?;
     let (end, now) = (item.end(), rate.frames(frame));
     if now >= end {
         if t.layers[n].items.iter().any(|i| i.start >= end && i.start <= now) {
             return Err(Refused("Something else is in the way on this layer."));
         }
-        resize(t, rate, id, Edge::End, frame + 1 - rate.frame_at(end))?;
+        resize(t, around, id, Edge::End, rate.frames(frame + 1) - end)?;
+        if !t.item(id).ok_or(GONE)?.1.contains(now) {
+            return Err(Refused("The video doesn't go on for that long."));
+        }
     }
-    let (i, at) = instance_at(t, rate, id, frame)?;
+    let (i, at) = motion_at(t, rate, id, frame)?;
     if i.keys.iter().any(|k| k.at == at) && at > Tick::ZERO {
         return Err(Refused("There's already a keyframe here."));
     }
@@ -865,36 +1026,132 @@ fn add_key(t: &mut Timeline, rate: Rate, id: Id, frame: i64) -> Result<(), Refus
     Ok(())
 }
 
-/// Everything keeps its moment in time, moving to the nearest new frame. Drawings are never
-/// dropped: where there are more cels than frames, each keeps one frame and pushes the next.
-fn set_rate(p: &mut Project, rate: Rate) {
-    p.rate = rate;
-    let snap = |t: Tick| rate.frames(rate.nearest(t));
-    let fit = |start: Tick, end: Tick, free: Tick| {
-        let start = snap(start).max(free);
-        (start, snap(end).max(start + rate.frame()))
-    };
-    for layer in p.timelines_mut().flat_map(|t| &mut t.layers) {
-        let mut free = Tick::ZERO;
-        for item in &mut Arc::make_mut(layer).items {
-            let was = item.start;
-            let (start, mut end) = fit(item.start, item.end(), free);
-            if let Kind::Group(cels) = &mut item.kind {
-                let mut free = start;
-                for c in cels.iter_mut() {
-                    let (s, e) = fit(was + c.at, was + c.at + c.len, free);
-                    (c.at, c.len, free) = (s - start, e - s, e);
-                }
-                end = end.max(free);
-            }
-            if let Kind::Instance(i) = &mut item.kind {
-                i.offset = snap(i.offset);
-                for k in &mut i.keys {
-                    k.at = snap(was + k.at) - start;
-                }
-                i.keys.dedup_by_key(|k| k.at);
-            }
-            (item.start, item.len, free) = (start, end - start, end);
+// ----- media --------------------------------------------------------------------------------------
+
+fn around(p: &Project) -> Around {
+    Around { rate: p.rate, media: p.media.clone() }
+}
+
+fn add_media(p: &mut Project, media: &[Media]) {
+    for m in media {
+        if p.media(m.id).is_none() {
+            p.media.push(Arc::new(m.clone()));
         }
     }
+}
+
+/// How long an image lasts when it's first placed.
+const IMAGE_SECONDS: i64 = 5;
+
+fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (at, skip): (Tick, Tick), onto: Onto) -> Result<Vec<Id>, Refused> {
+    let rate = p.rate;
+    let mut at = at.max(Tick::ZERO);
+    let mut layer = layer;
+    let mut made = Vec::new();
+    for m in media {
+        let len = if m.kind == MediaKind::Image { rate.frames(rate.nearest(Tick(IMAGE_SECONDS * Tick::PER_SECOND)).max(1)) } else { m.len - skip };
+        if len < Clip::SHORTEST {
+            return Err(Refused("There's nothing in that file to play."));
+        }
+        let mut parts = Vec::new();
+        if m.kind != MediaKind::Audio {
+            parts.push(Part::Picture(p.fitted(m)));
+        }
+        parts.extend((0..m.sounds).map(|stream| Part::Sound(Sound { stream, levels: Vec::new() })));
+        let link = (parts.len() > 1).then(Id::new);
+        let t = p.timeline_mut(home).ok_or(GONE)?;
+        // Whatever these replace. Their sounds can be replaced too.
+        let mut going: HashSet<Id> = HashSet::new();
+        for (n, part) in parts.into_iter().enumerate() {
+            let clip = Clip { media: m.id, from: if m.kind == MediaKind::Image { Tick::ZERO } else { skip }, speed: 1.0, part };
+            let item = Item { link, ..Item::new(at, len, Kind::Clip(clip)) };
+            made.push(item.id);
+            let first = n == 0;
+            let row = if first {
+                if onto == Onto::Insert {
+                    open_gap(t, rate, &[place(t, layer)?], at, len);
+                }
+                let row = place(t, layer)?;
+                let taken: Vec<&Item> = overlapping(&t.layers[row], at, at + len).collect();
+                if t.layers[row].hidden || onto == Onto::NewLayer || (onto == Onto::FreeSpace && !taken.is_empty()) {
+                    add_layer(t, Some(layer));
+                    layer = t.layers[row].id;
+                    if m.kind == MediaKind::Audio {
+                        let name = sound_name(t);
+                        Arc::make_mut(&mut t.layers[row]).name = name;
+                    }
+                } else {
+                    going.extend(taken.iter().filter_map(|i| i.link));
+                }
+                row
+            } else {
+                row_for_sound(t, layer, n, at, at + len, &going)
+            };
+            put(Arc::make_mut(&mut t.layers[row]), item, rate);
+        }
+        at = at + len;
+    }
+    Ok(made)
+}
+
+fn overlapping(layer: &Layer, from: Tick, to: Tick) -> impl Iterator<Item = &Item> {
+    layer.items.iter().filter(move |i| i.start < to && from < i.end())
+}
+
+fn sound_name(t: &Timeline) -> String {
+    let taken: HashSet<&str> = t.layers.iter().map(|l| l.name.as_str()).collect();
+    (1..).map(|n| format!("Sound {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default()
+}
+
+/// The closest layer below for one of a video's sounds. It only shares a layer with other sounds,
+/// and only replaces the ones belonging to a picture that's being replaced too.
+fn row_for_sound(t: &mut Timeline, picture: Id, nth: usize, from: Tick, to: Tick, going: &HashSet<Id>) -> usize {
+    let top = place(t, picture).unwrap_or(0);
+    let good = |l: &Layer| {
+        !l.hidden && !l.items.is_empty() && l.items.iter().all(|i| i.sound().is_some()) && overlapping(l, from, to).all(|i| i.link.is_some_and(|k| going.contains(&k)))
+    };
+    if let Some(n) = (top + 1..t.layers.len()).find(|n| good(&t.layers[*n])) {
+        return n;
+    }
+    let name = sound_name(t);
+    let row = (top + nth).min(t.layers.len());
+    t.layers.insert(row, Arc::new(Layer::new(name)));
+    row
+}
+
+fn break_into_frames(t: &mut Timeline, rate: Rate, media: &[Arc<Media>], ids: &[Id]) -> Result<Vec<Id>, Refused> {
+    let mut made = Vec::new();
+    for layer in &mut t.layers {
+        let breaks = |i: &Item| ids.contains(&i.id) && i.clip().is_some() && i.motion().is_some();
+        if !layer.items.iter().any(breaks) {
+            continue;
+        }
+        for item in Arc::make_mut(layer).items.iter_mut().filter(|i| breaks(i)) {
+            let (Some(c), Some(motion)) = (item.clip(), item.motion()) else { continue };
+            let Some(m) = media.iter().find(|m| m.id == c.media) else { continue };
+            let start = rate.round_up(item.start);
+            let still = |t: Tick| {
+                let at = m.inside_picture(c.media_time(t - item.start));
+                Arc::new(Drawing::of_still(Still { media: m.id, at, size: m.size, place: motion.matrix_at(t - item.start) }))
+            };
+            let holds_still = m.kind == MediaKind::Image && motion.keys.len() == 1;
+            let frames = if holds_still { 1 } else { rate.count(item.end() - start) };
+            if start >= item.end() {
+                return Err(Refused("That clip is too short to have a frame in it."));
+            }
+            let kind = if frames == 1 {
+                Kind::Cel(still(start))
+            } else {
+                let cel = |n| {
+                    let at = rate.frames(n);
+                    // The last one can be cut short, if the clip ends between frames.
+                    Cel { at, len: rate.frame().min(item.end() - start - at), drawing: still(start + at) }
+                };
+                Kind::Group((0..frames).map(cel).collect())
+            };
+            *item = Item { link: item.link, ..Item::new(start, item.end() - start, kind) };
+            made.push(item.id);
+        }
+    }
+    if made.is_empty() { Err(Refused("Select a video or image to break it into frames. Sounds can only be split.")) } else { Ok(made) }
 }

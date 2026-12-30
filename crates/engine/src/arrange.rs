@@ -1,0 +1,514 @@
+//! Arranging items on layers: moving, trimming, stretching, splitting and linking them.
+
+use crate::command::{Edge, GONE, Refused};
+use crate::clip::{Clip, Media, MediaKind};
+use crate::project::{Cel, Id, Item, Kind, Layer, Project, Timeline};
+use crate::time::{Rate, Tick};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// What arranging needs to know about the rest of the project.
+pub(crate) struct Around {
+    pub rate: Rate,
+    pub media: Vec<Arc<Media>>,
+}
+
+fn is_clip(item: &Item) -> bool {
+    matches!(item.kind, Kind::Clip(_))
+}
+
+// ----- links --------------------------------------------------------------------------------------
+
+/// These items and everything linked to them.
+pub(crate) fn linked(t: &Timeline, ids: &[Id]) -> Vec<Id> {
+    let all = || t.layers.iter().flat_map(|l| &l.items);
+    let picked: HashSet<Id> = ids.iter().copied().collect();
+    let links: HashSet<Id> = all().filter(|i| picked.contains(&i.id)).filter_map(|i| i.link).collect();
+    if links.is_empty() {
+        return ids.to_vec();
+    }
+    all().filter(|i| picked.contains(&i.id) || i.link.is_some_and(|l| links.contains(&l))).map(|i| i.id).collect()
+}
+
+/// Links items to each other. Cels on the same layer become a frame group.
+pub(crate) fn link(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
+    let ids = linked(t, ids);
+    let (ids, grouped) = group_loose(t, ids)?;
+    let new = (ids.len() > 1).then(Id::new);
+    if new.is_none() && !grouped {
+        return Err(Refused("Select two or more items to link them."));
+    }
+    each(t, &ids, |i| i.link = new);
+    Ok(ids)
+}
+
+/// Groups any of these cels that are on the same layer as each other. Returns what to use in place
+/// of the list, and whether it changed.
+pub(crate) fn group_loose(t: &mut Timeline, mut ids: Vec<Id>) -> Result<(Vec<Id>, bool), Refused> {
+    let loose = |i: &&Item| ids.contains(&i.id) && !i.cels().is_empty();
+    if !t.layers.iter().any(|l| l.items.iter().filter(loose).count() > 1) {
+        return Ok((ids, false));
+    }
+    let cels: Vec<Id> = t.layers.iter().flat_map(|l| &l.items).filter(loose).map(|i| i.id).collect();
+    let made = group(t, &cels)?;
+    ids.retain(|id| t.item(*id).is_some());
+    ids.extend(made);
+    Ok((ids, true))
+}
+
+/// Unlinks these items from everything.
+pub(crate) fn unlink(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
+    let all = linked(t, ids);
+    if !all.iter().any(|id| t.item(*id).is_some_and(|(_, i)| i.link.is_some())) {
+        return Err(Refused("Select something that's linked to unlink it."));
+    }
+    each(t, &all, |i| i.link = None);
+    Ok(ids.to_vec())
+}
+
+fn each(t: &mut Timeline, ids: &[Id], mut change: impl FnMut(&mut Item)) {
+    for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(|i| ids.contains(&i.id))) {
+        Arc::make_mut(layer).items.iter_mut().filter(|i| ids.contains(&i.id)).for_each(&mut change);
+    }
+}
+
+/// An item left on its own isn't linked to anything.
+pub(crate) fn tidy_links(p: &mut Project) {
+    let mut count: HashMap<Id, usize> = HashMap::new();
+    for link in p.items().filter_map(|i| i.link) {
+        *count.entry(link).or_default() += 1;
+    }
+    let alone = |i: &Item| i.link.is_some_and(|l| count.get(&l) == Some(&1));
+    if p.items().any(alone) {
+        for layer in p.timelines_mut().flat_map(|t| &mut t.layers).filter(|l| l.items.iter().any(alone)) {
+            Arc::make_mut(layer).items.iter_mut().filter(|i| alone(i)).for_each(|i| i.link = None);
+        }
+    }
+}
+
+// ----- taking out and putting in ------------------------------------------------------------------
+
+/// Removes items, and whatever they're linked to, and returns them with the layer each was on.
+pub(crate) fn take(t: &mut Timeline, ids: &[Id]) -> Result<Vec<(usize, Item)>, Refused> {
+    let ids: HashSet<Id> = linked(t, ids).into_iter().collect();
+    let mut taken = Vec::new();
+    for (n, layer) in t.layers.iter_mut().enumerate() {
+        if layer.items.iter().any(|i| ids.contains(&i.id)) {
+            taken.extend(Arc::make_mut(layer).items.extract_if(.., |i| ids.contains(&i.id)).map(|i| (n, i)));
+        }
+    }
+    if taken.is_empty() { Err(GONE) } else { Ok(taken) }
+}
+
+/// Empties a stretch of a layer. An item sticking out of both sides becomes two.
+fn clear(layer: &mut Layer, from: Tick, to: Tick, rate: Rate) {
+    let mut kept = Vec::with_capacity(layer.items.len() + 1);
+    for item in layer.items.drain(..) {
+        if item.end() <= from || item.start >= to {
+            kept.push(item);
+            continue;
+        }
+        let before = item.part(item.start, from, rate);
+        let after = item.part(to, item.end(), rate);
+        let split = before.is_some() && after.is_some();
+        kept.extend(before);
+        kept.extend(after.map(|i| if split { Item { id: Id::new(), ..i } } else { i }));
+    }
+    layer.items = kept;
+}
+
+pub(crate) fn put(layer: &mut Layer, item: Item, rate: Rate) {
+    clear(layer, item.start, item.end(), rate);
+    let n = layer.items.partition_point(|i| i.start < item.start);
+    layer.items.insert(n, item);
+}
+
+/// Makes room on some layers by moving everything from `at` onwards later. Anything linked to what
+/// moves goes with it, along with everything after that on its own layer. Items across `at` are
+/// split, with whatever they're linked to.
+pub(crate) fn open_gap(t: &mut Timeline, rate: Rate, layers: &[usize], at: Tick, len: Tick) {
+    let across: Vec<Id> = layers.iter().filter_map(|n| t.layers[*n].item_at(at)).filter(|i| i.start < at).map(|i| i.id).collect();
+    split(t, rate, &across, at, false);
+    let mut from: HashMap<usize, Tick> = layers.iter().map(|n| (*n, at)).collect();
+    loop {
+        let moving = |n: usize, i: &Item| from.get(&n).is_some_and(|f| i.start >= *f);
+        let links: HashSet<Id> =
+            t.layers.iter().enumerate().flat_map(|(n, l)| l.items.iter().filter(move |i| moving(n, i))).filter_map(|i| i.link).collect();
+        let mut more = Vec::new();
+        for (n, l) in t.layers.iter().enumerate().filter(|(n, _)| !layers.contains(n)) {
+            let first = l.items.iter().find(|i| i.link.is_some_and(|k| links.contains(&k))).map(|i| i.start);
+            more.extend(first.filter(|s| from.get(&n).is_none_or(|f| s < f)).map(|s| (n, s)));
+        }
+        if more.is_empty() {
+            break;
+        }
+        from.extend(more);
+    }
+    let moving = |n: usize, i: &Item| from.get(&n).is_some_and(|f| i.start >= *f);
+    let drawings = t.layers.iter().enumerate().any(|(n, l)| l.items.iter().any(|i| moving(n, i) && !is_clip(i)));
+    let len = if drawings { rate.round_up(len) } else { len };
+    for (n, layer) in t.layers.iter_mut().enumerate() {
+        if layer.items.iter().any(|i| moving(n, i)) {
+            Arc::make_mut(layer).items.iter_mut().filter(|i| moving(n, i)).for_each(|i| i.start = i.start + len);
+        }
+    }
+}
+
+// ----- moving -------------------------------------------------------------------------------------
+
+/// Only the items named change layer. Whatever they're linked to keeps its layer and moves in time
+/// with them.
+pub(crate) fn move_items(t: &mut Timeline, rate: Rate, ids: &[Id], by: Tick, layers: isize, insert: bool) -> Result<Vec<Id>, Refused> {
+    let mut moved = take(t, ids)?;
+    // The whole selection stops together at the start of the timeline and at the outer layers.
+    let earliest = moved.iter().map(|(_, i)| i.start).min().unwrap_or_default();
+    let by = if moved.iter().all(|(_, i)| is_clip(i)) {
+        by.max(Tick::ZERO - earliest)
+    } else {
+        rate.frames(rate.nearest(by).max(-rate.frame_at(earliest)))
+    };
+    for (_, i) in &mut moved {
+        i.start = i.start + by;
+    }
+    let named = |i: &Item| ids.contains(&i.id);
+    let rows = || moved.iter().filter(|(_, i)| named(i)).map(|(n, _)| *n as isize);
+    let (top, bottom) = (rows().min().unwrap_or(0), rows().max().unwrap_or(0));
+    let down = layers.clamp(-top, t.layers.len() as isize - 1 - bottom);
+    let landing = |n: usize, i: &Item| if named(i) { (n as isize + down) as usize } else { n };
+    // Linked items can't land on each other.
+    let clash = moved.iter().enumerate().any(|(k, (n, a))| {
+        moved[k + 1..].iter().any(|(m, b)| landing(*n, a) == landing(*m, b) && a.start < b.end() && b.start < a.end())
+    });
+    if !clash {
+        let rows: Vec<usize> = moved.iter().map(|(n, i)| landing(*n, i)).collect();
+        moved.iter_mut().zip(rows).for_each(|((n, _), row)| *n = row);
+    }
+    if insert {
+        make_room(t, rate, &moved);
+    }
+    for (n, i) in &moved {
+        put(Arc::make_mut(&mut t.layers[*n]), i.clone(), rate);
+    }
+    Ok(moved.into_iter().map(|(_, i)| i.id).filter(|id| ids.contains(id)).collect())
+}
+
+pub(crate) fn make_room(t: &mut Timeline, rate: Rate, items: &[(usize, Item)]) {
+    let from = items.iter().map(|(_, i)| i.start).min().unwrap_or_default();
+    let to = items.iter().map(|(_, i)| i.end()).max().unwrap_or_default();
+    let mut layers: Vec<usize> = items.iter().map(|(n, _)| *n).collect();
+    layers.sort_unstable();
+    layers.dedup();
+    open_gap(t, rate, &layers, from, to - from);
+}
+
+// ----- trimming and stretching --------------------------------------------------------------------
+
+fn edge_of(item: &Item, edge: Edge) -> Tick {
+    if edge == Edge::Start { item.start } else { item.end() }
+}
+
+/// Takes out an item and the linked ones that share the edge being dragged. The item itself comes
+/// first.
+fn take_edge(t: &mut Timeline, id: Id, edges: &[Edge], fits: impl Fn(&Item) -> bool) -> Result<Vec<(usize, Item)>, Refused> {
+    let main = t.item(id).ok_or(GONE)?.1.clone();
+    let same = |i: &Item| i.id == id || (i.link.is_some() && i.link == main.link && fits(i) && edges.iter().all(|e| edge_of(i, *e) == edge_of(&main, *e)));
+    let mut taken = Vec::new();
+    for (n, layer) in t.layers.iter_mut().enumerate() {
+        if layer.items.iter().any(same) {
+            taken.extend(Arc::make_mut(layer).items.extract_if(.., |i| same(i)).map(|i| (n, i)));
+        }
+    }
+    taken.sort_by_key(|(_, i)| i.id != id);
+    Ok(taken)
+}
+
+/// How much longer an item can get before it, or anything linked to it, runs into something.
+pub(crate) fn room_after(t: &Timeline, id: Id) -> Tick {
+    let ids = linked(t, &[id]);
+    let after = |l: &Arc<Layer>| {
+        let end = l.items.iter().filter(|i| ids.contains(&i.id)).map(Item::end).max()?;
+        l.items.iter().find(|i| i.start >= end).map(|i| i.start - end)
+    };
+    t.layers.iter().filter_map(after).min().unwrap_or(Tick(i64::MAX))
+}
+
+/// Moves an edge. A cel is held longer or shorter, and a clip is trimmed.
+pub(crate) fn resize(t: &mut Timeline, around: &Around, id: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
+    let rate = around.rate;
+    let mut items = take_edge(t, id, &[edge], |_| true)?;
+    let mut by = by;
+    // Drawings only change by whole frames, and so does anything trimmed with them.
+    if let Some((_, i)) = items.iter().find(|(_, i)| !is_clip(i)) {
+        let at = edge_of(i, edge);
+        by = rate.frames(rate.nearest(at + by)) - at;
+    }
+    for (_, i) in &items {
+        by = within(i, edge, by, around);
+    }
+    // Those limits can fall between frames, where a drawing can end but not start.
+    if edge == Edge::Start && items.iter().any(|(_, i)| !is_clip(i)) {
+        by = Tick(by.0 / rate.frame().0 * rate.frame().0);
+    }
+    for (n, mut item) in items.drain(..) {
+        move_edge(&mut item, edge, by);
+        put(Arc::make_mut(&mut t.layers[n]), item, rate);
+    }
+    Ok(())
+}
+
+/// How far an edge can really go.
+fn within(item: &Item, edge: Edge, by: Tick, around: &Around) -> Tick {
+    let one = around.rate.frame();
+    // In a group, only the cel at that edge changes. It keeps at least one frame.
+    let room = match &item.kind {
+        Kind::Clip(_) => item.len - Clip::SHORTEST.min(item.len),
+        Kind::Group(cels) => {
+            let cel = if edge == Edge::Start { cels.first() } else { cels.last() };
+            cel.map_or(item.len, |c| c.len) - one
+        }
+        Kind::Cel(_) | Kind::Instance(_) => item.len - one,
+    };
+    // One that was cut short can have less than a frame left.
+    let room = room.max(Tick::ZERO);
+    let by = if edge == Edge::End { by.max(Tick::ZERO - room) } else { by.min(room).max(Tick::ZERO - item.start) };
+    let Kind::Clip(c) = &item.kind else { return by };
+    // A clip can't play more than its media has. Images last as long as you like.
+    let Some(media) = around.media.iter().find(|m| m.id == c.media && m.kind != MediaKind::Image) else { return by };
+    match edge {
+        Edge::Start => by.max(Tick::ZERO - c.takes(c.from)),
+        Edge::End => by.min((c.takes(media.len - c.from) - item.len).max(Tick::ZERO)),
+    }
+}
+
+fn move_edge(item: &mut Item, edge: Edge, by: Tick) {
+    match edge {
+        Edge::End => {
+            item.len = item.len + by;
+            if let Kind::Group(cels) = &mut item.kind
+                && let Some(last) = cels.last_mut()
+            {
+                last.len = last.len + by;
+            }
+        }
+        Edge::Start => {
+            item.start = item.start + by;
+            item.len = item.len - by;
+            match &mut item.kind {
+                Kind::Cel(_) => {}
+                Kind::Instance(i) => i.start_later(by),
+                Kind::Clip(c) => c.start_later(by),
+                Kind::Group(cels) => {
+                    for (k, c) in cels.iter_mut().enumerate() {
+                        if k == 0 {
+                            c.len = c.len - by;
+                        } else {
+                            c.at = c.at - by;
+                        }
+                    }
+                }
+            }
+            if let Some(m) = &mut item.tween {
+                m.start_later(by);
+            }
+        }
+    }
+}
+
+/// Changes how fast a clip plays by dragging one of its edges.
+pub(crate) fn stretch(t: &mut Timeline, around: &Around, id: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
+    let item = t.item(id).ok_or(GONE)?.1;
+    let speed = item.clip().ok_or(Refused("Only clips can be stretched."))?.speed;
+    if around.media.iter().any(|m| m.kind == MediaKind::Image && Some(m.id) == item.clip().map(|c| c.media)) {
+        // An image has no speed, so it just lasts longer.
+        return resize(t, around, id, edge, by);
+    }
+    let span = item.len.0 as f64 * speed;
+    let longest = Tick((span / Clip::SPEEDS.start()) as i64);
+    let shortest = Tick((span / Clip::SPEEDS.end()).ceil() as i64).max(Clip::SHORTEST);
+    let len = if edge == Edge::End { item.len + by } else { item.len - by };
+    let len = len.min(longest).max(shortest);
+    let (len, start) = match edge {
+        Edge::End => (len, item.start),
+        Edge::Start => (len.min(item.end()), item.end() - len.min(item.end())),
+    };
+    set_len(t, around, id, start, len)
+}
+
+/// Sets how fast a clip plays, keeping where it starts.
+pub(crate) fn set_speed(t: &mut Timeline, around: &Around, ids: &[Id], speed: f64) -> Result<(), Refused> {
+    if !Clip::SPEEDS.contains(&speed) {
+        return Err(Refused("A clip can play between 10% and 1000% of its normal speed."));
+    }
+    let mut done = HashSet::new();
+    for id in ids {
+        let Some((_, item)) = t.item(*id) else { continue };
+        let Some(c) = item.clip() else { continue };
+        if around.media.iter().any(|m| m.id == c.media && m.kind == MediaKind::Image) || !done.insert(item.link.unwrap_or(item.id)) {
+            continue;
+        }
+        let len = Tick((item.len.0 as f64 * c.speed / speed).round() as i64).max(Clip::SHORTEST);
+        let start = item.start;
+        set_len(t, around, *id, start, len)?;
+    }
+    if done.is_empty() { Err(Refused("Only video and sound clips have a speed.")) } else { Ok(()) }
+}
+
+fn set_len(t: &mut Timeline, around: &Around, id: Id, start: Tick, len: Tick) -> Result<(), Refused> {
+    for (n, mut item) in take_edge(t, id, &[Edge::Start, Edge::End], is_clip)? {
+        let was = item.len;
+        if let Kind::Clip(c) = &mut item.kind {
+            c.stretch(was, len);
+        }
+        (item.start, item.len) = (start, len);
+        put(Arc::make_mut(&mut t.layers[n]), item, around.rate);
+    }
+    Ok(())
+}
+
+// ----- splitting ----------------------------------------------------------------------------------
+
+/// Splits items, and whatever they're linked to, at a moment. Returns the later halves. With
+/// `nearest`, drawings split at the closest frame, and otherwise at the next one.
+pub(crate) fn split(t: &mut Timeline, rate: Rate, ids: &[Id], at: Tick, nearest: bool) -> Vec<Id> {
+    let ids: HashSet<Id> = linked(t, ids).into_iter().collect();
+    let mut made = Vec::new();
+    // What the later halves of each link are linked by.
+    let mut later: HashMap<Id, Id> = HashMap::new();
+    for layer in &mut t.layers {
+        let Some(n) = layer.items.iter().position(|i| ids.contains(&i.id) && i.start < at && at < i.end()) else { continue };
+        let item = &layer.items[n];
+        let at = if nearest && !is_clip(item) { rate.frames(rate.nearest(at)) } else { at };
+        let (Some(a), Some(b)) = (item.part(item.start, at, rate), item.part(at, item.end(), rate)) else { continue };
+        let b = Item { id: Id::new(), link: item.link.map(|l| *later.entry(l).or_insert_with(Id::new)), ..b };
+        made.push(b.id);
+        Arc::make_mut(layer).items.splice(n..=n, [a, b]);
+    }
+    // Linked items that were already wholly after the split go with the later halves.
+    let after = |i: &Item| i.start >= at && ids.contains(&i.id) && i.link.is_some_and(|l| later.contains_key(&l));
+    for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(after)) {
+        for i in Arc::make_mut(layer).items.iter_mut().filter(|i| after(i)) {
+            i.link = i.link.and_then(|l| later.get(&l).copied());
+        }
+    }
+    made
+}
+
+// ----- frame groups -------------------------------------------------------------------------------
+
+pub(crate) fn group(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
+    let mut made = Vec::new();
+    for layer in &mut t.layers {
+        let picked: Vec<usize> = (0..layer.items.len()).filter(|&n| ids.contains(&layer.items[n].id)).collect();
+        let (Some(&first), Some(&last)) = (picked.first(), picked.last()) else { continue };
+        if picked.len() < 2 {
+            continue;
+        }
+        if last - first + 1 != picked.len() {
+            return Err(Refused("There's something between those cels. Select it too, or move it away first."));
+        }
+        if layer.items[first..=last].iter().any(|i| i.cels().is_empty()) {
+            return Err(Refused("Frame groups can only hold cels. Make a scene from these instead."));
+        }
+        if layer.items[first..=last].iter().any(|i| i.tween.is_some()) {
+            return Err(Refused("One of those cels already moves by itself. Remove its tween to group it."));
+        }
+        let layer = Arc::make_mut(layer);
+        let parts: Vec<Item> = layer.items.drain(first..=last).collect();
+        let start = parts[0].start;
+        let len = parts[parts.len() - 1].end() - start;
+        let link = parts.iter().find_map(|i| i.link);
+        let cels = parts.iter().flat_map(|i| i.cels().into_iter().map(move |c| Cel { at: i.start - start + c.at, ..c })).collect();
+        let item = Item { link, ..Item::new(start, len, Kind::Group(cels)) };
+        made.push(item.id);
+        layer.items.insert(first, item);
+    }
+    if made.is_empty() { Err(Refused("Select two or more cels on the same layer to group them.")) } else { Ok(made) }
+}
+
+pub(crate) fn ungroup(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
+    let mut made = Vec::new();
+    for layer in &mut t.layers {
+        let is_picked = |i: &Item| ids.contains(&i.id) && matches!(i.kind, Kind::Group(_));
+        if !layer.items.iter().any(is_picked) {
+            continue;
+        }
+        let layer = Arc::make_mut(layer);
+        for item in std::mem::take(&mut layer.items) {
+            if !is_picked(&item) {
+                layer.items.push(item);
+                continue;
+            }
+            for c in item.cels() {
+                // Each keeps the part of the movement it had.
+                let mut tween = item.tween.clone();
+                if let Some(m) = &mut tween {
+                    m.start_later(c.at);
+                }
+                let cel = Item { tween, ..Item::new(item.start + c.at, c.len, Kind::Cel(c.drawing)) };
+                made.push(cel.id);
+                layer.items.push(cel);
+            }
+        }
+    }
+    if made.is_empty() { Err(Refused("Select a frame group to ungroup it.")) } else { Ok(made) }
+}
+
+// ----- frame rate ---------------------------------------------------------------------------------
+
+/// Everything keeps its moment in time. Drawings move to the nearest new frame and are never
+/// dropped: where there are more cels than frames, each keeps one frame and pushes the next.
+/// Clips stay exactly where they are, and only give way where a drawing now overlaps them.
+pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
+    p.rate = rate;
+    let snap = |t: Tick| rate.frames(rate.nearest(t));
+    let fit = |start: Tick, end: Tick, free: Tick| {
+        let start = snap(start).max(rate.round_up(free));
+        (start, snap(end).max(start + rate.frame()))
+    };
+    for layer in p.timelines_mut().flat_map(|t| &mut t.layers) {
+        let mut free = Tick::ZERO;
+        for item in &mut Arc::make_mut(layer).items {
+            let was = item.start;
+            if let Some(m) = item.motion_mut() {
+                for k in &mut m.keys {
+                    k.at = snap(was + k.at) - was;
+                }
+                m.keys.dedup_by_key(|k| k.at);
+            }
+            if is_clip(item) {
+                continue;
+            }
+            let (start, mut end) = fit(item.start, item.end(), free);
+            if let Kind::Group(cels) = &mut item.kind {
+                let mut free = start;
+                for c in cels.iter_mut() {
+                    let (s, e) = fit(was + c.at, was + c.at + c.len, free);
+                    (c.at, c.len, free) = (s - start, e - s, e);
+                }
+                end = end.max(free);
+            }
+            if let Kind::Instance(i) = &mut item.kind {
+                i.offset = snap(i.offset);
+                i.motion.start_later(start - was);
+            }
+            if let Some(m) = &mut item.tween {
+                m.start_later(start - was);
+            }
+            (item.start, item.len, free) = (start, end - start, end);
+        }
+        let items = &mut Arc::make_mut(layer).items;
+        if !items.iter().any(is_clip) {
+            continue;
+        }
+        let old = std::mem::take(items);
+        for (n, item) in old.iter().enumerate() {
+            if is_clip(item) {
+                let before = items.last().map_or(Tick::ZERO, Item::end);
+                let after = old[n..].iter().find(|i| !is_clip(i)).map_or(Tick(i64::MAX), |i| i.start);
+                items.extend(item.part(before, after, rate));
+            } else {
+                items.push(item.clone());
+            }
+        }
+    }
+}

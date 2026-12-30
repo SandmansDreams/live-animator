@@ -23,13 +23,20 @@ pub struct Instance {
     pub offset: Tick,
     /// Starts the scene again when it runs out. Otherwise its last frame stays.
     pub looping: bool,
-    /// The point in the scene that it turns and scales around.
+    #[serde(flatten)]
+    pub motion: Motion,
+}
+
+/// Where something is on the stage, and how that changes. Instances and pictures always have one, and drawings get one when they're tweened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Motion {
+    /// The point inside it that it turns and scales around.
     pub pivot: Vec2,
     /// In order. There's always at least one.
     pub keys: Vec<Key>,
 }
 
-/// A place set at a moment, counted from the start of the instance.
+/// A place set at a moment, counted from the start of the item.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub at: Tick,
@@ -92,9 +99,10 @@ impl Place {
     }
 }
 
-impl Instance {
-    pub fn new(scene: Id, pivot: Vec2, at: Vec2) -> Instance {
-        Instance { scene, offset: Tick::ZERO, looping: true, pivot, keys: vec![Key { at: Tick::ZERO, place: Place::at(at), ease: Ease::Even }] }
+impl Motion {
+    /// Stays in one place, with the pivot at `at`.
+    pub fn new(pivot: Vec2, at: Vec2) -> Motion {
+        Motion { pivot, keys: vec![Key { at: Tick::ZERO, place: Place::at(at), ease: Ease::Even }] }
     }
 
     /// Where it is at a moment counted from its start.
@@ -109,6 +117,18 @@ impl Instance {
     }
     pub fn matrix_at(&self, t: Tick) -> Affine {
         self.place_at(t).matrix(self.pivot)
+    }
+
+    pub(crate) fn start_later(&mut self, by: Tick) {
+        for k in &mut self.keys {
+            k.at = k.at - by;
+        }
+    }
+}
+
+impl Instance {
+    pub fn new(scene: Id, pivot: Vec2, at: Vec2) -> Instance {
+        Instance { scene, offset: Tick::ZERO, looping: true, motion: Motion::new(pivot, at) }
     }
 
     /// The moment in its scene showing `t` after its start. `len` is how long the scene is.
@@ -126,9 +146,7 @@ impl Instance {
     /// Moves its start later by `by`, with everything on screen staying where and when it was.
     pub(crate) fn start_later(&mut self, by: Tick) {
         self.offset = self.offset + by;
-        for k in &mut self.keys {
-            k.at = k.at - by;
-        }
+        self.motion.start_later(by);
     }
 }
 
@@ -136,9 +154,9 @@ impl Project {
     pub fn scene(&self, id: Id) -> Option<&Arc<Scene>> {
         self.scenes.iter().find(|s| s.id == id)
     }
-    /// How long a scene is, always at least a frame.
+    /// How long a scene is, in whole frames and always at least one.
     pub fn scene_len(&self, id: Id) -> Tick {
-        self.scene(id).map_or(Tick::ZERO, |s| s.timeline.end()).max(self.rate.frame())
+        self.rate.round_up(self.scene(id).map_or(Tick::ZERO, |s| s.timeline.end())).max(self.rate.frame())
     }
     /// The scenes placed on a timeline, each possibly more than once.
     fn placed(&self, which: Option<Id>) -> Vec<Id> {
@@ -171,6 +189,6 @@ impl Project {
 }
 
 pub fn bounds_of(drawings: &[crate::project::Placed]) -> Rect {
-    let each = drawings.iter().flat_map(|p| p.drawing.shapes().iter().map(move |s| s.bounds().transformed(&p.at)));
+    let each = drawings.iter().flat_map(|p| p.drawing.bounds().map(move |b| b.transformed(&p.at)));
     each.fold(Rect::EMPTY, |a, b| a.union(&b))
 }

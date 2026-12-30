@@ -124,9 +124,16 @@ impl App {
 
     pub(crate) fn library(&mut self, ui: &mut egui::Ui) {
         let project = self.project().clone();
+        if ui.button("Import…").on_hover_text("Add videos, audio and images. You can also drop files on the window.").clicked() {
+            self.choose_files(crate::import::To::Library);
+        }
+        self.media_library(ui);
         if project.scenes.is_empty() {
             ui.label(RichText::new("Select artwork or cels, then choose Make Scene to reuse them.").weak());
             return;
+        }
+        if !project.media.is_empty() {
+            ui.add_space(6.0);
         }
         for s in &project.scenes {
             let r = ui.selectable_label(self.chosen == Some(s.id), &s.name);

@@ -1,0 +1,22 @@
+[package]
+name = "media"
+description = "Reads video, audio and images, mixes and plays audio, and records. Knows nothing about the interface"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+cpal = "0.18"
+rtrb = "0.3"
+# Reading media files. From FilmCraft, locked to one commit; see THIRD_PARTY.md.
+filmcraft-codecs = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-media = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-audio-dsp = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+
+[dev-dependencies]
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }

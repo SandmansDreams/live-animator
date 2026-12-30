@@ -3,14 +3,19 @@
 
 use crate::actions::{ALL, Action, MENUS};
 use crate::app::{App, Tool};
+use crate::menus::tweened;
 use crate::theme::colors;
+use crate::timeline::Edit;
 use eframe::egui::{self, RichText};
 use crate::dialogs::control;
 use crate::scenes::text_field;
 use engine::palette::color_of;
 use engine::settings::{self, BRUSH, ERASER, GAP, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Change, Color, Command, Ease, Edge, Kind, Paint, Place, Rate, Swatch};
+use engine::{Change, Color, Command, Ease, Edge, Kind, Motion, Paint, Place, Rate, Swatch, Tick};
 use std::time::Duration;
+
+const TWEEN: &str = "Move it from one place to another over time (M)";
+const SCENE: &str = "Turn this into a scene you can reuse (F8)";
 
 const MESSAGE_LASTS: Duration = Duration::from_secs(5);
 
@@ -60,6 +65,9 @@ impl App {
                     // It keeps trying, so keep looking.
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
+                if let Some(text) = self.import_status() {
+                    ui.label(text);
+                }
                 if let Some((text, when)) = &self.message {
                     if let Some(left) = MESSAGE_LASTS.checked_sub(when.elapsed()) {
                         ui.colored_label(c.accent, text);
@@ -98,7 +106,9 @@ impl App {
             many => {
                 ui.label(RichText::new(format!("{} items", many.len())).strong());
                 let cels = self.selected_cels();
-                ui.label(format!("{cels} {} in all", if cels == 1 { "cel" } else { "cels" }));
+                if cels > 0 {
+                    ui.label(format!("{cels} {} in all", if cels == 1 { "cel" } else { "cels" }));
+                }
             }
         }
         ui.add_space(6.0);
@@ -264,9 +274,22 @@ impl App {
                 }
             });
         }
-        if ui.button("Make Scene").on_hover_text("Turn this into a scene you can reuse and tween (F8)").clicked() {
-            self.act(Action::MakeScene, &ui.ctx().clone());
-        }
+        self.buttons(ui, &[(Action::Tween, TWEEN), (Action::TweenWhole, "Move everything in this cel together"), (Action::MakeScene, SCENE)]);
+    }
+
+    /// A button for each of these that can be used now.
+    fn buttons(&mut self, ui: &mut egui::Ui, list: &[(Action, &str)]) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_wrapped(|ui| {
+            for (action, help) in list {
+                if self.can(*action)
+                    && let Some(e) = ALL.iter().find(|e| e.action == *action)
+                    && ui.button(self.action_name(e)).on_hover_text(*help).clicked()
+                {
+                    self.act(*action, &ctx);
+                }
+            }
+        });
     }
 
     fn item_properties(&mut self, ui: &mut egui::Ui, id: engine::Id) {
@@ -277,37 +300,55 @@ impl App {
             Kind::Cel(_) => "Cel".to_owned(),
             Kind::Group(cels) => format!("Frame group of {} cels", cels.len()),
             Kind::Instance(i) => format!("Instance of {}", project.scene(i.scene).map_or("a scene", |s| s.name.as_str())),
+            Kind::Clip(c) => project.media(c.media).map_or_else(|| "Clip".to_owned(), |m| m.name.clone()),
         };
         ui.label(RichText::new(title).strong());
         // Changes are worked out from where the item was before the drag began.
-        let before = self.settled_timeline().item(id).map(|(_, i)| (rate.frame_at(i.start), rate.frame_at(i.len)));
+        let before = self.settled_timeline().item(id).map(|(_, i)| (i.start, i.len));
         let Some((start0, len0)) = before else { return };
         egui::Grid::new("item").num_columns(2).show(ui, |ui| {
             let name = ui.label("Starts on frame").id;
             let mut start = rate.frame_at(item.start) + 1;
             let r = ui.add(egui::DragValue::new(&mut start).range(1..=1_000_000).speed(0.1)).labelled_by(name);
-            self.settle(&r, || Command::MoveItems { items: vec![id], frames: start - 1 - start0, layers: 0, insert: false });
+            self.settle(&r, || Command::MoveItems { items: vec![id], by: rate.frames(start - 1) - start0, layers: 0, insert: false });
             ui.end_row();
             let name = ui.label(if matches!(item.kind, Kind::Cel(_)) { "Hold" } else { "Length" }).id;
-            let mut len = rate.frame_at(item.len);
+            let mut len = rate.count(item.len);
             let unit = if len == 1 { " frame" } else { " frames" };
             let r = ui.add(egui::DragValue::new(&mut len).range(1..=1_000_000).speed(0.1).suffix(unit)).labelled_by(name);
-            self.settle(&r, || Command::ResizeItem { item: id, edge: Edge::End, frames: len - len0 });
+            self.settle(&r, || Command::ResizeItem { item: id, edge: Edge::End, by: rate.frames(len) - len0 });
             ui.end_row();
         });
+        let off = item.start - rate.frames(rate.frame_at(item.start));
+        if off != Tick::ZERO {
+            ui.label(RichText::new(format!("Starts {:.1} ms into its frame", off.seconds() * 1000.0)).weak());
+        }
+        if let Some(clip) = item.clip() {
+            self.clip_properties(ui, &item, clip);
+        }
         if let Some(i) = item.instance() {
-            self.instance_properties(ui, id, &item, i);
+            let mut looping = i.looping;
+            if ui.checkbox(&mut looping, "Loop").on_hover_text("Start over when the scene runs out. Otherwise its last frame stays.").changed() {
+                self.run(&Command::SetLooping { item: id, looping });
+            }
         }
-        if item.instance().is_none() && ui.button("Make Scene").on_hover_text("Turn this into a scene you can reuse and tween (F8)").clicked() {
-            self.act(Action::MakeScene, &ui.ctx().clone());
+        if let Some(m) = item.motion() {
+            self.motion_properties(ui, id, &item, m);
         }
+        let mut list = vec![
+            (Action::Tween, TWEEN),
+            (Action::RemoveTween, "Leave it where it is now (Shift+M)"),
+            (Action::EditShapes, "Change the artwork itself (double-click it on the stage)"),
+            (Action::OpenScene, "Go inside it (double-click it on the stage)"),
+        ];
+        if matches!(item.kind, Kind::Cel(_) | Kind::Group(_)) {
+            list.push((Action::MakeScene, SCENE));
+        }
+        self.buttons(ui, &list);
     }
 
-    fn instance_properties(&mut self, ui: &mut egui::Ui, id: engine::Id, item: &engine::Item, i: &engine::Instance) {
-        let mut looping = i.looping;
-        if ui.checkbox(&mut looping, "Loop").on_hover_text("Start over when the scene runs out. Otherwise its last frame stays.").changed() {
-            self.run(&Command::SetLooping { item: id, looping });
-        }
+    /// Where it is on the stage, and its keyframes.
+    fn motion_properties(&mut self, ui: &mut egui::Ui, id: engine::Id, item: &engine::Item, i: &Motion) {
         let rate = self.project().rate;
         let now = rate.frames(self.frame());
         if item.contains(now) {
@@ -332,6 +373,10 @@ impl App {
                 field(ui, "Height", &mut p.scale.y, 100.0, " %");
                 field(ui, "Turn", &mut p.turn, 1.0, "°");
             });
+        }
+        // Until it moves, there's Create Motion Tween instead.
+        if tweened(item).is_none() {
+            return;
         }
         ui.horizontal(|ui| {
             let ctx = ui.ctx().clone();
@@ -365,9 +410,6 @@ impl App {
                     self.run(&Command::SetEase { item: id, frame: self.frame(), ease });
                 }
             });
-        }
-        if ui.button("Edit Scene").on_hover_text("Go inside it (double-click it on the stage)").clicked() {
-            self.act(Action::OpenScene, &ui.ctx().clone());
         }
     }
 
@@ -419,7 +461,7 @@ impl App {
     }
 
     /// Shows a number's effect while it's being changed, then makes it one undo step.
-    fn settle(&mut self, r: &egui::Response, command: impl FnOnce() -> Command) {
+    pub(crate) fn settle(&mut self, r: &egui::Response, command: impl FnOnce() -> Command) {
         if r.changed() {
             self.try_out(command());
         }
@@ -435,6 +477,29 @@ impl App {
             if ui.button(label).clicked() {
                 self.act(action, &ctx);
             }
+        }
+        ui.separator();
+        for (label, edit, help) in [
+            ("Move", Edit::Move, "Move and trim items (A)"),
+            ("Split", Edit::Split, "Click an item to split it (C). Hold Command to split between frames."),
+            ("Stretch", Edit::Stretch, "Drag a clip's edge to change its speed (T)"),
+        ] {
+            if ui.selectable_label(self.edit == edit, label).on_hover_text(help).clicked() {
+                self.edit = edit;
+            }
+        }
+        ui.separator();
+        let level = self.recording_level();
+        let c = colors(ui);
+        let text = if level.is_some() { RichText::new("Stop Recording").color(c.playhead) } else { RichText::new("Record") };
+        if ui.button(text).on_hover_text("Record your voice from the playhead (Shift+R)").clicked() {
+            self.act(Action::Record, &ctx);
+        }
+        if let Some(level) = level {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(60.0, 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2, c.sunken);
+            let full = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * level.clamp(0.0, 1.0).sqrt(), rect.height()));
+            ui.painter().rect_filled(full, 2, if level > 0.98 { c.playhead } else { c.wave });
         }
     }
 }

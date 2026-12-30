@@ -68,6 +68,17 @@ impl Rate {
     pub fn fps(self) -> f64 {
         f64::from(self.num) / f64::from(self.den)
     }
+    /// The normal rate to use for something recorded at this one. Phones keep uneven time, so their
+    /// videos come out at rates like 29.6.
+    pub fn usual(self) -> Rate {
+        let fps = self.fps();
+        if (fps - fps.round()).abs() < 0.001 {
+            return self;
+        }
+        let near = Self::COMMON.into_iter().find(|r| (r.fps() / fps - 1.0).abs() < 0.0008);
+        // One that's a bit faster, so no pictures are lost.
+        near.or_else(|| Self::COMMON.into_iter().filter(|r| r.num % r.den == 0).find(|r| r.fps() > fps * 0.99)).unwrap_or(self)
+    }
     /// How long one frame lasts. Exact for every common rate. For the few that don't divide
     /// evenly, such as 11, it's the nearest tick, which is out by less than 0.1 ms a day.
     pub fn frame(self) -> Tick {
@@ -85,6 +96,14 @@ impl Rate {
     /// The frame whose start is closest to `t`.
     pub fn nearest(self, t: Tick) -> i64 {
         self.frame_at(Tick(t.0 + self.frame().0 / 2))
+    }
+    /// The first frame start at or after `t`.
+    pub fn round_up(self, t: Tick) -> Tick {
+        self.frames(self.frame_at(Tick(t.0 + self.frame().0 - 1)))
+    }
+    /// How many frames `t` reaches into.
+    pub fn count(self, t: Tick) -> i64 {
+        self.frame_at(self.round_up(t))
     }
     pub fn on_grid(self, t: Tick) -> bool {
         t.0 % self.frame().0 == 0

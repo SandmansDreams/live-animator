@@ -204,7 +204,7 @@ Throwaway tests, before anything is built on them.
 - [ ] Pressure from Wacom and Huion tablets. Built, but not yet tried with a real tablet
 - [x] Onion skin
 - [x] Scenes: make one from a selection, place it, loop it, nest it, and open it in place or in its own timeline
-- [x] Motion tweens
+- [x] Motion tweens, on drawings, frame groups, scenes, videos and images. Right-click to make one
 
 **Pass:** you can animate a bouncing ball and a simple walk cycle, and it feels good to draw with. This is also where we judge egui.
 
@@ -212,16 +212,18 @@ Throwaway tests, before anything is built on them.
 
 ### M3. Video and audio
 
-- [ ] Import video, audio and images
-- [ ] Split, trim, move, stretch, overwrite and insert
-- [ ] Off-grid clips, with snapping to frames and other items
-- [ ] Linking and unlinking any items
-- [ ] Breaking video into frames
-- [ ] Waveforms, volume curves, audio while scrubbing
-- [ ] Voice recording
-- [ ] The offer to convert mismatched frame rates
+- [x] Import video, audio and images
+- [x] Split, trim, move, stretch, overwrite and insert
+- [x] Off-grid clips, with snapping to frames and other items
+- [x] Linking and unlinking any items
+- [x] Breaking video into frames
+- [x] Waveforms, volume curves, audio while scrubbing
+- [ ] Voice recording. Built, but not yet tried with a real microphone
+- [x] The offer to convert mismatched frame rates
 
 **Pass:** you can cut together a two-minute video with music and a voice track.
+
+**So far:** an automatic test cuts a two-minute video from a five-minute one, with music that dips under four voice takes. It played the first 35 seconds through real speakers: 1,049 frames, all of them on time and correct, and no gaps in the sound. Jumping to another place takes about 70 ms, and 116 ms at worst. The videos were made for testing, so real phone and camera videos are still to be tried. How it feels to edit with is for a person to say.
 
 ### M4. Effects and titles
 
@@ -292,7 +294,7 @@ We'll place these after M6, using what your friends ask for.
 | Risk | What we do about it |
 |---|---|
 | **It's two big apps in one** | Keep both halves basic until M6. Use the cut list |
-| **Real camera files may behave differently** | Generated files passed M0. Try real ones before M3, with a pure Rust decoder and FFmpeg as fallbacks |
+| **Real camera files may behave differently** | Generated files passed M0 and M3, including sideways phone-style ones with uneven timing. Still to try: real ones, with a pure Rust decoder and FFmpeg as fallbacks |
 | **craft-libs or Vello changes or breaks** | Lock versions, and keep each behind our own small interface |
 | **AniCraft's team also makes FilmCraft, a video editor** | They could combine the two. Our answer is one timeline and better audio, tested early with real animators |
 | **egui feels limiting** | The interface holds no project data, so it can be replaced |
@@ -315,5 +317,6 @@ We'll place these after M6, using what your friends ask for.
 | Any layer holds anything | Creative freedom. A mismatched effect simply does nothing |
 | Loose cels always show frame by frame | What you see matches what the thing is. Grouping is how you opt in to clips |
 | Scenes replace Flash's symbols and its scenes | They were the same idea twice: a timeline you can place. Flash also split symbols into three types, which confused people |
+| A tween never turns a drawing into a scene | Making a scene is a choice of its own. A tweened drawing can still be drawn on |
 | Vello over Vello GPU | About 3.7 times faster at 1,000 moving shapes, and 6 times at 10,000 |
 | Freezing waits until after the prototype | Quick previews cover heavy scenes until then |

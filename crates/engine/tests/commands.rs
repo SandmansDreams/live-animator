@@ -22,7 +22,16 @@ fn spans(p: &Project, n: usize) -> Vec<(i64, i64)> {
 fn square() -> Shape {
     Shape::fill(geom::Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Color(Color([255, 0, 0, 255])))
 }
+fn media(kind: MediaKind, seconds: f64, sounds: usize) -> Media {
+    let size = if kind == MediaKind::Audio { (0, 0) } else { (320, 180) };
+    let rate = (kind == MediaKind::Video).then(|| Rate::whole(30).unwrap());
+    Media { id: Id::new(), name: "clip".into(), path: "clip".into(), kind, len: Tick::from_seconds(seconds), size, rate, sounds }
+}
 fn check(p: &Project) {
+    for t in p.scenes.iter().map(|s| &s.timeline).chain([&p.main]) {
+        let links: Vec<Id> = t.layers.iter().flat_map(|l| &l.items).filter_map(|i| i.link).collect();
+        assert!(links.iter().all(|l| links.iter().filter(|m| *m == l).count() > 1), "something is linked to nothing");
+    }
     let all = p.scenes.iter().map(|s| &s.timeline).chain([&p.main]);
     for s in &p.scenes {
         assert!(!s.timeline.layers.is_empty(), "a scene has no layers");
@@ -34,20 +43,31 @@ fn check(p: &Project) {
         let mut free = Tick::ZERO;
         for i in &l.items {
             assert!(i.start >= free, "items overlap or are out of order: {:?}", spans(p, 0));
-            assert!(i.len >= p.rate.frame(), "an item is shorter than a frame");
-            assert!(p.rate.on_grid(i.start) && p.rate.on_grid(i.len), "a cel is off the grid");
+            assert!(i.len > Tick::ZERO, "an item has no length");
+            assert!(i.clip().is_some() || p.rate.on_grid(i.start), "a drawing starts off the grid");
             free = i.end();
+            if let Some(c) = i.clip() {
+                let m = p.media(c.media).expect("a clip of missing media");
+                // Rounding a stretched clip can be out by a few ticks, which is under a microsecond.
+                let reach = c.media_time(i.len);
+                assert!(c.from >= Tick::ZERO && (m.kind == MediaKind::Image || reach.0 <= m.len.0 + 1000), "a clip plays more than there is: {} of {}", reach.0, m.len.0);
+                assert!(c.speed.is_finite() && c.speed > 0.0);
+            }
+            if let Some(m) = i.motion() {
+                assert!(!m.keys.is_empty() && m.keys.is_sorted_by(|a, b| a.at < b.at), "keyframes are missing or out of order");
+                assert!(m.keys.iter().all(|k| k.place.is_finite()));
+            }
             if let Kind::Instance(i) = &i.kind {
                 assert!(p.scene(i.scene).is_some(), "an instance of a missing scene");
-                assert!(!i.keys.is_empty() && i.keys.is_sorted_by(|a, b| a.at < b.at), "keyframes are missing or out of order");
-                assert!(i.keys.iter().all(|k| p.rate.on_grid(k.at) && k.place.is_finite()));
+                assert!(i.motion.keys.iter().all(|k| p.rate.on_grid(k.at)), "a keyframe is off the grid");
             }
             if let Kind::Group(cels) = &i.kind {
                 let mut at = Tick::ZERO;
                 assert!(!cels.is_empty(), "an empty group");
-                for c in cels {
-                    assert!(c.at >= at && c.len >= p.rate.frame(), "cels in a group overlap or vanish");
-                    assert!(p.rate.on_grid(c.at) && p.rate.on_grid(c.len));
+                for (n, c) in cels.iter().enumerate() {
+                    assert!(c.at >= at && c.len > Tick::ZERO, "cels in a group overlap or vanish");
+                    // Only the last can be cut short, by a clip over the group's end.
+                    assert!(p.rate.on_grid(c.at) && (p.rate.on_grid(c.len) || n + 1 == cels.len() || c.at + c.len < cels[n + 1].at));
                     at = c.at + c.len;
                 }
                 assert_eq!((cels[0].at, at), (Tick::ZERO, i.len), "a group doesn't fit its cels");
@@ -95,14 +115,14 @@ fn moving_overwrites_or_inserts() {
     let mut e = editor();
     new_cel(&mut e, 0, 0, 10);
     let b = new_cel(&mut e, 0, 20, 4);
-    let over = Command::MoveItems { items: vec![b], frames: -17, layers: 0, insert: false }.apply(e.project()).unwrap().project;
+    let over = Command::MoveItems { items: vec![b], by: rate().frames(-17), layers: 0, insert: false }.apply(e.project()).unwrap().project;
     assert_eq!(spans(&over, 0), [(0, 3), (3, 4), (7, 3)]);
-    let ins = Command::MoveItems { items: vec![b], frames: -17, layers: 0, insert: true }.apply(e.project()).unwrap().project;
+    let ins = Command::MoveItems { items: vec![b], by: rate().frames(-17), layers: 0, insert: true }.apply(e.project()).unwrap().project;
     assert_eq!(spans(&ins, 0), [(0, 3), (3, 4), (7, 7)]);
     let ids: std::collections::HashSet<_> = over.main.layers[0].items.iter().map(|i| i.id).collect();
     assert_eq!(ids.len(), 3, "both halves of a split cel kept the same id");
     // It can't leave the timeline.
-    let start = Command::MoveItems { items: vec![b], frames: -500, layers: 9, insert: false }.apply(e.project()).unwrap().project;
+    let start = Command::MoveItems { items: vec![b], by: rate().frames(-500), layers: 9, insert: false }.apply(e.project()).unwrap().project;
     assert_eq!(spans(&start, 0), [(0, 4), (4, 6)]);
 }
 
@@ -110,12 +130,12 @@ fn moving_overwrites_or_inserts() {
 fn holds_change_from_either_edge() {
     let mut e = editor();
     let a = new_cel(&mut e, 0, 5, 5);
-    e.run(&Command::ResizeItem { item: a, edge: Edge::End, frames: 3 }).unwrap();
-    e.run(&Command::ResizeItem { item: a, edge: Edge::Start, frames: -2 }).unwrap();
+    e.run(&Command::ResizeItem { item: a, edge: Edge::End, by: rate().frames(3) }).unwrap();
+    e.run(&Command::ResizeItem { item: a, edge: Edge::Start, by: rate().frames(-2) }).unwrap();
     assert_eq!(spans(e.project(), 0), [(3, 10)]);
-    e.run(&Command::ResizeItem { item: a, edge: Edge::End, frames: -99 }).unwrap();
+    e.run(&Command::ResizeItem { item: a, edge: Edge::End, by: rate().frames(-99) }).unwrap();
     assert_eq!(spans(e.project(), 0), [(3, 1)]);
-    e.run(&Command::ResizeItem { item: a, edge: Edge::Start, frames: -99 }).unwrap();
+    e.run(&Command::ResizeItem { item: a, edge: Edge::Start, by: rate().frames(-99) }).unwrap();
     assert_eq!(spans(e.project(), 0), [(0, 4)]);
 }
 
@@ -125,7 +145,7 @@ fn grouping_and_ungrouping_give_back_the_same_cels() {
     let ids: Vec<Id> = [(0, 2), (2, 3), (8, 1)].map(|(f, h)| new_cel(&mut e, 0, f, h)).into();
     let g = e.run(&Command::Group(ids.clone())).unwrap().items;
     assert_eq!(spans(e.project(), 0), [(0, 9)]);
-    e.run(&Command::MoveItems { items: g.clone(), frames: 4, layers: 0, insert: false }).unwrap();
+    e.run(&Command::MoveItems { items: g.clone(), by: rate().frames(4), layers: 0, insert: false }).unwrap();
     e.run(&Command::Ungroup(g)).unwrap();
     assert_eq!(spans(e.project(), 0), [(4, 2), (6, 3), (12, 1)]);
     // Not across something that isn't selected.
@@ -184,11 +204,16 @@ fn a_change_that_alters_nothing_is_not_an_undo_step() {
     assert!(!e.unsaved());
 }
 
+fn seeds() -> std::ops::Range<u64> {
+    0..std::env::var("SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(120)
+}
+
 /// Thousands of random commands: the timeline must stay valid, and undoing everything must lead
 /// back to exactly where it began.
 #[test]
 fn random_editing_never_breaks_the_timeline() {
-    for seed in 0..60 {
+    let files = [media(MediaKind::Video, 1.3, 2), media(MediaKind::Audio, 0.77, 1), media(MediaKind::Image, 0.0, 0)];
+    for seed in seeds() {
         let mut r = fastrand::Rng::with_seed(seed);
         let mut e = editor();
         let first = e.project().clone();
@@ -205,14 +230,16 @@ fn random_editing_never_breaks_the_timeline() {
             let frame = r.i64(0..40);
             let place = Place { at: geom::Vec2::new(r.f32() * 500.0, r.f32() * 500.0), scale: geom::Vec2::new(1.5, 0.5), turn: r.f32() * 360.0 };
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
-            let c = match r.u8(..24) {
+            let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
+            let edge = if r.bool() { Edge::Start } else { Edge::End };
+            let c = match r.u8(..36) {
                 0 => Command::AddLayer { above: Some(l) },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
                 3..=5 => Command::NewCel { layer: l, frame: r.i64(0..40), hold: r.i64(1..6), copy: r.bool() },
                 6 if r.u8(..4) == 0 => Command::DeleteItems(some),
-                7 => Command::MoveItems { items: some, frames: r.i64(-20..20), layers: r.isize(-2..3), insert: r.bool() },
-                8 => Command::ResizeItem { item: one, edge: if r.bool() { Edge::Start } else { Edge::End }, frames: r.i64(-9..9) },
+                7 => Command::MoveItems { items: some, by: ticks(&mut r), layers: r.isize(-2..3), insert: r.bool() },
+                8 => Command::ResizeItem { item: one, edge, by: ticks(&mut r) },
                 9 => Command::Group(some),
                 10 => Command::Ungroup(some),
                 11 => Command::Draw { layer: l, frame: r.i64(0..40), hold: 1, shapes: vec![square()] },
@@ -229,10 +256,25 @@ fn random_editing_never_breaks_the_timeline() {
                     Some(from) if !from.is_empty() => Command::MakeSceneOf { layer: l, frame, from, shapes: vec![0] },
                     _ => continue,
                 },
+                23..=25 => {
+                    let m = &files[r.usize(..files.len())];
+                    let onto = [Onto::FreeSpace, Onto::Overwrite, Onto::Insert][r.usize(..3)];
+                    Command::PlaceMedia { media: vec![m.clone()], layer: l, at: Tick(r.i64(0..2 * Tick::PER_SECOND)), skip: Tick::ZERO, onto }
+                }
+                26 | 27 => Command::Split { items: some, at: Tick(r.i64(0..2 * Tick::PER_SECOND)) },
+                28 | 29 => Command::Stretch { item: one, edge, by: ticks(&mut r) },
+                30 => Command::SetSpeed { items: some, speed: [0.5, 1.0, 2.0, 3.7][r.usize(..4)] },
+                31 => Command::Link(some),
+                32 => Command::Unlink(some),
+                33 => Command::BreakIntoFrames(vec![one]),
+                34 => Command::SetLevels { item: one, levels: vec![Level { at: ticks(&mut r), db: -6.0 }, Level { at: ticks(&mut r), db: 3.0 }] },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };
             let _ = e.run(&c);
-            check(e.project());
+            if std::panic::catch_unwind(|| check(e.project())).is_err() {
+                panic!("seed {seed}: broken by {c:?}\nbefore: {:#?}", p.timeline(which).map(|t| t.layers.iter().map(|l| l.items.iter().map(|i| (i.id, i.start, i.len, i.link)).collect::<Vec<_>>()).collect::<Vec<_>>()));
+            }
+            heard(e.project(), None, Tick::ZERO, Tick(3 * Tick::PER_SECOND));
             evaluate(e.project(), e.project().rate.frames(frame));
             if !Arc::ptr_eq(&p, e.project()) {
                 history.push(e.project().clone());
@@ -259,5 +301,13 @@ fn frame_rates_can_be_typed() {
     assert_eq!(read("12.5").unwrap().to_string(), "12.5");
     for bad in ["", "fps", "0", "-3", "999", "nan", "inf", "5/0", "fast"] {
         assert_eq!(read(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn uneven_rates_settle_on_normal_ones() {
+    let usual = |fps: f64| Rate::new((fps * 1000.0).round() as u32, 1000).unwrap().usual().to_string();
+    for (fps, want) in [(27.279, "30"), (29.6, "30"), (29.98, "29.97"), (30.004, "30"), (23.976, "23.976"), (24.3, "25"), (59.2, "60"), (48.0, "48"), (120.0, "120"), (119.2, "119.2")] {
+        assert_eq!(usual(fps), want, "{fps}");
     }
 }

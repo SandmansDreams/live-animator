@@ -2,11 +2,12 @@
 
 use crate::app::{App, Tool};
 use crate::select::Picked;
+use crate::menus::{can_start, tweened};
 use crate::dialogs::{Dialog, Then};
+use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use engine::settings::{BRUSH, ERASER, HOLD, ONION, Value};
-use engine::{Command, Id, Kind};
-use std::time::Instant;
+use engine::{Command, Id, Item, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -14,6 +15,7 @@ pub enum Action {
     Open,
     Save,
     SaveAs,
+    Import,
     Settings,
     Quit,
     Undo,
@@ -26,6 +28,10 @@ pub enum Action {
     MakeScene,
     OpenScene,
     LeaveScene,
+    Tween,
+    TweenWhole,
+    RemoveTween,
+    EditShapes,
     AddKey,
     DeleteKey,
     OnionSkin,
@@ -36,10 +42,18 @@ pub enum Action {
     DuplicateCel,
     Group,
     Ungroup,
+    MoveTool,
+    SplitTool,
+    StretchTool,
+    SplitHere,
+    Link,
+    Unlink,
+    BreakApart,
     NewLayer,
     DeleteLayer,
     HideLayer,
     Play,
+    Record,
     PreviousFrame,
     NextFrame,
     PreviousItem,
@@ -81,13 +95,14 @@ const fn entry(action: Action, menu: &'static str, name: &'static str, keys: &'s
     Entry { action, menu, name, keys, gap }
 }
 
-pub const MENUS: [&str; 7] = ["File", "Edit", "Tools", "Timeline", "Scene", "Playback", "View"];
+pub const MENUS: [&str; 8] = ["File", "Edit", "Tools", "Timeline", "Animate", "Scene", "Playback", "View"];
 
 pub const ALL: &[Entry] = &[
     entry(Action::New, "File", "New", &[cmd(Key::N)], false),
     entry(Action::Open, "File", "Open…", &[cmd(Key::O)], false),
     entry(Action::Save, "File", "Save", &[cmd(Key::S)], true),
     entry(Action::SaveAs, "File", "Save As…", &[cmd_shift(Key::S)], false),
+    entry(Action::Import, "File", "Import…", &[cmd(Key::I)], true),
     entry(Action::Settings, "File", "Settings…", &[cmd(Key::Comma)], true),
     entry(Action::Quit, "File", "Quit", &[cmd(Key::Q)], true),
     entry(Action::Undo, "Edit", "Undo", &[cmd(Key::Z)], false),
@@ -110,16 +125,28 @@ pub const ALL: &[Entry] = &[
     entry(Action::MakeScene, "Scene", "Make Scene", &[key(Key::F8)], false),
     entry(Action::OpenScene, "Scene", "Edit Scene in Place", &[key(Key::Enter)], false),
     entry(Action::LeaveScene, "Scene", "Go Back Out", &[], false),
-    entry(Action::AddKey, "Scene", "Add Keyframe", &[key(Key::K)], true),
-    entry(Action::DeleteKey, "Scene", "Delete Keyframe", &[shift(Key::K)], false),
+    entry(Action::Tween, "Animate", "Create Motion Tween", &[key(Key::M)], false),
+    entry(Action::TweenWhole, "Animate", "Tween Whole Drawing", &[], false),
+    entry(Action::RemoveTween, "Animate", "Remove Tween", &[shift(Key::M)], false),
+    entry(Action::AddKey, "Animate", "Add Keyframe", &[key(Key::K)], true),
+    entry(Action::DeleteKey, "Animate", "Delete Keyframe", &[shift(Key::K)], false),
+    entry(Action::EditShapes, "Animate", "Edit Shapes", &[], true),
     entry(Action::NewCel, "Timeline", "New Cel", &[key(Key::N)], false),
     entry(Action::DuplicateCel, "Timeline", "Duplicate Cel", &[key(Key::D)], false),
     entry(Action::Group, "Timeline", "Group", &[cmd(Key::G)], true),
     entry(Action::Ungroup, "Timeline", "Ungroup", &[cmd_shift(Key::G)], false),
+    entry(Action::SplitHere, "Timeline", "Split at Playhead", &[key(Key::S)], true),
+    entry(Action::BreakApart, "Timeline", "Break into Frames", &[cmd(Key::B)], false),
+    entry(Action::Link, "Timeline", "Link", &[cmd(Key::J)], false),
+    entry(Action::Unlink, "Timeline", "Unlink", &[cmd_shift(Key::J)], false),
+    entry(Action::MoveTool, "Timeline", "Move Items", &[key(Key::A)], true),
+    entry(Action::SplitTool, "Timeline", "Split Items", &[key(Key::C)], false),
+    entry(Action::StretchTool, "Timeline", "Stretch Clips", &[key(Key::T)], false),
     entry(Action::NewLayer, "Timeline", "New Layer", &[cmd(Key::L)], true),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),
     entry(Action::Play, "Playback", "Play or Pause", &[key(Key::Space)], false),
+    entry(Action::Record, "Playback", "Record Voice", &[shift(Key::R)], false),
     entry(Action::PreviousFrame, "Playback", "Previous Frame", &[key(Key::ArrowLeft), key(Key::Comma)], true),
     entry(Action::NextFrame, "Playback", "Next Frame", &[key(Key::ArrowRight), key(Key::Period)], false),
     entry(Action::PreviousItem, "Playback", "Previous Cel", &[alt(Key::ArrowLeft)], false),
@@ -137,7 +164,7 @@ pub const ALL: &[Entry] = &[
 impl App {
     /// Runs any action whose keys were pressed. Not while typing or with a dialog open.
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.text_edit_focused() || self.dialog.is_some() || self.drawing_now() {
+        if ctx.text_edit_focused() || self.dialog.is_some() || self.asking.is_some() || self.drawing_now() {
             return;
         }
         self.clipboard_events(ctx);
@@ -157,6 +184,7 @@ impl App {
         let more = match e.action {
             Action::Undo => self.editor.can_undo(),
             Action::Redo => self.editor.can_redo(),
+            Action::Tween if self.picked_some() => return "Tween Selected Shapes".to_owned(),
             _ => None,
         };
         more.map_or_else(|| e.name.to_owned(), |m| format!("{} {m}", e.name))
@@ -168,11 +196,18 @@ impl App {
             Action::Undo => self.editor.can_undo().is_some(),
             Action::Redo => self.editor.can_redo().is_some(),
             Action::Delete | Action::Cut | Action::Copy | Action::MakeScene => !self.selection.is_empty() || self.picked.is_some(),
-            Action::Paste => self.clip.is_some(),
+            Action::Paste => self.copied.is_some(),
+            Action::Link => self.selection.len() > 1,
+            Action::Unlink => self.selected().any(|i| i.link.is_some()),
+            Action::BreakApart => self.selected().any(|i| i.clip().is_some() && i.motion().is_some()),
             Action::OpenScene => self.selected_instance().is_some(),
             Action::LeaveScene => !self.inside.is_empty(),
+            Action::Tween => self.picked_some() || self.tween_items().into_iter().any(can_start),
+            Action::TweenWhole => self.picked_some() && self.tween_items().into_iter().any(can_start),
+            Action::RemoveTween => self.tween_items().iter().any(|i| tweened(i).is_some()),
+            Action::EditShapes => self.selected_mover().is_some_and(|id| timeline.item(id).is_some_and(|(_, i)| i.tween.is_some())),
             Action::AddKey => self.key_item().is_some(),
-            Action::DeleteKey => self.selected_instance().is_some(),
+            Action::DeleteKey => self.selected_mover().is_some(),
             Action::Group => self.selection.len() > 1,
             Action::Ungroup => {
                 self.selection.iter().any(|id| timeline.item(*id).is_some_and(|(_, i)| matches!(i.kind, Kind::Group(_))))
@@ -190,12 +225,9 @@ impl App {
             Action::New => self.unless_unsaved(Then::New, ctx),
             Action::Open => self.unless_unsaved(Then::Open, ctx),
             Action::Quit => self.unless_unsaved(Then::Quit, ctx),
-            Action::Save => {
-                self.save(false);
-            }
-            Action::SaveAs => {
-                self.save(true);
-            }
+            Action::Save => self.save(false, None, ctx),
+            Action::SaveAs => self.save(true, None, ctx),
+            Action::Import => self.choose_files(crate::import::To::Library),
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::Undo => {
                 if self.editor.undo() {
@@ -219,6 +251,14 @@ impl App {
                 }
             }
             Action::LeaveScene => self.leave_scene(),
+            Action::Tween => self.create_tween(false),
+            Action::TweenWhole => self.create_tween(true),
+            Action::RemoveTween => self.remove_tween(),
+            Action::EditShapes => {
+                if let Some(id) = self.selected_mover() {
+                    self.edit_shapes(id);
+                }
+            }
             Action::AddKey => {
                 if let Some(item) = self.key_item() {
                     self.stop();
@@ -226,7 +266,7 @@ impl App {
                 }
             }
             Action::DeleteKey => {
-                if let Some(item) = self.selected_instance() {
+                if let Some(item) = self.selected_mover() {
                     self.run(&Command::DeleteKey { item, frame: self.frame() });
                 }
             }
@@ -247,6 +287,17 @@ impl App {
             }
             Action::Group => self.run(&Command::Group(self.selection.clone())),
             Action::Ungroup => self.run(&Command::Ungroup(self.selection.clone())),
+            Action::SplitHere => self.split_here(),
+            Action::Link => self.run(&Command::Link(self.selection.clone())),
+            Action::Unlink => self.run(&Command::Unlink(self.selection.clone())),
+            Action::BreakApart => {
+                self.stop();
+                let clips = self.selected().filter(|i| i.clip().is_some() && i.motion().is_some()).map(|i| i.id).collect();
+                self.run(&Command::BreakIntoFrames(clips));
+            }
+            Action::MoveTool => self.edit = Edit::Move,
+            Action::SplitTool => self.edit = Edit::Split,
+            Action::StretchTool => self.edit = Edit::Stretch,
             Action::NewLayer => {
                 self.run(&Command::AddLayer { above: Some(self.layer) });
                 // The new layer took the place of the one it went above.
@@ -267,11 +318,12 @@ impl App {
                 if self.playing.is_some() {
                     self.stop();
                 } else {
-                    self.play(Instant::now());
+                    self.play();
                 }
             }
-            Action::PreviousFrame => self.go_to(self.frame() - 1),
-            Action::NextFrame => self.go_to(self.frame() + 1),
+            Action::Record => self.record(),
+            Action::PreviousFrame => self.scrub_to(self.frame() - 1),
+            Action::NextFrame => self.scrub_to(self.frame() + 1),
             Action::PreviousItem => self.go_to(self.neighbor(false)),
             Action::NextItem => self.go_to(self.neighbor(true)),
             Action::Start => self.go_to(0),
@@ -280,7 +332,7 @@ impl App {
             Action::ZoomIn => self.view.zoom(1.4, None),
             Action::ZoomOut => self.view.zoom(1.0 / 1.4, None),
             Action::Fit => self.view.fit = true,
-            Action::Tool(tool) => self.tool = tool,
+            Action::Tool(tool) => (self.tool, self.edit) = (tool, Edit::Move),
         }
     }
 
@@ -288,6 +340,30 @@ impl App {
     pub(crate) fn selected_instance(&self) -> Option<Id> {
         let [one] = self.selection.as_slice() else { return None };
         self.timeline().item(*one)?.1.instance().map(|_| *one)
+    }
+
+    pub(crate) fn selected(&self) -> impl Iterator<Item = &Item> {
+        let timeline = self.timeline();
+        self.selection.iter().filter_map(|id| timeline.item(*id)).map(|(_, i)| i)
+    }
+
+    /// The selected item, if it's one that has a place on the stage.
+    pub(crate) fn selected_mover(&self) -> Option<Id> {
+        let [one] = self.selection.as_slice() else { return None };
+        self.timeline().item(*one)?.1.motion().map(|_| *one)
+    }
+
+    /// Splits the selected items under the playhead, or else the one on the current layer.
+    fn split_here(&mut self) {
+        let at = self.project().rate.frames(self.frame());
+        let mut items: Vec<Id> = self.selected().filter(|i| i.start < at && at < i.end()).map(|i| i.id).collect();
+        if items.is_empty() {
+            items.extend(self.timeline().layer(self.layer).and_then(|l| l.item_at(at)).map(|i| i.id));
+        }
+        if items.is_empty() {
+            return self.say("Move the playhead to where you want to split.");
+        }
+        self.run(&Command::Split { items, at });
     }
 
     /// The item a new keyframe goes on: the selected one, or else the one showing on the current
@@ -307,13 +383,13 @@ impl App {
             return;
         }
         self.tool = Tool::Select;
-        if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty()) {
+        if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer)) {
             let all = (0..d.shapes().len()).collect();
             self.pick(self.layer, d, all);
         } else {
             self.picked = None;
             let shown = self.timeline().layers.iter().filter(|l| !l.hidden).filter_map(|l| l.item_at(self.playhead));
-            self.selection = shown.filter(|i| i.instance().is_some()).map(|i| i.id).collect();
+            self.selection = shown.filter(|i| i.motion().is_some()).map(|i| i.id).collect();
         }
     }
 
@@ -329,11 +405,7 @@ impl App {
             self.tool = Tool::Select;
             self.chosen = self.project().scenes.last().map(|s| s.id);
             // It may have needed a layer of its own.
-            if let [one] = self.selection.as_slice()
-                && let Some((n, _)) = self.timeline().item(*one)
-            {
-                self.layer = self.timeline().layers[n].id;
-            }
+            self.follow_selected_layer();
         }
     }
 }

@@ -3,11 +3,16 @@
 
 mod actions;
 mod app;
+mod ask;
 mod clipboard;
+mod clips;
 mod dialogs;
+mod import;
+mod menus;
 mod merging;
 mod panels;
 mod pen;
+mod playing;
 mod scenes;
 mod select;
 mod stage;
@@ -16,3 +21,5 @@ mod timeline;
 
 pub use actions::Action;
 pub use app::{App, Folders, Tool};
+pub use import::To;
+pub use timeline::Edit;

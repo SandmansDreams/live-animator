@@ -8,14 +8,19 @@ publish.workspace = true
 [dependencies]
 engine.workspace = true
 render.workspace = true
+media.workspace = true
 geom.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "system_fonts", "accesskit", "wayland", "x11"] }
 rfd = "0.18"
+pollster = "0.4"
 winit = { version = "0.30", default-features = false }
 directories = "6"
 # Pen pressure. From craft-libs, locked to one commit; see THIRD_PARTY.md.
 craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "a69b65ca77a0aa437159b80dd63e21fbedf9aee0" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGEventSource"] }
 
 [dev-dependencies]
 fastrand = "2"

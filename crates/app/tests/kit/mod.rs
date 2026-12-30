@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
 use engine::settings::{self, Value};
 use geom::Vec2;
 use live_animator::{App, Folders, Tool};
@@ -21,6 +21,7 @@ pub fn window(dir: &tempfile::TempDir, theme: &str) -> Window {
     // The test kit picks its own theme after starting the app. Do what a real launch leaves in place.
     let preference = if theme == "light" { eframe::egui::Theme::Light } else { eframe::egui::Theme::Dark };
     w.ctx.set_theme(preference);
+    w.state_mut().silent = true;
     w.run_steps(4);
     w
 }
@@ -137,4 +138,112 @@ pub fn pixel(w: &mut Window, x: f32, y: f32) -> [u8; 3] {
 }
 pub fn point(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
+}
+
+// ----- media --------------------------------------------------------------------------------------
+
+/// Three seconds at 30 fps. Each picture has its number as bars along the bottom.
+pub fn counting() -> std::path::PathBuf {
+    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/files/counting.mp4")).canonicalize().unwrap()
+}
+
+/// A steady tone, as a WAV file.
+pub fn tone(dir: &tempfile::TempDir, name: &str, seconds: f32) -> std::path::PathBuf {
+    let samples = (0..(48_000.0 * seconds) as usize).map(|n| 0.5 * (n as f32 / 48_000.0 * 440.0 * std::f32::consts::TAU).sin());
+    let data: Vec<u8> = samples.flat_map(f32::to_le_bytes).collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((data.len() as u32 + 36).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0");
+    out.extend(48_000u32.to_le_bytes());
+    out.extend(192_000u32.to_le_bytes());
+    out.extend([4, 0, 32, 0]);
+    out.extend(b"data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    let path = dir.path().canonicalize().unwrap().join(name);
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+impl eframe::egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Drops files on the window, and waits until they've been read.
+pub fn drop_files(w: &mut Window, at: Pos2, files: &[&std::path::Path]) {
+    w.input_mut().events.push(Event::PointerMoved(at));
+    w.step();
+    w.input_mut().dropped_files = files.iter().map(|f| std::sync::Arc::new(Dropped(f.to_path_buf())) as _).collect();
+    w.step();
+    w.input_mut().dropped_files.clear();
+    finish_importing(w);
+}
+pub fn finish_importing(w: &mut Window) {
+    for _ in 0..1000 {
+        w.step();
+        if !w.state().is_importing() {
+            w.run_steps(4);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the files were never read");
+}
+
+/// The number on the picture that the stage is showing.
+fn number_now(w: &mut Window) -> i64 {
+    let places: Vec<Pos2> = (0..16).map(|b| on_stage(w, 60.0 * (b as f32 + 0.5), 1064.0)).collect();
+    let image = w.render().unwrap();
+    places.iter().enumerate().map(|(b, p)| i64::from(image.get_pixel(p.x as u32, p.y as u32).0[0] > 128) << b).sum()
+}
+/// Waits for the stage to show a numbered picture, which has to be decoded first.
+pub fn expect_number(w: &mut Window, number: i64) {
+    w.input_mut().events.push(Event::PointerGone);
+    let mut seen = -1;
+    for _ in 0..100 {
+        w.step();
+        seen = number_now(w);
+        if seen == number {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the stage shows picture {seen}, not {number}, at frame {}", w.state().frame());
+}
+
+// ----- right-click menus --------------------------------------------------------------------------
+
+pub fn right_click(w: &mut Window, at: Pos2) {
+    for pressed in [true, false] {
+        w.input_mut().events.push(Event::PointerMoved(at));
+        w.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        w.step();
+        w.step();
+    }
+    w.run_steps(10);
+}
+pub fn right_click_stage(w: &mut Window, x: f32, y: f32) {
+    let at = on_stage(w, x, y);
+    right_click(w, at);
+}
+/// Everything the open menu offers. Panels can have buttons with the same names, but not there.
+pub fn offered(w: &Window) -> Vec<(String, Rect)> {
+    let menus = w.ctx.memory(|m| m.layer_ids().filter(|l| l.order == eframe::egui::Order::Foreground).filter_map(|l| m.area_rect(l.id)).collect::<Vec<_>>());
+    let all = w.query_all_by_role(eframe::egui::accesskit::Role::Button);
+    all.filter(|n| menus.iter().any(|m| m.contains(n.rect().center()))).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect()
+}
+pub fn choose(w: &mut Window, name: &str) {
+    let all = offered(w);
+    let Some((_, rect)) = all.iter().find(|(n, _)| n.starts_with(name)) else {
+        panic!("the menu has no {name}, only {:?}", all.iter().map(|a| &a.0).collect::<Vec<_>>());
+    };
+    let at = rect.center();
+    click(w, at);
 }

@@ -11,10 +11,12 @@ use engine::art::Grab;
 use engine::corners::{self, Curves};
 use engine::project::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Change, Color, Command, Drawing, Id, Picture, Place, Shape, evaluate_in};
+use engine::{Change, Color, Command, Drawing, Id, Paint, Picture, Place, Shape, evaluate_in};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2};
-use render::{Painter, View};
+use media::frames::Key;
+use render::{Painter, VideoFrame, View};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How close the pointer has to be to an edge to grab it, in points.
@@ -26,12 +28,16 @@ const SNAP_REACH: f32 = 9.0;
 /// How near to being one curve two curves become one, in points.
 const UNIFY: f32 = 6.0;
 
-#[derive(Default)]
+/// The pictures from files that are showing. `None` is one that hasn't arrived.
+type Stills = Vec<Option<Arc<VideoFrame>>>;
+
 pub struct Stage {
     painter: Option<Painter>,
     texture: Option<TextureId>,
     /// What the texture shows, so it's only redrawn when that changes.
-    drawn: Option<(Picture, View)>,
+    drawn: Option<(Picture, View, Stills)>,
+    /// Where it is on screen, in points.
+    area: Rect,
     /// How big a stage pixel is in points, and which place is in the middle. Fits when `None`.
     zoom: Option<(f32, Vec2)>,
     /// How the stage lies on screen, in points.
@@ -46,13 +52,34 @@ pub struct Stage {
     problem: Option<String>,
 }
 
+impl Default for Stage {
+    fn default() -> Stage {
+        Stage {
+            painter: None,
+            texture: None,
+            drawn: None,
+            area: Rect::NOTHING,
+            zoom: None,
+            on_screen: Affine::IDENTITY,
+            within: Affine::IDENTITY,
+            gesture: None,
+            live: None,
+            snapped: None,
+            problem: None,
+        }
+    }
+}
+
+/// How many frames ahead to have pictures ready while playing.
+const AHEAD: i64 = 10;
+
 /// Something being done with the pointer held down. Places are on the timeline being edited.
 enum Gesture {
     Stroke { samples: Vec<Sample>, erase: bool },
     /// A line, rectangle or oval.
     Span { from: Vec2 },
-    /// A selection box.
-    Box { from: Vec2 },
+    /// A selection box. Letting go without moving selects `or`.
+    Box { from: Vec2, or: Option<Id> },
     /// Moving what's selected. With `unpick`, letting go without moving takes what's under the
     /// pointer out of the selection.
     Move { from: Vec2, start: Start, unpick: bool },
@@ -91,6 +118,7 @@ impl App {
     pub(crate) fn stage_ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, margin: f32) {
         let c = colors(ui);
         let area = ui.available_rect_before_wrap();
+        self.stage.area = area;
         let response = ui.interact(area, ui.scope_id().with("stage"), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Stage"));
         let full_screen = self.full_screen;
@@ -117,6 +145,9 @@ impl App {
         if usable(self.within()) {
             self.pointer(ui, &response, self.within());
         }
+        if !full_screen {
+            response.context_menu(|ui| self.right_click_menu(ui, false));
+        }
         let (scale, corner) = lie(&mut self.stage);
 
         let picture = self.picture();
@@ -128,7 +159,8 @@ impl App {
             View { size: ((area.width() * px).round() as u32, (area.height() * px).round() as u32), to_pixels, around: Some(Color([r, g, b, 255])) }
         };
         let shown = if self.full_screen { Rect::from_min_size(corner, whole * scale) } else { area };
-        self.stage.show(frame, picture, view);
+        let stills = self.stills(&picture);
+        self.stage.show(frame, picture, view, stills);
         if let Some(t) = self.stage.texture {
             ui.painter().image(t, shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
@@ -146,12 +178,31 @@ impl App {
         }
     }
 
+    pub(crate) fn stage_area(&self) -> Rect {
+        if self.full_screen { Rect::NOTHING } else { self.stage.area }
+    }
+
+    /// The pictures from videos and images that a picture needs, as far as they're ready. Asks for
+    /// the rest, and for the ones that come next.
+    fn stills(&self, picture: &Picture) -> Vec<Option<Arc<VideoFrame>>> {
+        let keys = |p: &Picture| -> Vec<Key> { p.drawings.iter().filter_map(|d| d.drawing.still()).map(|s| (s.media, s.at)).collect() };
+        let now = keys(picture);
+        if !self.project().media.is_empty() {
+            let rate = self.project().rate;
+            let end = self.end().0.max(1);
+            let next = |n| evaluate_in(self.project(), self.which(), engine::Tick((self.playhead + rate.frames(n)).0 % end));
+            let ahead = if self.playing.is_some() { AHEAD } else { 2 };
+            self.sources.frames.want(&now, &(1..=ahead).flat_map(|n| keys(&next(n))).collect::<Vec<_>>());
+        }
+        now.iter().map(|k| self.sources.frames.closest(*k)).collect()
+    }
+
     /// Where the timeline of the scene at `n` lies on the one it was opened in place from.
     fn placed_in_outer(&self, n: usize) -> Affine {
         let step = &self.inside[n];
         let which = n.checked_sub(1).map(|n| self.inside[n].scene);
         let item = self.project().timeline(which).and_then(|t| t.item(step.instance?).map(|(_, i)| i));
-        item.and_then(|item| Some(item.instance()?.matrix_at(step.outer_playhead - item.start))).unwrap_or(Affine::IDENTITY)
+        item.and_then(|item| Some(item.instance()?.motion.matrix_at(step.outer_playhead - item.start))).unwrap_or(Affine::IDENTITY)
     }
 
     /// The outermost timeline that still shows, as a place in `inside`.
@@ -202,7 +253,7 @@ impl App {
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
             && let Some(now) = self.drawing_on(self.layer)
         {
-            let along = Arc::new(self.outline(samples, true));
+            let along = Arc::new(self.outline(samples, true).transformed(&self.drawing_from(self.layer)));
             for p in picture.drawings.iter_mut().filter(|p| p.drawing.id == now.id && p.tint.is_none()) {
                 p.cut = Some(along.clone());
             }
@@ -232,16 +283,18 @@ impl App {
         }
         let timeline = self.timeline();
         let Some((n, layer)) = timeline.layers.iter().enumerate().find(|(_, l)| l.id == self.layer && !l.hidden) else { return };
-        let cels: Vec<_> = layer.items.iter().flat_map(|i| i.cels().into_iter().map(|c| (i.start + c.at, i.start + c.at + c.len, i.id, c.drawing))).collect();
+        let cels: Vec<_> = layer.items.iter().flat_map(|i| i.cels().into_iter().map(move |c| (i.start + c.at, i.start + c.at + c.len, i, c.drawing))).collect();
+        let frame = self.project().rate.frame();
         let before = cels.iter().rev().filter(|c| c.1 <= self.playhead).take(self.setting(ONION_BEFORE) as usize);
         let after = cels.iter().filter(|c| c.0 > self.playhead).take(self.setting(ONION_AFTER) as usize);
-        let ghost = |k: usize, c: &(engine::Tick, engine::Tick, Id, Arc<Drawing>), tint: [u8; 4]| Placed {
+        // Tweened ones are shown where they are on the frame nearest to this one.
+        let ghost = |k: usize, c: &(engine::Tick, engine::Tick, &engine::Item, Arc<Drawing>), when: engine::Tick, tint: [u8; 4]| Placed {
             alpha: 0.38 / (1.0 + 0.7 * k as f32),
             tint: Some(Color(tint)),
-            ..Placed::new(c.3.clone(), Affine::IDENTITY, c.2)
+            ..Placed::new(c.3.clone(), c.2.motion().map_or(Affine::IDENTITY, |m| m.matrix_at(when - c.2.start)), c.2.id)
         };
-        let mut ghosts: Vec<Placed> = before.enumerate().map(|(k, c)| ghost(k, c, [230, 60, 60, 255])).collect();
-        ghosts.extend(after.enumerate().map(|(k, c)| ghost(k, c, [40, 160, 80, 255])));
+        let mut ghosts: Vec<Placed> = before.enumerate().map(|(k, c)| ghost(k, c, c.1 - frame, [230, 60, 60, 255])).collect();
+        ghosts.extend(after.enumerate().map(|(k, c)| ghost(k, c, c.0, [40, 160, 80, 255])));
         ghosts.reverse();
         let at = drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m <= n)).unwrap_or(drawings.len());
         drawings.splice(at..at, ghosts);
@@ -280,7 +333,8 @@ impl App {
 
         for e in &events {
             let egui::Event::PointerButton { pos, button, pressed: true, .. } = e else { continue };
-            if !over || self.stage.gesture.is_some() || self.dialog.is_some() {
+            // The first click outside a menu only closes it.
+            if !over || self.stage.gesture.is_some() || self.dialog.is_some() || egui::Popup::is_any_open(&ctx) {
                 continue;
             }
             if *button == PointerButton::Middle {
@@ -303,6 +357,12 @@ impl App {
             if let_go || !ui.input(|i| i.pointer.any_down()) {
                 self.release(place(at), scale, &ctx);
             }
+        }
+        if response.secondary_clicked()
+            && self.stage.gesture.is_none()
+            && let Some(at) = at
+        {
+            self.right_click(place(at), REACH / scale);
         }
         if response.double_clicked()
             && self.tool == Tool::Select
@@ -334,7 +394,9 @@ impl App {
             }
             Tool::Line | Tool::Rectangle | Tool::Oval => Some(Gesture::Span { from: at }),
             Tool::Bucket => {
-                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill, gap: self.setting(GAP) as f32 });
+                let into = self.drawing_from(self.layer);
+                let (at, gap) = (into.apply(at), self.setting(GAP) as f32 * into.mean_scale());
+                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill, gap });
                 None
             }
             Tool::Dropper => {
@@ -349,6 +411,54 @@ impl App {
         };
     }
 
+    /// Selects what's under the pointer, for the menu that's about to open.
+    fn right_click(&mut self, at: Vec2, reach: f32) {
+        self.stop();
+        self.commit();
+        self.finish_merging();
+        self.on_stage = true;
+        if self.on_picked(at, reach) {
+            return;
+        }
+        match self.under(at, reach) {
+            Some(Under::Item(id)) => {
+                self.picked = None;
+                if !self.selection.contains(&id) {
+                    self.selection = vec![id];
+                }
+                self.follow_selected_layer();
+            }
+            Some(Under::Shape { layer, drawing, shape }) => {
+                let shapes = self.with_outline(&drawing, shape);
+                self.pick(layer, drawing, shapes);
+            }
+            Some(Under::Edge { layer, drawing, .. }) => {
+                let lies = self.drawing_lies(layer);
+                let local = self.drawing_from(layer).apply(at);
+                if let Some(shape) = engine::art::hit(drawing.shapes(), local, reach / lies.mean_scale().max(1e-3)) {
+                    let shapes = self.with_outline(&drawing, shape);
+                    self.pick(layer, drawing, shapes);
+                }
+            }
+            None if self.selection_frame().is_some_and(|f| f.contains(at)) => {}
+            None => {
+                self.picked = None;
+                self.selection.clear();
+            }
+        }
+    }
+
+    /// Which of the picked shapes' drawing is at a place, wherever they've been moved to.
+    fn picked_at(&self, at: Vec2, reach: f32) -> Option<usize> {
+        let p = self.picked.as_ref()?;
+        let lies = self.drawing_lies(p.layer);
+        let back = lies.mul(&p.by).inverse()?;
+        engine::art::hit(p.from.shapes(), back.apply(at), reach / lies.mean_scale().max(1e-3))
+    }
+    fn on_picked(&self, at: Vec2, reach: f32) -> bool {
+        self.picked_at(at, reach).is_some_and(|n| self.picked.as_ref().is_some_and(|p| p.shapes.contains(&n)))
+    }
+
     fn start(&self) -> Start {
         self.picked.as_ref().map_or_else(|| Start::Instances(self.selected_places()), |p| Start::Shapes(p.by))
     }
@@ -361,15 +471,18 @@ impl App {
         }
         let more = keys.shift || keys.command;
         // Shapes that are already picked can be dragged by any part of them.
-        if let Some(p) = &self.picked
-            && let Some(back) = p.by.inverse()
-            && let Some(n) = engine::art::hit(p.from.shapes(), back.apply(at), reach)
-            && p.shapes.contains(&n)
-        {
+        if self.on_picked(at, reach) {
             return Some(Gesture::Move { from: at, start: self.start(), unpick: more });
         }
         match self.under(at, reach) {
-            Some(Under::Instance(id)) => {
+            Some(Under::Item(id)) if !self.selection.contains(&id) && self.is_backdrop(id) => {
+                if !more {
+                    self.picked = None;
+                    self.selection.clear();
+                }
+                Some(Gesture::Box { from: at, or: Some(id) })
+            }
+            Some(Under::Item(id)) => {
                 self.picked = None;
                 if let Some((n, _)) = self.timeline().item(id) {
                     self.layer = self.timeline().layers[n].id;
@@ -404,18 +517,16 @@ impl App {
                     self.picked = None;
                     self.selection.clear();
                 }
-                Some(Gesture::Box { from: at })
+                Some(Gesture::Box { from: at, or: None })
             }
         }
     }
 
     /// Takes the shape under the pointer out of those picked.
     fn unpick(&mut self, at: Vec2, reach: f32) {
+        let n = self.picked_at(at, reach);
         let Some(p) = &mut self.picked else { return };
-        let Some(back) = p.by.inverse() else { return };
-        if let Some(n) = engine::art::hit(p.from.shapes(), back.apply(at), reach) {
-            p.shapes.retain(|s| *s != n);
-        }
+        p.shapes.retain(|s| Some(*s) != n);
         if p.shapes.is_empty() {
             self.picked = None;
         }
@@ -435,12 +546,14 @@ impl App {
 
     fn double_click(&mut self, at: Vec2, reach: f32) {
         match self.under(at, reach) {
-            Some(Under::Instance(id)) => self.enter_in_place(id),
+            Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some()) => self.edit_shapes(id),
+            Some(Under::Item(id)) => self.enter_in_place(id),
             Some(Under::Shape { layer, drawing, shape }) => {
                 let shapes = self.with_outline(&drawing, shape);
                 self.pick(layer, drawing, shapes);
             }
             Some(Under::Edge { .. }) => {}
+            None if self.shaping.take().is_some() => {}
             None => self.leave_scene(),
         }
     }
@@ -491,11 +604,12 @@ impl App {
                 }
             },
             Gesture::Reshape { layer, grab, from, .. } => {
-                let by = at - *from;
-                if self.trying.is_some() || by.length() * scale >= STILL {
+                if self.trying.is_some() || (at - *from).length() * scale >= STILL {
                     self.layer = *layer;
                     self.picked = None;
-                    self.pull(*layer, *grab, by, scale, keys);
+                    let back = self.drawing_from(*layer);
+                    let by = back.apply(at) - back.apply(*from);
+                    self.pull(*layer, *grab, by, scale * self.drawing_lies(*layer).mean_scale().max(1e-3), keys);
                 }
             }
         }
@@ -516,7 +630,7 @@ impl App {
             && let Some(snap) = corners::snap(drawing.shapes(), p, p + by, SNAP_REACH / scale)
         {
             by = snap.at() - p;
-            self.stage.snapped = Some(snap.at());
+            self.stage.snapped = Some(self.drawing_lies(layer).apply(snap.at()));
         }
         // A point that has joined something has to stay a point.
         let unify = if self.stage.snapped.is_some() { 0.0 } else { UNIFY / scale };
@@ -528,7 +642,8 @@ impl App {
         match start {
             Start::Shapes(was) => {
                 if let Some(p) = &self.picked {
-                    self.try_out(p.command(Change::Move(by.mul(was))));
+                    let within = self.drawing_from(p.layer).mul(by).mul(&self.drawing_lies(p.layer));
+                    self.try_out(p.command(Change::Move(within.mul(was))));
                 }
             }
             Start::Instances(all) => {
@@ -541,6 +656,8 @@ impl App {
     /// Shows new shapes on the current layer without merging them yet.
     fn try_drawing(&mut self, shapes: Vec<Shape>) {
         let drawing = Arc::new(Drawing::new(shapes.clone()));
+        let into = self.drawing_from(self.layer);
+        let shapes = if into == Affine::IDENTITY { shapes } else { shapes.iter().map(|s| s.transformed(&into)).collect() };
         let command = Command::Draw { layer: self.layer, frame: self.frame(), hold: self.setting(HOLD), shapes };
         self.stage.live = Some((command, drawing));
     }
@@ -580,7 +697,7 @@ impl App {
     fn release(&mut self, at: Vec2, scale: f32, ctx: &egui::Context) {
         match self.stage.gesture.take() {
             Some(Gesture::Stroke { samples, erase: true }) => {
-                let along = self.outline(&samples, true);
+                let along = self.outline(&samples, true).transformed(&self.drawing_from(self.layer));
                 if self.drawing_on(self.layer).is_some() && !along.is_empty() {
                     self.run(&Command::Erase { layer: self.layer, frame: self.frame(), along });
                 }
@@ -592,9 +709,14 @@ impl App {
                     self.draw_later(command, ctx);
                 }
             }
-            Some(Gesture::Box { from }) => {
+            Some(Gesture::Box { from, or }) => {
                 if from.distance(at) * scale >= STILL {
                     self.pick_box(geom::Rect::from_points(from, at));
+                } else if let Some(id) = or {
+                    self.selection.push(id);
+                    if let Some((n, _)) = self.timeline().item(id) {
+                        self.layer = self.timeline().layers[n].id;
+                    }
                 }
             }
             Some(Gesture::Move { unpick, .. }) if self.trying.is_none() => match self.under(at, REACH / scale) {
@@ -603,7 +725,7 @@ impl App {
                     self.picked = None;
                     self.selection.clear();
                 }
-                Some(Under::Instance(id)) if unpick => self.selection.retain(|i| *i != id),
+                Some(Under::Item(id)) if unpick => self.selection.retain(|i| *i != id),
                 Some(_) if unpick => self.unpick(at, REACH / scale),
                 Some(_) => {}
             },
@@ -614,7 +736,7 @@ impl App {
                 if self.trying.is_some() {
                     self.commit();
                 } else if let Some(Under::Edge { layer, drawing, .. }) = self.under(at, REACH / scale)
-                    && let Some(shape) = engine::art::hit(drawing.shapes(), at, REACH / scale)
+                    && let Some(shape) = engine::art::hit(drawing.shapes(), self.drawing_from(layer).apply(at), REACH / scale * self.drawing_from(layer).mean_scale())
                 {
                     if more { self.pick_more(layer, &drawing, shape) } else { self.pick(layer, drawing, vec![shape]) }
                 }
@@ -627,8 +749,13 @@ impl App {
         let picture = evaluate_in(self.project(), self.which(), self.playhead);
         let found = picture.drawings.iter().rev().find_map(|p| {
             let local = p.at.inverse()?.apply(at);
-            let n = engine::art::hit(p.drawing.shapes(), local, reach)?;
-            p.drawing.shapes().get(n).map(|s| (s.paint, s.width.is_some()))
+            if let Some(s) = engine::art::hit(p.drawing.shapes(), local, reach).and_then(|n| p.drawing.shapes().get(n)) {
+                return Some((s.paint, s.width.is_some()));
+            }
+            let still = p.drawing.still()?;
+            let within = still.within(local)?;
+            let color = color_in(&*self.sources.frames.closest((still.media, still.at))?, within)?;
+            Some((Paint::Color(color), self.coloring_lines))
         });
         match found {
             Some((paint, true)) => self.line = paint,
@@ -654,7 +781,7 @@ impl App {
             && !matches!(self.stage.gesture, Some(Gesture::Move { .. } | Gesture::Handle { .. }))
         {
             for s in p.shapes.iter().filter_map(|n| p.from.shapes().get(*n)) {
-                for l in s.path.flatten(&p.by, 0.5 / scale) {
+                for l in s.path.flatten(&self.drawing_lies(p.layer).mul(&p.by), 0.5 / scale) {
                     let points: Vec<Pos2> = l.points.iter().map(|q| onto(*q)).collect();
                     let line = Stroke::new(1.5, c.accent);
                     paint.add(if l.closed { egui::Shape::closed_line(points, line) } else { egui::Shape::line(points, line) });
@@ -672,12 +799,12 @@ impl App {
                 }
             } else if let Some(mut f) = self.selection_frame() {
                 if let Some((Command::ChangeShapes { change: Change::Move(by), .. }, _)) = &self.trying {
-                    f.at = *by;
+                    f.at = self.picked.as_ref().map_or(Affine::IDENTITY, |p| self.drawing_lies(p.layer)).mul(by);
                 }
                 f.draw(&paint, c.accent, handles, onto);
             }
         }
-        if let Some(Gesture::Box { from }) = &self.stage.gesture
+        if let Some(Gesture::Box { from, .. }) = &self.stage.gesture
             && let Some(at) = at
         {
             paint.rect(Rect::from_two_pos(onto(*from), at), 0, c.accent.gamma_multiply(0.12), Stroke::new(1.0, c.accent), StrokeKind::Inside);
@@ -707,10 +834,12 @@ impl App {
                     _ => CursorIcon::ResizeNeSw,
                 },
                 None => match self.under(place(at), REACH / scale) {
-                    Some(Under::Edge { grab, .. }) if self.picked.is_none() => {
-                        self.show_grab(&paint, c.accent, grab, onto);
+                    Some(Under::Edge { layer, grab, .. }) if self.picked.is_none() => {
+                        let lies = self.drawing_lies(layer);
+                        self.show_grab(&paint, c.accent, grab, &|p| onto(lies.apply(p)));
                         CursorIcon::PointingHand
                     }
+                    Some(Under::Item(id)) if !self.selection.contains(&id) && self.is_backdrop(id) => CursorIcon::Default,
                     Some(_) => CursorIcon::Move,
                     None if self.selection_frame().is_some_and(|f| f.contains(place(at))) => CursorIcon::Move,
                     None => CursorIcon::Default,
@@ -733,13 +862,13 @@ impl App {
         }
     }
 
-    /// The path a tweened instance takes, with a dot for each frame.
+    /// The path a tweened item takes, with a dot for each frame.
     fn motion_path(&self, paint: &egui::Painter, color: Color32, onto: &impl Fn(Vec2) -> Pos2) {
         let [one] = self.selection.as_slice() else { return };
         let rate = self.project().rate;
         let Some((_, item)) = self.timeline().item(*one) else { return };
-        let Some(i) = item.instance().filter(|i| i.keys.len() > 1) else { return };
-        let frames = rate.frame_at(item.len).min(2000);
+        let Some(i) = item.motion().filter(|i| i.keys.len() > 1) else { return };
+        let frames = rate.count(item.len).min(2000);
         let points: Vec<Pos2> = (0..frames).map(|f| onto(i.place_at(rate.frames(f)).at)).collect();
         for p in &points {
             paint.circle_filled(*p, 1.8, color.gamma_multiply(0.8));
@@ -755,22 +884,31 @@ impl App {
 }
 
 impl Stage {
-    fn show(&mut self, frame: &eframe::Frame, picture: Picture, view: View) {
-        if self.drawn.as_ref().is_some_and(|(p, v)| *p == picture && *v == view) {
+    /// `stills` are the pictures from videos and images, in the order they come in `picture`.
+    fn show(&mut self, frame: &eframe::Frame, picture: Picture, view: View, stills: Vec<Option<Arc<VideoFrame>>>) {
+        let same = |old: &[Option<Arc<VideoFrame>>]| old.iter().map(|f| f.as_ref().map(Arc::as_ptr)).eq(stills.iter().map(|f| f.as_ref().map(Arc::as_ptr)));
+        if self.drawn.as_ref().is_some_and(|(p, v, s)| *p == picture && *v == view && same(s)) {
             return;
         }
         let Some(gpu) = frame.wgpu_render_state() else { return };
-        self.problem = self.redraw(gpu, &picture, &view).err();
-        self.drawn = Some((picture, view));
+        self.problem = self.redraw(gpu, &picture, &view, &stills).err();
+        self.drawn = Some((picture, view, stills));
     }
 
-    fn redraw(&mut self, gpu: &eframe::egui_wgpu::RenderState, picture: &Picture, view: &View) -> Result<(), String> {
+    fn redraw(&mut self, gpu: &eframe::egui_wgpu::RenderState, picture: &Picture, view: &View, stills: &[Option<Arc<VideoFrame>>]) -> Result<(), String> {
         let painter = match &mut self.painter {
             Some(p) => p,
             none => none.insert(Painter::new(&gpu.device)?),
         };
-        painter.draw(&gpu.device, &gpu.queue, picture, view)?;
-        let resized = self.drawn.as_ref().is_none_or(|(_, v)| v.size != view.size);
+        let ready: HashMap<Key, &Arc<VideoFrame>> = picture
+            .drawings
+            .iter()
+            .filter_map(|p| p.drawing.still())
+            .zip(stills)
+            .filter_map(|(s, f)| Some(((s.media, s.at), f.as_ref()?)))
+            .collect();
+        painter.draw(&gpu.device, &gpu.queue, picture, view, &|id, at| ready.get(&(id, at)).map(|f| (*f).clone()))?;
+        let resized = self.drawn.as_ref().is_none_or(|(_, v, _)| v.size != view.size);
         let Some(texture) = painter.view().filter(|_| resized) else { return Ok(()) };
         let mut renderer = gpu.renderer.write();
         match self.texture {
@@ -779,4 +917,13 @@ impl Stage {
         }
         Ok(())
     }
+}
+
+/// The color at a place in a picture, given from 0 to 1 each way.
+fn color_in(frame: &VideoFrame, at: Vec2) -> Option<Color> {
+    let pixels = frame.to_rgba8();
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let (x, y) = (((at.x * w as f32) as usize).min(w.checked_sub(1)?), ((at.y * h as f32) as usize).min(h.checked_sub(1)?));
+    let p = pixels.get((y * w + x) * 4..)?.first_chunk::<4>()?;
+    Some(Color([p[0], p[1], p[2], 255]))
 }

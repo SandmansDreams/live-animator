@@ -1,16 +1,18 @@
 //! What's open and what it's doing right now. The panels read this and call its methods.
 
+use crate::ask::{Ask, Asking};
 use crate::dialogs::{Dialog, Then};
-use crate::clipboard::Clip;
+use crate::clipboard::Copied;
+use crate::import::Import;
 use crate::merging::Merging;
 use crate::pen::Pen;
+use crate::playing::{Playing, Recording, Sources};
 use crate::scenes::Inside;
 use crate::select::Picked;
 use crate::stage::Stage;
 use crate::theme;
-use crate::timeline::{Drag, View};
-use eframe::egui::{self, ViewportCommand};
-use engine::playback::Playback;
+use crate::timeline::{Drag, Edit, View};
+use eframe::egui::{self, Pos2, ViewportCommand};
 use engine::recovery::{self, Autosave, Found};
 use engine::editor::Changed;
 use engine::settings::{self, Value, Values};
@@ -24,6 +26,8 @@ use std::time::{Duration, Instant};
 pub struct Folders {
     pub settings: PathBuf,
     pub recovery: PathBuf,
+    /// For recordings made before the project is saved. After that they go next to it.
+    pub recordings: PathBuf,
 }
 
 impl Folders {
@@ -32,7 +36,7 @@ impl Folders {
         Folders::inside(&base)
     }
     pub fn inside(base: &Path) -> Folders {
-        Folders { settings: base.join("settings.json"), recovery: base.join("recovery") }
+        Folders { settings: base.join("settings.json"), recovery: base.join("recovery"), recordings: base.join("Recordings") }
     }
 }
 
@@ -58,23 +62,35 @@ pub struct App {
     unsaved_settings: bool,
     pub(crate) merging: Merging,
     pub(crate) pen: Pen,
-    pub(crate) clip: Option<Clip>,
+    pub(crate) copied: Option<Copied>,
+    pub sources: Sources,
+    pub(crate) imports: Vec<Import>,
+    /// Where files are being held over the window.
+    pub(crate) files_over: Option<Pos2>,
+    /// Frame rates the user has said not to change to: the project's, and the video's.
+    pub(crate) kept_rates: Vec<(Rate, Rate)>,
+    /// Keeps away from the real speakers and mouse, for tests.
+    pub silent: bool,
 
     /// The scenes that are open, each inside the one before. Empty on the main timeline.
     pub inside: Vec<Inside>,
-    /// The scene chosen in the library.
+    /// The scene or file chosen in the library.
     pub(crate) chosen: Option<Id>,
     /// Selected items.
     pub selection: Vec<Id>,
     /// Selected shapes on the stage. Never at the same time as items.
     pub picked: Option<Picked>,
+    /// The tweened drawing whose shapes can be changed one by one. Others move as a whole.
+    pub(crate) shaping: Option<Id>,
     /// Whether the stage was used last, not the timeline. Select All and Copy go by it.
     pub(crate) on_stage: bool,
     /// The layer that new cels and shapes go on.
     pub layer: Id,
     pub playhead: Tick,
-    pub playing: Option<Playback>,
+    pub playing: Option<Playing>,
+    pub(crate) recording: Option<Recording>,
     pub tool: Tool,
+    pub edit: Edit,
     pub fill: Paint,
     pub line: Paint,
     /// Whether rectangles and ovals get each of them.
@@ -96,9 +112,12 @@ pub struct App {
     pub(crate) view: View,
     pub(crate) stage: Stage,
     pub(crate) dialog: Option<Dialog>,
+    pub(crate) asking: Option<Asking>,
     /// Something to tell the user, and when it was said.
     pub message: Option<(String, Instant)>,
     title: String,
+    /// A right-click made with Control is still being held down.
+    control_click: bool,
     /// The user has already answered about unsaved work.
     pub(crate) may_close: bool,
 }
@@ -118,15 +137,23 @@ impl App {
             unsaved_settings: false,
             merging: Merging::default(),
             pen: Pen::start(),
-            clip: None,
+            copied: None,
+            sources: Sources::new(&cc.egui_ctx),
+            imports: Vec::new(),
+            files_over: None,
+            kept_rates: Vec::new(),
+            silent: false,
             inside: Vec::new(),
             chosen: None,
             selection: Vec::new(),
             picked: None,
+            shaping: None,
             on_stage: true,
             playhead: Tick::ZERO,
             playing: None,
+            recording: None,
             tool: Tool::Brush,
+            edit: Edit::Move,
             fill: Paint::Color(Color([242, 100, 48, 255])),
             line: Paint::Color(Color([0, 0, 0, 255])),
             with_fill: true,
@@ -141,8 +168,10 @@ impl App {
             view: View::default(),
             stage: Stage::default(),
             dialog: None,
+            asking: None,
             message: None,
             title: String::new(),
+            control_click: false,
             may_close: false,
         };
         if let Some(path) = open {
@@ -207,6 +236,9 @@ impl App {
                 if let Some(f) = done.frame {
                     self.go_to(f);
                 }
+                if let Command::PlaceMedia { media, .. } = command {
+                    self.offer_rate(media);
+                }
                 Some(done)
             }
             Err(why) => {
@@ -242,13 +274,14 @@ impl App {
     pub(crate) fn changed(&mut self) {
         let project = self.editor.project().clone();
         self.autosave.changed(project.clone(), self.editor.path.clone());
+        self.sources.sync(&project.media, self.editor.path.as_deref());
         self.leave_missing_scenes();
         let timeline = project.timeline(self.which()).unwrap_or(&project.main);
         self.selection.retain(|id| timeline.item(*id).is_some());
         if timeline.layer(self.layer).is_none() {
             self.layer = timeline.layers[0].id;
         }
-        self.chosen = self.chosen.filter(|id| project.scene(*id).is_some());
+        self.chosen = self.chosen.filter(|id| project.scene(*id).is_some() || project.media(*id).is_some());
         self.swatch = self.swatch.filter(|id| project.palette.iter().any(|s| s.id == *id));
         // A paint tied to a swatch that's gone falls back to a plain color.
         for paint in [&mut self.fill, &mut self.line] {
@@ -272,13 +305,11 @@ impl App {
     pub fn go_to(&mut self, frame: i64) {
         self.playhead = self.project().rate.frames(frame.max(0));
         self.view.follow = true;
-        if self.playing.is_some() {
-            self.playing = Some(Playback::start(Instant::now(), self.playhead));
-        }
+        self.jumped();
     }
     pub(crate) fn last_frame(&self) -> i64 {
         let p = self.project();
-        (p.rate.frame_at(self.timeline().end()) - 1).max(0)
+        (p.rate.count(self.timeline().end()) - 1).max(0)
     }
     /// The start of the next or previous cel on the current layer.
     pub(crate) fn neighbor(&self, forward: bool) -> i64 {
@@ -290,41 +321,6 @@ impl App {
         found.unwrap_or(now)
     }
 
-    pub fn play(&mut self, now: Instant) {
-        let end = self.timeline().end();
-        if end == Tick::ZERO {
-            return self.say("There's nothing to play yet.");
-        }
-        if self.playhead >= end || self.frame() == self.last_frame() {
-            self.playhead = Tick::ZERO;
-        }
-        self.playing = Some(Playback::start(now, self.playhead));
-    }
-    /// Pauses on the frame that's showing.
-    pub fn stop(&mut self) {
-        if self.playing.take().is_some() {
-            let rate = self.project().rate;
-            self.playhead = rate.frames(rate.frame_at(self.playhead));
-        }
-    }
-    fn tick(&mut self, ctx: &egui::Context) {
-        let Some(playing) = self.playing else { return };
-        match playing.at(Instant::now(), self.timeline().end(), self.is_on(settings::LOOP)) {
-            Some(t) => {
-                self.playhead = t;
-                self.view.follow = true;
-                // Wake for the next frame, or sooner if something else asks.
-                let rate = self.project().rate;
-                let next = rate.frames(rate.frame_at(t) + 1) - t;
-                ctx.request_repaint_after(Duration::from_secs_f64(next.seconds().max(0.001)));
-            }
-            None => {
-                self.playing = None;
-                self.go_to(self.last_frame());
-            }
-        }
-    }
-
     pub(crate) fn set_full_screen(&mut self, on: bool, ctx: &egui::Context) {
         self.full_screen = on;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
@@ -334,6 +330,7 @@ impl App {
 
     /// Swaps in another project and starts a fresh recovery file for it.
     fn show_project(&mut self, editor: Editor) {
+        self.stop();
         self.finish_merging();
         let old = std::mem::replace(&mut self.autosave, Autosave::start(&self.folders.recovery));
         old.finish();
@@ -344,7 +341,10 @@ impl App {
         self.drop_gesture();
         self.fit_stage();
         (self.picked, self.chosen, self.swatch) = (None, None, None);
-        (self.trying, self.drag, self.renaming, self.playing) = (None, None, None, None);
+        (self.trying, self.drag, self.renaming) = (None, None, None);
+        self.kept_rates.clear();
+        self.sources.clear();
+        self.sources.sync(&self.editor.project().media, self.editor.path.as_deref());
         self.playhead = Tick::ZERO;
         self.view = View::default();
     }
@@ -360,12 +360,8 @@ impl App {
     pub(crate) fn go_on(&mut self, then: Then, ctx: &egui::Context) {
         match then {
             Then::New => self.show_project(Editor::new(blank(&self.user))),
-            Then::Open => {
-                let picked = rfd::FileDialog::new().add_filter("Live Animator project", &[file::EXTENSION]).pick_file();
-                if let Some(path) = picked {
-                    self.open(&path);
-                }
-            }
+            Then::Open => self.ask(Ask::Open),
+            Then::OpenThis(path) => self.open(&path),
             Then::Quit => {
                 self.may_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -380,20 +376,17 @@ impl App {
         }
     }
 
-    /// `false` if it wasn't saved, whether by choice or not.
-    pub(crate) fn save(&mut self, elsewhere: bool) -> bool {
-        let path = match &self.editor.path {
-            Some(p) if !elsewhere => p.clone(),
-            _ => {
-                let name = format!("{}.{}", self.editor.name(), file::EXTENSION);
-                let picked = rfd::FileDialog::new().add_filter("Live Animator project", &[file::EXTENSION]).set_file_name(name).save_file();
-                let Some(p) = picked else { return false };
-                if p.extension().is_some_and(|e| e == file::EXTENSION) { p } else { p.with_added_extension(file::EXTENSION) }
-            }
-        };
-        self.save_to(&path)
+    /// Saves, asking where if it has to, and then does `then`.
+    pub(crate) fn save(&mut self, elsewhere: bool, then: Option<Then>, ctx: &egui::Context) {
+        let Some(path) = self.editor.path.clone().filter(|_| !elsewhere) else { return self.ask(Ask::Save(then)) };
+        if self.save_to(&path)
+            && let Some(then) = then
+        {
+            self.go_on(then, ctx);
+        }
     }
 
+    /// `false` if it couldn't be saved.
     pub fn save_to(&mut self, path: &Path) -> bool {
         self.finish_merging();
         let project = self.editor.project().clone();
@@ -448,14 +441,23 @@ fn blank(user: &Values) -> Project {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if cfg!(target_os = "macos") {
+            crate::menus::control_clicks(&mut input.events, &mut self.control_click);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_merging(&ctx);
+        self.poll_imports();
+        self.dropped_files(&ctx);
         self.tick(&ctx);
         self.drop_stale_picks();
 
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
+            self.stop();
             self.finish_merging();
         }
         if closing && !self.may_close && self.editor.unsaved() {
@@ -467,9 +469,14 @@ impl eframe::App for App {
                 self.trying = None;
             } else if self.full_screen {
                 self.set_full_screen(false, &ctx);
-            } else if self.dialog.is_none() && self.renaming.is_none() && !ctx.text_edit_focused() {
-                if self.selection.is_empty() && self.picked.is_none() {
-                    self.leave_scene();
+            } else if self.dialog.is_none() && self.asking.is_none() && self.renaming.is_none() && !ctx.text_edit_focused() {
+                if self.edit != Edit::Move {
+                    self.edit = Edit::Move;
+                } else if self.selection.is_empty() && self.picked.is_none() {
+                    // One step out at a time.
+                    if self.shaping.take().is_none() {
+                        self.leave_scene();
+                    }
                 } else {
                     self.selection.clear();
                     self.picked = None;
@@ -491,6 +498,7 @@ impl eframe::App for App {
             self.panels(ui, frame);
         }
         self.dialogs(&ctx);
+        self.poll_asking(frame, &ctx);
         if self.unsaved_settings && !ctx.input(|i| i.pointer.any_down()) {
             self.save_settings();
         }
@@ -503,6 +511,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.stop();
         self.finish_merging();
         if self.unsaved_settings {
             self.save_settings();

@@ -5,14 +5,16 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
 use engine::settings::{self, Control, Setting, Value};
-use engine::{Command, Project};
+use engine::{Command, Project, Rate};
 use std::sync::Arc;
 
 /// What was about to happen when unsaved work got in the way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Then {
     New,
     Open,
+    /// A project dropped on the window.
+    OpenThis(std::path::PathBuf),
     Quit,
 }
 
@@ -21,6 +23,8 @@ pub enum Dialog {
     Recover(Vec<Found>),
     Settings,
     Problem(String),
+    /// A video that was just placed has another frame rate than the project.
+    Rates { name: String, rate: Rate },
 }
 
 impl App {
@@ -37,6 +41,27 @@ impl App {
                 });
                 if !r.inner && !r.should_close() {
                     self.dialog = Some(Dialog::Problem(why));
+                }
+            }
+            Dialog::Rates { name, rate } => {
+                let ours = self.project().rate;
+                let r = egui::Modal::new(id).show(ctx, |ui| {
+                    ui.set_width(430.0);
+                    ui.heading("Which frame rate should this use?");
+                    ui.label(format!("{name} was made for {rate} frames a second, and the project has {ours}."));
+                    ui.add_space(10.0);
+                    let keep = ui.button(format!("Convert the Video to {ours} fps")).on_hover_text("It plays at its normal speed. The file isn't changed.").clicked();
+                    let change = ui.button(format!("Convert the Project to {rate} fps")).on_hover_text("Everything in the project stays at the same moment.").clicked();
+                    (keep, change)
+                });
+                match r.inner {
+                    (_, true) => {
+                        self.run(&Command::SetRate(rate));
+                        self.go_to(rate.nearest(self.playhead));
+                    }
+                    (true, _) => self.kept_rates.push((ours, rate)),
+                    _ if r.should_close() => self.kept_rates.push((ours, rate)),
+                    _ => self.dialog = Some(Dialog::Rates { name, rate }),
                 }
             }
             Dialog::Unsaved(then) => {
@@ -63,11 +88,7 @@ impl App {
                     .inner
                 });
                 match r.inner {
-                    Some(Answer::Save) => {
-                        if self.save(false) {
-                            self.go_on(then, ctx);
-                        }
-                    }
+                    Some(Answer::Save) => self.save(false, Some(then), ctx),
                     Some(Answer::Drop) => self.go_on(then, ctx),
                     Some(Answer::Cancel) => {}
                     None if r.should_close() => {}

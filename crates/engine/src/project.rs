@@ -3,8 +3,9 @@
 //! Unchanged parts are shared between copies through `Arc`, so keeping a whole project for each
 //! undo step costs almost nothing.
 
+use crate::clip::{Clip, Media, Part, Still};
 use crate::palette::{Swatch, starters};
-use crate::scene::{Instance, Scene};
+use crate::scene::{Instance, Motion, Scene};
 use crate::settings::Values;
 use crate::time::{Rate, Tick};
 use geom::{Affine, Rect};
@@ -44,6 +45,9 @@ pub struct Project {
     /// The library's scenes.
     #[serde(default)]
     pub scenes: Vec<Arc<Scene>>,
+    /// The library's media files.
+    #[serde(default)]
+    pub media: Vec<Arc<Media>>,
     pub main: Arc<Timeline>,
 }
 
@@ -70,6 +74,13 @@ pub struct Item {
     pub start: Tick,
     pub len: Tick,
     pub kind: Kind,
+    /// Items with the same one are linked: they move, split and trim together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Id>,
+    /// How a cel or frame group moves around the stage, once it has been tweened. The other kinds
+    /// keep their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tween: Option<Motion>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +90,9 @@ pub enum Kind {
     /// A frame group: cels that move together.
     Group(Vec<Cel>),
     Instance(Instance),
+    /// The only kind that can start between frames. A drawing can still be cut short between
+    /// frames, by a clip placed over its end.
+    Clip(Clip),
 }
 
 /// One cel inside a frame group.
@@ -103,6 +117,8 @@ pub struct Drawing {
 #[serde(rename_all = "snake_case")]
 pub enum Art {
     Vector(Vec<Shape>),
+    /// Shapes on top of a picture from a media file.
+    Over { still: Still, shapes: Vec<Shape> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,15 +166,44 @@ impl Drawing {
     }
     pub fn shapes(&self) -> &[Shape] {
         match &self.art {
-            Art::Vector(shapes) => shapes,
+            Art::Vector(shapes) | Art::Over { shapes, .. } => shapes,
         }
     }
+    /// The picture under the shapes, if there is one.
+    pub fn still(&self) -> Option<&Still> {
+        if let Art::Over { still, .. } = &self.art { Some(still) } else { None }
+    }
+    /// The same drawing with other shapes in it.
+    pub fn with(&self, shapes: Vec<Shape>) -> Drawing {
+        match self.still() {
+            Some(still) => Drawing { id: Id::new(), art: Art::Over { still: *still, shapes } },
+            None => Drawing::new(shapes),
+        }
+    }
+    pub fn of_still(still: Still) -> Drawing {
+        Drawing { id: Id::new(), art: Art::Over { still, shapes: Vec::new() } }
+    }
     pub fn is_empty(&self) -> bool {
-        self.shapes().is_empty()
+        self.shapes().is_empty() && self.still().is_none()
+    }
+    /// The same artwork moved, scaled or turned.
+    pub fn transformed(&self, by: &Affine) -> Drawing {
+        let shapes = self.shapes().iter().map(|s| s.transformed(by)).collect();
+        match self.still() {
+            Some(s) => Drawing { id: Id::new(), art: Art::Over { still: Still { place: by.mul(&s.place), ..*s }, shapes } },
+            None => Drawing::new(shapes),
+        }
+    }
+    /// The area of each thing in it.
+    pub fn bounds(&self) -> impl Iterator<Item = Rect> {
+        self.still().map(Still::bounds).into_iter().chain(self.shapes().iter().map(Shape::bounds))
     }
 }
 
 impl Item {
+    pub fn new(start: Tick, len: Tick, kind: Kind) -> Item {
+        Item { id: Id::new(), start, len, kind, link: None, tween: None }
+    }
     pub fn end(&self) -> Tick {
         self.start + self.len
     }
@@ -171,7 +216,7 @@ impl Item {
             return None;
         }
         match &self.kind {
-            Kind::Instance(_) => None,
+            Kind::Instance(_) | Kind::Clip(_) => None,
             Kind::Cel(d) => Some(d),
             Kind::Group(cels) => {
                 let t = t - self.start;
@@ -182,27 +227,45 @@ impl Item {
     pub fn instance(&self) -> Option<&Instance> {
         if let Kind::Instance(i) = &self.kind { Some(i) } else { None }
     }
-    /// Its cels, whether it is one or a group of them. An instance has none of its own.
+    /// Where it is on the stage, for the kinds that can be moved around it.
+    pub fn motion(&self) -> Option<&Motion> {
+        match &self.kind {
+            Kind::Instance(i) => Some(&i.motion),
+            Kind::Clip(Clip { part: Part::Picture(m), .. }) => Some(m),
+            Kind::Clip(_) => None,
+            Kind::Cel(_) | Kind::Group(_) => self.tween.as_ref(),
+        }
+    }
+    pub(crate) fn motion_mut(&mut self) -> Option<&mut Motion> {
+        match &mut self.kind {
+            Kind::Instance(i) => Some(&mut i.motion),
+            Kind::Clip(Clip { part: Part::Picture(m), .. }) => Some(m),
+            Kind::Clip(_) => None,
+            Kind::Cel(_) | Kind::Group(_) => self.tween.as_mut(),
+        }
+    }
+    /// Its cels, whether it is one or a group of them. Instances and clips have none.
     pub fn cels(&self) -> Vec<Cel> {
         match &self.kind {
-            Kind::Instance(_) => Vec::new(),
+            Kind::Instance(_) | Kind::Clip(_) => Vec::new(),
             Kind::Cel(d) => vec![Cel { at: Tick::ZERO, len: self.len, drawing: d.clone() }],
             Kind::Group(cels) => cels.clone(),
         }
     }
-    /// The part between two moments on the timeline, or `None` if there is none.
-    pub fn part(&self, from: Tick, to: Tick) -> Option<Item> {
-        let (from, to) = (from.max(self.start), to.min(self.end()));
+    /// The part between two moments on the timeline, or `None` if there is none. Apart from
+    /// clips, everything left starts on a frame.
+    pub fn part(&self, from: Tick, to: Tick, rate: Rate) -> Option<Item> {
+        let is_clip = matches!(self.kind, Kind::Clip(_));
+        let from = if from <= self.start { self.start } else if is_clip { from } else { rate.round_up(from) };
+        let to = to.min(self.end());
         if from >= to {
             return None;
         }
-        match &self.kind {
-            Kind::Cel(_) => Some(Item { start: from, len: to - from, ..self.clone() }),
-            Kind::Instance(i) => {
-                let mut i = i.clone();
-                i.start_later(from - self.start);
-                Some(Item { id: self.id, start: from, len: to - from, kind: Kind::Instance(i) })
-            }
+        let mut new = Item { start: from, len: to - from, ..self.clone() };
+        match &mut new.kind {
+            Kind::Cel(_) => {}
+            Kind::Instance(i) => i.start_later(from - self.start),
+            Kind::Clip(c) => c.start_later(from - self.start),
             Kind::Group(cels) => {
                 // A group can have gaps, so it shrinks to fit the cels that are left.
                 let kept: Vec<(Tick, Tick, &Cel)> = cels
@@ -212,9 +275,13 @@ impl Item {
                     .collect();
                 let (start, end) = (kept.first()?.0, kept.last()?.1);
                 let cels = kept.into_iter().map(|(s, e, c)| Cel { at: s - start, len: e - s, drawing: c.drawing.clone() }).collect();
-                Some(Item { id: self.id, start, len: end - start, kind: Kind::Group(cels) })
+                (new.start, new.len, new.kind) = (start, end - start, Kind::Group(cels));
             }
         }
+        if let Some(m) = &mut new.tween {
+            m.start_later(new.start - self.start);
+        }
+        Some(new)
     }
 }
 
@@ -223,7 +290,7 @@ impl Layer {
         Layer { id: Id::new(), name: name.into(), hidden: false, items: Vec::new() }
     }
     pub fn item_at(&self, t: Tick) -> Option<&Item> {
-        self.items.iter().find(|i| i.contains(t))
+        self.items.get(self.items.partition_point(|i| i.end() <= t)).filter(|i| i.contains(t))
     }
     pub fn end(&self) -> Tick {
         self.items.last().map_or(Tick::ZERO, Item::end)
@@ -246,7 +313,7 @@ impl Timeline {
 impl Project {
     pub fn new(rate: Rate, stage: (u32, u32)) -> Project {
         let main = Timeline { layers: vec![Arc::new(Layer::new("Layer 1"))] };
-        Project { rate, stage, background: Color::WHITE, settings: Values::default(), palette: Arc::new(starters()), scenes: Vec::new(), main: Arc::new(main) }
+        Project { rate, stage, background: Color::WHITE, settings: Values::default(), palette: Arc::new(starters()), scenes: Vec::new(), media: Vec::new(), main: Arc::new(main) }
     }
 
     /// The main timeline, or a scene's.
@@ -274,13 +341,17 @@ impl Project {
         self.scenes.iter().find(|s| has(&s.timeline)).map(|s| Some(s.id))
     }
 
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.timelines().flat_map(|t| &t.layers).flat_map(|l| &l.items)
+    }
+
     /// Every drawing in use, each possibly more than once.
     pub fn drawings(&self) -> impl Iterator<Item = &Arc<Drawing>> {
-        self.timelines().flat_map(|t| &t.layers).flat_map(|l| &l.items).flat_map(|i| -> Box<dyn Iterator<Item = &Arc<Drawing>>> {
+        self.items().flat_map(|i| -> Box<dyn Iterator<Item = &Arc<Drawing>>> {
             match &i.kind {
                 Kind::Cel(d) => Box::new(std::iter::once(d)),
                 Kind::Group(cels) => Box::new(cels.iter().map(|c| &c.drawing)),
-                Kind::Instance(_) => Box::new(std::iter::empty()),
+                Kind::Instance(_) | Kind::Clip(_) => Box::new(std::iter::empty()),
             }
         })
     }
@@ -291,7 +362,7 @@ impl Project {
                 match &mut i.kind {
                     Kind::Cel(d) => Box::new(std::iter::once(d)),
                     Kind::Group(cels) => Box::new(cels.iter_mut().map(|c| &mut c.drawing)),
-                    Kind::Instance(_) => Box::new(std::iter::empty()),
+                    Kind::Instance(_) | Kind::Clip(_) => Box::new(std::iter::empty()),
                 }
             },
         )
@@ -354,16 +425,29 @@ fn showing(timeline: &Timeline, t: Tick) -> impl Iterator<Item = (&Item, Tick)> 
 }
 
 /// Scenes this deep only come from a damaged file.
-const DEEPEST: usize = 64;
+pub(crate) const DEEPEST: usize = 64;
 
 fn place(project: &Project, item: &Item, t: Tick, at: &Affine, top: Id, depth: usize, out: &mut Vec<Placed>) {
+    if let Kind::Clip(c) = &item.kind {
+        let Some(media) = project.media(c.media) else { return };
+        let t = t - item.start;
+        if let Some(motion) = item.motion() {
+            let at = at.mul(&motion.matrix_at(t));
+            let still = Still { media: c.media, at: media.inside_picture(c.media_time(t)), size: media.size, place: Affine::IDENTITY };
+            // The same picture always gets the same id, and never one a drawing could have.
+            let id = Id(-(c.media.0 ^ still.at.0).abs());
+            out.push(Placed::new(Arc::new(Drawing { id, art: Art::Over { still, shapes: Vec::new() } }), at, top));
+        }
+        return;
+    }
     let Some(i) = item.instance() else {
-        out.extend(item.drawing_at(t).filter(|d| !d.is_empty()).map(|d| Placed::new(d.clone(), *at, top)));
+        let at = item.tween.as_ref().map_or(*at, |m| at.mul(&m.matrix_at(t - item.start)));
+        out.extend(item.drawing_at(t).filter(|d| !d.is_empty()).map(|d| Placed::new(d.clone(), at, top)));
         return;
     };
     let Some(scene) = project.scene(i.scene).filter(|_| depth < DEEPEST) else { return };
     let t = t - item.start;
-    let at = at.mul(&i.matrix_at(t));
+    let at = at.mul(&i.motion.matrix_at(t));
     let inner = i.scene_time(t, project.scene_len(i.scene), project.rate.frame());
     for (item, t) in showing(&scene.timeline, inner) {
         place(project, item, t, &at, top, depth + 1, out);

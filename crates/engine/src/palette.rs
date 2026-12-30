@@ -1,6 +1,6 @@
 //! The project's swatches.
 
-use crate::project::{Art, Color, Drawing, Id, Paint, Project, Shape};
+use crate::project::{Color, Drawing, Id, Paint, Project, Shape};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -65,9 +65,8 @@ pub(crate) fn untie(project: &mut Project, swatch: Id, color: Color) {
         if let Some(new) = done.get(&d.id) {
             *d = new.clone();
         } else if d.shapes().iter().any(|s| s.paint == tied) {
-            let Art::Vector(shapes) = &d.art;
-            let freed = shapes.iter().map(|s| if s.paint == tied { Shape { paint: Paint::Color(color), ..s.clone() } } else { s.clone() });
-            let new = Arc::new(Drawing::new(freed.collect()));
+            let freed = d.shapes().iter().map(|s| if s.paint == tied { Shape { paint: Paint::Color(color), ..s.clone() } } else { s.clone() });
+            let new = Arc::new(d.with(freed.collect()));
             done.insert(d.id, new.clone());
             *d = new;
         }

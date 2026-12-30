@@ -4,7 +4,7 @@ use crate::app::{App, Tool};
 use eframe::egui;
 use engine::{Change, Command, Item, Shape};
 
-pub enum Clip {
+pub enum Copied {
     Shapes(Vec<Shape>),
     /// Each with how many layers below the top one it was. Starts count from the first one.
     Items(Vec<(usize, Item)>),
@@ -29,17 +29,19 @@ impl App {
 
     pub(crate) fn copy(&mut self, ctx: &egui::Context) {
         self.finish_merging();
-        let clip = if let Some(p) = &self.picked {
-            Clip::Shapes(p.moved().collect())
+        let copied = if let Some(p) = &self.picked {
+            Copied::Shapes(p.moved().map(|s| s.transformed(&self.drawing_lies(p.layer))).collect())
         } else {
             let timeline = self.timeline();
-            let picked: Vec<(usize, Item)> = self.selection.iter().filter_map(|id| timeline.item(*id)).map(|(n, i)| (n, i.clone())).collect();
+            let picked: Vec<(usize, Item)> = self.along_with(&self.selection).iter().filter_map(|id| timeline.item(*id)).map(|(n, i)| (n, i.clone())).collect();
             let top = picked.iter().map(|(n, _)| *n).min();
-            let start = picked.iter().map(|(_, i)| i.start).min();
+            // From the start of a frame, so clips between frames keep their place.
+            let rate = self.project().rate;
+            let start = picked.iter().map(|(_, i)| rate.frames(rate.frame_at(i.start))).min();
             let (Some(top), Some(start)) = (top, start) else { return };
-            Clip::Items(picked.into_iter().map(|(n, i)| (n - top, Item { start: i.start - start, ..i })).collect())
+            Copied::Items(picked.into_iter().map(|(n, i)| (n - top, Item { start: i.start - start, ..i })).collect())
         };
-        self.clip = Some(clip);
+        self.copied = Some(copied);
         ctx.copy_text(MARK.to_owned());
     }
 
@@ -50,9 +52,11 @@ impl App {
 
     pub(crate) fn paste(&mut self) {
         let (layer, frame) = (self.layer, self.frame());
-        match &self.clip {
-            Some(Clip::Shapes(shapes)) => {
-                let command = Command::Draw { layer, frame, hold: self.setting(engine::settings::HOLD), shapes: shapes.clone() };
+        match &self.copied {
+            Some(Copied::Shapes(shapes)) => {
+                let into = self.drawing_from(layer);
+                let shapes = shapes.iter().map(|s| s.transformed(&into)).collect();
+                let command = Command::Draw { layer, frame, hold: self.setting(engine::settings::HOLD), shapes };
                 self.picked = None;
                 if let Some(done) = self.run_for(&command)
                     && let Some(now) = self.drawing_on(layer)
@@ -61,7 +65,7 @@ impl App {
                     self.pick(layer, now, done.shapes);
                 }
             }
-            Some(Clip::Items(items)) => {
+            Some(Copied::Items(items)) => {
                 let command = Command::Paste { layer, frame, items: items.clone() };
                 self.run(&command);
             }

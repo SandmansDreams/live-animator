@@ -1,23 +1,18 @@
-//! Works out where the playhead is while playing. It goes by elapsed time, not by how often the
-//! window redraws, so a slow or covered window skips pictures instead of falling behind.
+//! Works out where the playhead is while playing. It goes by how much time has passed, not by how
+//! often the window redraws, so a slow or covered window skips pictures instead of falling behind.
 
 use crate::time::Tick;
-use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Playback {
-    began: Instant,
-    from: Tick,
+    pub from: Tick,
 }
 
 impl Playback {
-    pub fn start(now: Instant, from: Tick) -> Playback {
-        Playback { began: now, from }
-    }
-    /// Where the playhead is, or `None` once it has passed `end` without looping.
-    pub fn at(&self, now: Instant, end: Tick, looping: bool) -> Option<Tick> {
-        let nanos = now.saturating_duration_since(self.began).as_nanos();
-        let t = Tick(self.from.0 + (nanos * Tick::PER_SECOND as u128 / 1_000_000_000) as i64);
+    /// Where the playhead is once `passed` has gone by, or `None` if it's past `end` without
+    /// looping. The time comes from the sound when there is some, or else from the clock.
+    pub fn at(&self, passed: Tick, end: Tick, looping: bool) -> Option<Tick> {
+        let t = self.from + passed;
         if t < end {
             Some(t)
         } else if looping && end > Tick::ZERO {
