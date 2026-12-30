@@ -1,0 +1,208 @@
+# Live Animator
+
+A video editor with a full animation studio inside it. These are the words we use for its parts, in the app, the code and the project plan.
+
+## Language
+
+### The project
+
+**Project**:
+Everything that makes up one piece of work: its main timeline, library, palette and settings.
+_Avoid_: Document, movie, animation
+
+**Library**:
+The project's collection of scenes and media, ready to be placed on a layer.
+_Avoid_: Media pool, assets, bin
+
+**Media**:
+A video, audio or image file from outside the project that the project refers to.
+_Avoid_: Footage, asset, source
+
+**Stage**:
+The rectangle where the picture is made. Whatever falls outside it doesn't appear in an export.
+_Avoid_: Canvas, viewport, artboard
+
+**Picture**:
+What the stage looks like at one moment, with every layer and effect applied.
+_Avoid_: Frame, render, image
+
+### The timeline
+
+**Timeline**:
+An arrangement of layers over time.
+_Avoid_: Sequence, composition
+
+**Main timeline**:
+The timeline that is the finished project from start to end. It can hold anything a scene can, including scenes.
+_Avoid_: Master, root, project timeline
+
+**Scene**:
+A reusable piece of the project with its own timeline, kept in the library. It can be as big as a whole shot or as small as a blinking eye, and can hold other scenes.
+_Avoid_: Symbol, actor, movie clip, component
+
+**Instance**:
+One placement of a scene on a layer, with its own position, length and effects. Changing the scene changes every instance.
+_Avoid_: Copy
+
+**Loop point**:
+The mark on an instance where its scene starts again, because the instance is longer than the scene.
+
+**Frame**:
+One step of the timeline, at the project's frame rate. It is a position in time, never a drawing.
+_Avoid_: Cell, tick, step
+
+**Playhead**:
+The moment the stage is currently showing.
+_Avoid_: Cursor, current frame
+
+**Layer**:
+One row of a timeline, holding any mix of items but playing only one at a time, except during a transition. Higher layers cover lower ones.
+_Avoid_: Track, channel
+
+**Hidden layer**:
+A layer that is turned off, so it's neither seen nor heard.
+_Avoid_: Muted, disabled
+
+**Item**:
+Anything placed on a layer: a cel, a frame group, an instance or a clip.
+_Avoid_: Block, element, object
+
+**On-grid / off-grid**:
+Whether an item starts exactly on a frame. Only clips can be off-grid.
+_Avoid_: Snapped, unsnapped
+
+**Snapping**:
+The pull that lines an item up with a nearby frame, playhead or edge of another item, including off-grid ones.
+_Avoid_: Magnet, align
+
+**Link**:
+A tie between items on different layers that makes them move together. A video clip arrives linked to its sounds. Cels become a frame group when they're linked.
+_Avoid_: Group, attach, sync
+
+**Frozen**:
+Said of a layer, or part of one, that has been rendered ahead of time so it plays back smoothly. It can't be edited until it's unfrozen.
+_Avoid_: Locked, cached, baked
+
+### Animation
+
+**Cel**:
+One drawing held on a layer for one or more frames.
+_Avoid_: Frame, keyframe, exposure
+
+**Hold**:
+The number of frames a cel stays on screen.
+_Avoid_: Exposure, duration, length
+
+**Frame group**:
+A run of cels on one layer that moves as one item. It holds only cels, and each copy is independent.
+_Avoid_: Group, clip, nested clip
+
+**Keyframe**:
+A value set at a moment in time, such as a position, a volume or an effect's strength. It is never a drawing.
+_Avoid_: Key, cel
+
+**Motion tween**:
+Movement the app fills in between one cel and the next.
+_Avoid_: Classic tween, interpolation
+
+**Shape tween**:
+A change of outline the app fills in between one cel's drawing and the next.
+_Avoid_: Morph
+
+**Onion skin**:
+Faint views of neighboring cels, shown on the stage as a drawing guide.
+_Avoid_: Ghosting
+
+**Live keyframing**:
+Recording keyframes by moving something by hand while the timeline plays.
+_Avoid_: Motion capture, performance recording
+
+### Drawing
+
+**Drawing**:
+The artwork inside a cel, either vector or pixel.
+_Avoid_: Frame, image, sketch
+
+**Shape**:
+A filled or outlined area in a vector drawing. Shapes in the same drawing merge with and cut into each other.
+_Avoid_: Object, path
+
+**Shape group**:
+Shapes on the stage that are kept together and don't merge with others. Unrelated to a frame group.
+_Avoid_: Group, drawing object
+
+**Palette**:
+The project's set of swatches and locked swatches.
+_Avoid_: Color library
+
+**Swatch**:
+A color saved in the palette. Changing it leaves existing artwork alone.
+_Avoid_: Palette color
+
+**Locked swatch**:
+A swatch that stays tied to everything colored with it, so changing it changes all of them.
+_Avoid_: Global color, linked color
+
+### Video and audio
+
+**Clip**:
+A video, sound or image placed on a layer.
+_Avoid_: Block, segment
+
+**Sound**:
+One piece of audio on a timeline. It's the audio kind of clip.
+_Avoid_: Audio clip, audio track
+
+**Audio**:
+Anything heard, in general. One piece of it on a timeline is a sound.
+
+**Waveform**:
+The drawn outline of a sound's loudness.
+
+### Editing
+
+**Trim**:
+Changing where a clip starts or ends within its media.
+_Avoid_: Crop, resize, cut
+
+**Stretch**:
+Changing how fast an item plays, so it fills more or less time.
+_Avoid_: Retime, resize
+
+**Split**:
+Cutting one item into two at the playhead.
+_Avoid_: Razor, cut, slice
+
+**Break into frames**:
+Turning a video clip into a run of cels, each holding one picture from the video that can be drawn on. Sounds can only be split.
+_Avoid_: Split, explode, rasterize
+
+**Overwrite**:
+Placing an item so it replaces whatever is under it.
+_Avoid_: Replace
+
+**Insert**:
+Placing an item so everything after it on that layer moves later.
+_Avoid_: Push, ripple
+
+### Effects and output
+
+**Transition**:
+A change from one item to the next on the same layer while the two overlap, such as a crossfade.
+_Avoid_: Fade, wipe
+
+**Effect**:
+A change to how an item, layer or whole picture looks or sounds, which leaves the original untouched. It does nothing where it doesn't apply.
+_Avoid_: Filter, plugin, post-processing
+
+**Export**:
+A finished file made from the project, such as an MP4 or SWF. Exporting never changes the project.
+_Avoid_: Publish, render
+
+**Preview**:
+A quick, lower-quality render of a scene or project, made for watching and not for sharing.
+_Avoid_: Draft, test movie, proxy
+
+**Bake**:
+Turning something calculated, such as an effect, a video or a simulation, into fixed pictures, keyframes or audio.
+_Avoid_: Flatten, rasterize, convert

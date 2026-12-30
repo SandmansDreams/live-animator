@@ -1,0 +1,312 @@
+# Live Animator: project plan
+
+Agreed 30 December 2026. This plan covers the prototype in detail and everything after it in outline.
+
+Background research is in [docs/research/animation-app-technology.md](docs/research/animation-app-technology.md). Where the two disagree, this plan wins. Words like *cel*, *item* and *clip* are defined in [GLOSSARY.md](GLOSSARY.md).
+
+## 1. What we're building
+
+**A video editor with a full animation studio inside it**, so an animator can finish a whole project without moving to a second program.
+
+What sets it apart:
+
+- Video, audio and animation share one timeline.
+- Audio is treated properly, not attached to keyframes the way Flash does it.
+- It exports SWF, which still plays through Ruffle.
+- Later: live keyframing, physics, and more in section 7.
+
+**What Flash got right, and we keep:** drawing where shapes merge and cut each other, symbols with their own timelines, frame-by-frame and tweens side by side, and being quick to pick up.
+
+**What Flash got wrong, and we fix:** crashes and lost work, poor audio and video, fragile shape tweens, clumsy tools nobody used, no real 3D, the price, and the confusing split between symbol types.
+
+### Success
+
+| Stage | It has succeeded when |
+|---|---|
+| Prototype | You can import a video, animate over it, add music and a voice track, and export it for YouTube |
+| Version 1 | An animator friend finishes and publishes a short cartoon made entirely in it |
+
+## 2. Ground rules
+
+- **Claude writes the code.** You direct it, try each milestone and decide what changes.
+- **Quick and dirty, except in two places.** The interface may be thrown away. The engine and the project file format must stay clean enough to build on.
+- **The repo stays private** while you decide how the app makes money.
+- **Every library must allow a paid, closed-source app.** MIT, Apache, BSD, zlib and similar are fine. MPL is fine if we publish changes to those files. No GPL. FFmpeg only as a separate LGPL library, and only if we need it.
+- **Borrowed code is credited** in `THIRD_PARTY.md`, with its license and the exact version used.
+- **We don't use other companies' product names** in our name, feature names or marketing, beyond factual statements such as "opens `.fla` files".
+- **Work happens on the `rust-prototype` branch.** The Electron app stays on `main`.
+
+None of this is legal advice. Talk to a lawyer before selling anything (section 9).
+
+## 3. How it works for the user
+
+### The timeline
+
+A project has one **main timeline**, built on its frame rate, which plays from start to finish. You can draw, edit video and add audio straight onto it.
+
+**Scenes** are reusable pieces with timelines of their own. They drop onto the main timeline like video clips, and can hold other scenes. A scene can be a whole shot, a character or a blinking eye, so it does the job of both scenes and symbols in Flash. Music and narration sit on the main timeline and run across as many scenes as you like.
+
+| What's on it | How it looks and behaves |
+|---|---|
+| **Cel** | Always shown frame by frame, at every zoom level |
+| **Frame group** | Shows as one clip when zoomed out and moves as one. Its cels appear as you zoom in. It holds only cels, on one layer. If you group anything else, the app offers to make a scene |
+| **Scene** | Shown as a clip. Kept in the library, and editing it changes every instance. It loops when stretched past its length, with the loop point marked. Double-click to edit it in place with everything around it faded, or open it in its own timeline |
+| **Video clip** | Always shown as a clip. Can be split, or broken into frames: cels you can draw on |
+| **Sound** | Always shown as a clip, with its waveform. Can be split at any frame, or between frames |
+| **Image** | A clip that lasts as long as you stretch it |
+
+Rules:
+
+- **Any layer can hold anything**, but plays one item at a time, except during a transition. Music and a drawing at the same moment need two layers.
+- **Layers can be hidden**, which turns off both their picture and their audio.
+- **Transitions** join neighboring items of any kind, including scenes, by overlapping them.
+- **A video's audio arrives as sounds on their own layer or layers**, linked to the picture. While linked, they move and split together. Unlink them and each edits like any other clip.
+- **Any items on different layers can be linked** so they move together. Linking cels turns them into a frame group. If a link includes cels, it moves in whole frames, and off-grid clips keep their offset.
+- **Drawings always sit on frames.** Clips can go off-grid.
+- **Snapping** pulls to frames, the playhead and the edges of other items, including off-grid ones. Hold a key to ignore it.
+- **Dragging an edge:** on cels, holds the last drawing longer. On clips, trims. A separate stretch tool changes speed.
+- **Dropping one item on another overwrites what's under it.** Holding a key inserts it instead, moving later items along.
+- **Effects go on an item or a whole layer.** An effect that doesn't apply does nothing.
+- **When a video's frame rate differs from the project's**, the app offers to convert the video or the project.
+- **Changing the project's frame rate keeps everything at the same moment.** Cels move to the nearest new frame.
+
+### The window
+
+Tools on the left, stage in the middle, properties and media on the right, timeline along the bottom. It has dark and light modes and resizable panels. Panels you can rearrange freely, as in ModuNote and Photoshop, come later.
+
+The stage can fill the whole screen. When a scene is too heavy to play smoothly, a **preview** makes a quick, lower-quality render of it to watch.
+
+### Export
+
+| Format | Prototype | Notes |
+|---|---|---|
+| MP4 | Yes | H.264 and AAC, for YouTube |
+| SWF | Yes | Drawings, scenes, motion tweens and audio |
+| PNG, JPG | Yes | The current picture |
+| GIF, MOV | Next | MOV and QuickTime are the same format |
+
+**Hidden layers.** An export setting decides whether they're included. They're left out by default.
+
+**SWF and video.** SWF only supports very old video formats. The app offers to turn video into picture frames during export, and warns that the timing may be off if the frame rates don't line up. Effects SWF can't do are baked into pictures, and audio effects are baked into the soundtrack. All of this happens in the export only. **The project is never changed.**
+
+## 4. How it's built
+
+### Libraries
+
+| Job | Choice | Status |
+|---|---|---|
+| Interface | egui | Works on your Mac |
+| GPU | wgpu | Works on your Mac |
+| Vector drawing | Vello (compute version) | Fastest tested. Its developers call it experimental |
+| Flash-style drawing | AniCraft's geometry code | Free to reuse. Not yet tried in our app |
+| Video, audio and `.fla` files | craft-libs, from the same team | Builds on your Mac. Not yet tested on real files |
+| Audio effects | craft-libs `audio-dsp` | Not yet tried |
+| Audio output | cpal | Not yet tried |
+| Pen pressure | craft-libs `tablet` | Not yet tried |
+| SWF writing | Ruffle's `swf` | Works. Output matched in Ruffle |
+| Project file | SQLite | Not yet tried |
+
+craft-libs is young and changes daily, so we lock it to one exact version and update on purpose.
+
+### Parts
+
+| Part | Job | Must never |
+|---|---|---|
+| `engine` | The document, timeline, undo, commands, settings | Know about windows or the GPU |
+| `render` | Turns a moment in time into a picture | Change the document |
+| `media` | Reads video and audio, plays audio | Know about the interface |
+| `export` | MP4, SWF, PNG, JPG | Change the document |
+| `app` | The window, panels and tools | Hold any project data of its own |
+
+### The rules that matter
+
+1. **One question drives everything:** what does the project look like and sound like at time T? The stage, playback and every export use the same answer.
+2. **Time is a whole number**, never decimal seconds. We use 254,016,000,000 ticks per second, as craft-libs does. It divides evenly into every common frame rate and audio rate. Cels are also locked to whole frames.
+3. **Audio keeps the time.** During playback the picture follows the audio, and drops a frame if it falls behind.
+4. **Every change is a named command.** Undo, shortcuts, menus and later scripting all use the same list. One drag is one undo step.
+5. **Undo keeps snapshots that share unchanged parts**, not full copies.
+6. **Decoded video has a fixed memory budget.** FilmCraft once used 12 GB on twelve clips by skipping this.
+7. **Work is never lost.** The app autosaves constantly and offers recovery after a crash.
+
+### The document
+
+```
+Project
+├─ frame rate, stage size, palette, settings
+├─ library
+│  ├─ scenes, each with a timeline
+│  └─ media
+└─ main timeline
+   └─ layers, each with effects, and able to be hidden or frozen
+      └─ items, each with a start, a length, effects and an optional link
+         ├─ cel:         a drawing held for N frames, with an optional tween
+         ├─ frame group: cels that move together
+         ├─ instance:    which scene it shows
+         └─ clip:        which media it plays, and where to start in it
+```
+
+Scene timelines have the same layers and items as the main timeline. A scene can't contain itself, directly or through another scene.
+
+Media files are referred to, not copied into the project file.
+
+**Settings** follow ModuNote's design: each is declared once in a single list, the settings screen is built from that list, and a project's value overrides yours, which overrides the default.
+
+### Designed in now, built later
+
+| Later idea | What the prototype does about it |
+|---|---|
+| Colors that update everywhere | A shape colored with a locked swatch stores which swatch, not just the color |
+| Pixel brushes, pixel animation, image editing | A drawing is either vector or pixel. Only vector tools ship |
+| Post-processing, chroma key | Every item and layer passes through a chain of GPU effects |
+| Freezing | Any layer, or part of one, can be rendered on its own and stored |
+| Particles, physics | Simulations can be saved as frames, so scrubbing and exports always match |
+| Plugins, community brushes and effects | Tools, effects and commands live in registries that add-ons can join |
+| 3D | Positions can gain depth without breaking old files |
+| All of these | The project file carries a version number and upgrades older files |
+
+## 5. Prototype milestones
+
+Each ends with something you can try. **We stop and talk if a pass mark fails.**
+
+### M0. Prove the risky parts
+
+Throwaway tests, before anything is built on them.
+
+- [ ] Play a real 1080p phone or camera video with sound for five minutes
+- [ ] Jump around inside it
+- [ ] Draw vector shapes over it with Vello, including a mask and a blur
+- [ ] Pull AniCraft's geometry code into our own project
+
+**Pass:** 1080p plays at full speed, audio and picture stay within one frame of each other, and jumping feels immediate.
+
+**If it fails:** use the system's own video decoders, or FFmpeg as an LGPL library. If Vello can't do masks or effects, use Vello GPU, which is slower but did draw masks correctly.
+
+### M1. Window, timeline and saving
+
+- [ ] The window layout, in dark and light
+- [ ] Layers and cels: add, move, resize, delete, group and ungroup
+- [ ] Hide layers
+- [ ] Playback, scrubbing and full screen
+- [ ] Commands, undo, settings
+- [ ] Save, open, autosave and crash recovery
+
+**Pass:** force-quitting the app loses no more than a few seconds of work.
+
+### M2. Drawing and animation
+
+- [ ] Select, brush, eraser, line, rectangle, oval, paint bucket
+- [ ] Shapes that merge and cut, with swatches and locked swatches
+- [ ] Pressure from Wacom and Huion tablets
+- [ ] Onion skin
+- [ ] Scenes: make one from a selection, place it, loop it, nest it, and open it in place or in its own timeline
+- [ ] Motion tweens
+
+**Pass:** you can animate a bouncing ball and a simple walk cycle, and it feels good to draw with. This is also where we judge egui.
+
+### M3. Video and audio
+
+- [ ] Import video, audio and images
+- [ ] Split, trim, move, stretch, overwrite and insert
+- [ ] Off-grid clips, with snapping to frames and other items
+- [ ] Linking and unlinking any items
+- [ ] Breaking video into frames
+- [ ] Waveforms, volume curves, audio while scrubbing
+- [ ] Voice recording
+- [ ] The offer to convert mismatched frame rates
+
+**Pass:** you can cut together a two-minute video with music and a voice track.
+
+### M4. Effects and titles
+
+- [ ] On items and layers: position, scale, rotation, opacity, blur, basic color
+- [ ] A few post-processing effects, such as glow, grain and vignette
+- [ ] Audio: volume, pan, fades, EQ, compressor, reverb
+- [ ] Basic text for titles
+- [ ] Transitions between any two items, starting with a crossfade
+
+**Pass:** effects play back in real time on a 1080p project.
+
+### M5. Export
+
+- [ ] MP4
+- [ ] SWF, with its warnings and picture-frame option
+- [ ] PNG and JPG of the current picture
+- [ ] The setting for hidden layers
+- [ ] Quick previews of a scene or project
+
+**Pass:** the MP4 uploads to YouTube, the SWF matches the stage in Ruffle, and you complete the full demo from section 1.
+
+### M6. Friends try it
+
+- [ ] A Windows build that works properly
+- [ ] Wacom and Huion tested on Windows
+- [ ] A few animators make something short, and we collect what annoyed them
+
+**Decide here:** keep egui or replace it, and what version 1 needs.
+
+### If it gets too big
+
+Cut in this order: post-processing effects, voice recording, inserting, the paint bucket's finer options. **Never cut** drawing over video, audio sync, saving or MP4 export.
+
+## 6. Testing
+
+- **Picture tests:** draw known frames and compare them with saved images.
+- **SWF tests:** play each export in Ruffle and compare it with our own drawing. This already worked in an early test, with differences only along shape edges.
+- **Sync test:** a video with a flash and a beep, to measure drift.
+- **File tests:** save, reopen and compare. Every older file version must still open.
+- **Builds for all three systems.** Automatic builds on GitHub can cost money for private repos, so we'll agree on that before turning them on.
+
+## 7. After the prototype
+
+| Order | What |
+|---|---|
+| 1 | Freezing, `.fla` import, shape tweens, pen tool, GIF and MOV |
+| 2 | Live keyframing: record an object's movement while the timeline plays. Lip sync |
+| 3 | Bones |
+| 4 | Physics, saved as keyframes you can edit |
+| 5 | Infographic tools |
+| 6 | Scripting ("neo ActionScript") |
+| 7 | 3D models, and streaming Blender in as a layer |
+
+**Not yet placed in that order:**
+
+- Pixel brushes, pixel animation and basic image editing
+- Chroma key and a full post-processing system
+- Particles
+- Premade effect generators
+- Community assets, effects, brushes and plugins
+- Rearrangeable panels and appearance settings
+- A "collect everything" option for sharing projects
+
+We'll place these after M6, using what your friends ask for.
+
+## 8. Risks
+
+| Risk | What we do about it |
+|---|---|
+| **It's two big apps in one** | Keep both halves basic until M6. Use the cut list |
+| **Video playback in Rust is untested** | M0 comes first and has fallbacks |
+| **craft-libs or Vello changes or breaks** | Lock versions, and keep each behind our own small interface |
+| **AniCraft's team also makes FilmCraft, a video editor** | They could combine the two. Our answer is one timeline and better audio, tested early with real animators |
+| **egui feels limiting** | The interface holds no project data, so it can be replaced |
+| **Quick code becomes permanent** | Review what to keep and what to rewrite after M6 |
+
+## 9. Decide later
+
+- How it makes money, and whether any of it becomes open source
+- The final name, with a trademark search first
+- **H.264 licensing.** A video encoder being free code doesn't include the patent rights. Using the encoders built into macOS and Windows may help. Ask a lawyer before release
+- How community content is shared, and whether creators can sell it
+
+## 10. Decision log
+
+| Decision | Why |
+|---|---|
+| Native Rust, not Electron or Tauri | Fastest option, with no boundary to pass video frames across |
+| Start fresh instead of extending AniCraft | A video editor at heart, not a Flash copy |
+| Video and animation share the same timeline | Nobody has to learn two, and drawing over video needs no special mode |
+| Any layer holds anything | Creative freedom. A mismatched effect simply does nothing |
+| Loose cels always show frame by frame | What you see matches what the thing is. Grouping is how you opt in to clips |
+| Scenes replace Flash's symbols and its scenes | They were the same idea twice: a timeline you can place. Flash also split symbols into three types, which confused people |
+| Vello over Vello GPU | About 3.7 times faster at 1,000 moving shapes, and 6 times at 10,000 |
+| Freezing waits until after the prototype | Quick previews cover heavy scenes until then |
