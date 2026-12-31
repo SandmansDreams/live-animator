@@ -258,5 +258,5 @@ pub fn save(path: &Path, values: &Values) -> std::io::Result<()> {
     }
     let part = path.with_extension("part");
     std::fs::write(&part, serde_json::to_vec_pretty(values)?)?;
-    std::fs::rename(part, path)
+    crate::file::swap(&part, path)
 }

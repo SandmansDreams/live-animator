@@ -157,11 +157,24 @@ pub fn open(path: &Path) -> Result<Project, Error> {
 /// partway, the old file is untouched.
 pub fn save(project: &Project, path: &Path) -> Result<(), Error> {
     let part = beside(path);
-    let result = write_whole(project, &part).and_then(|()| Ok(std::fs::rename(&part, path)?));
+    let result = write_whole(project, &part).and_then(|()| Ok(swap(&part, path)?));
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     result
+}
+
+/// Puts a finished file in place of another. On Windows a virus scanner often holds on to a new
+/// file for a moment, so this tries a few times.
+pub fn swap(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        tries -= 1;
+        match std::fs::rename(from, to) {
+            Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(50)),
+            done => return done,
+        }
+    }
 }
 
 fn beside(path: &Path) -> PathBuf {
@@ -173,6 +186,7 @@ fn write_whole(project: &Project, part: &Path) -> Result<(), Error> {
     let mut store = Store::create(part)?;
     store.write(project)?;
     store.db.close().map_err(|(_, e)| Error::from(e))?;
-    std::fs::File::open(part)?.sync_all()?;
+    // Windows only lets go of what it's holding back for a file that's open for writing.
+    std::fs::OpenOptions::new().write(true).open(part)?.sync_all()?;
     Ok(())
 }

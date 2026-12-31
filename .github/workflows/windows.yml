@@ -22,51 +22,52 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  test:
+  # All in one job, because building the libraries takes most of the time and this does it once.
+  windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: windows-test-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --workspace --no-run
-      # Keeps going after a failure, so one run shows everything that's wrong.
-      - run: cargo test --workspace --no-fail-fast
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: Test pictures
-          path: target/pictures
-          if-no-files-found: ignore
-          retention-days: 7
-
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: windows-build-${{ hashFiles('Cargo.lock') }}
+          key: windows-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: windows-release-
       - run: echo "LIVE_ANIMATOR_BUILD=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - run: cargo build --release -p live-animator --bin live-animator --example samples
       - run: python tools/package.py target/release/live-animator.exe target/release/examples/samples.exe x86_64-pc-windows-msvc out
+      # Before the tests, so there's something to try even if one of them fails.
       - uses: actions/upload-artifact@v7
         with:
           name: Live Animator for Windows
           path: out
           if-no-files-found: error
           retention-days: 30
+      - run: cargo test --release --workspace --no-run
+        if: ${{ !cancelled() }}
+      # Keeps going after a failure, so one run shows everything that's wrong.
+      - run: cargo test --release --workspace --no-fail-fast
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+      # Otherwise a run that fails would leave nothing for the next one to build on.
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: Test pictures
+          path: target/pictures
+          if-no-files-found: ignore
+          retention-days: 7

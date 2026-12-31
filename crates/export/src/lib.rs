@@ -114,7 +114,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<(), Stopped> {
         What::Swf { video } => swf_file::write(&mut reel, video, count, &part.0, progress)?,
         What::Picture { at, size } => picture(&mut reel, at, size, &job.to, &part.0)?,
     }
-    std::fs::rename(&part.0, &job.to).map_err(unwritten)
+    engine::file::swap(&part.0, &job.to).map_err(unwritten)
 }
 
 fn picture(reel: &mut Reel, at: Tick, size: (u32, u32), to: &Path, part: &Path) -> Result<(), Stopped> {
