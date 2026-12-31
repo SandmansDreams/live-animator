@@ -356,3 +356,24 @@ fn a_crossfade_keeps_the_loudness() {
         assert!((loud - 1.0).abs() < 0.06, "{at}: {loud}");
     }
 }
+
+#[test]
+fn files_are_found_after_their_folder_moves_to_another_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("From a friend");
+    std::fs::create_dir_all(folder.join("Sounds/Loud")).unwrap();
+    for f in ["splash.wav", "Sounds/splash.wav", "Sounds/Loud/bang.wav"] {
+        std::fs::write(folder.join(f), f).unwrap();
+    }
+    let found = |path: &str| media::find(std::path::Path::new(path), Some(&folder));
+    // From a Mac and from Windows, with one name in two places.
+    assert_eq!(found("/Users/someone/Film/Sounds/splash.wav"), folder.join("Sounds").join("splash.wav"));
+    assert_eq!(found(r"C:\Users\someone\Film\Sounds\Loud\bang.wav"), folder.join("Sounds").join("Loud").join("bang.wav"));
+    assert_eq!(found("/Users/someone/Desktop/splash.wav"), folder.join("splash.wav"));
+    // Never outside the project's folder.
+    std::fs::write(dir.path().join("secret.wav"), "").unwrap();
+    assert_eq!(found("/x/../secret.wav"), std::path::Path::new("/x/../secret.wav"));
+    // One that's still where it was stays there.
+    let here = folder.join("splash.wav");
+    assert_eq!(media::find(&here, Some(dir.path())), here);
+}

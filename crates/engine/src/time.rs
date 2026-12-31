@@ -65,6 +65,10 @@ impl Rate {
     pub fn whole(fps: u32) -> Option<Rate> {
         Rate::new(fps, 1)
     }
+    /// Frames, and how many seconds they take.
+    pub fn parts(self) -> (u32, u32) {
+        (self.num, self.den)
+    }
     pub fn fps(self) -> f64 {
         f64::from(self.num) / f64::from(self.den)
     }

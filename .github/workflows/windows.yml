@@ -1,0 +1,72 @@
+# Builds and tests the app on Windows. Each run leaves a folder to send to testers, under
+# "Artifacts" on the run's page.
+name: Windows
+
+on:
+  push:
+    branches: [rust-prototype]
+    paths: ["crates/**", "docs/testers/**", "tools/**", "Cargo.*", ".cargo/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+# A newer push replaces a run that isn't finished. Windows minutes cost more than Linux ones.
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RUST: "1.101.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-test-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --workspace --no-run
+      # Keeps going after a failure, so one run shows everything that's wrong.
+      - run: cargo test --workspace --no-fail-fast
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Test pictures
+          path: target/pictures
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-build-${{ hashFiles('Cargo.lock') }}
+      - run: echo "LIVE_ANIMATOR_BUILD=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - run: cargo build --release -p live-animator --bin live-animator --example samples
+      - run: python tools/package.py target/release/live-animator.exe target/release/examples/samples.exe x86_64-pc-windows-msvc out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Live Animator for Windows
+          path: out
+          if-no-files-found: error
+          retention-days: 30

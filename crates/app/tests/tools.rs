@@ -2,7 +2,7 @@
 
 mod kit;
 
-use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, vec2};
+use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, vec2};
 use egui_kittest::kittest::Queryable;
 use engine::art;
 use engine::{Color, Command, Ease, Paint, Shape, evaluate};
@@ -507,4 +507,32 @@ fn curves_flow_and_join_under_the_pointer() {
     }
     println!("joined at {} of {tries}: {joined:?}", joined.len());
     assert!((4..tries / 2).contains(&joined.len()), "{joined:?}");
+}
+
+#[test]
+fn a_pen_on_windows_draws_separate_strokes_and_drags_cels() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::B);
+    for y in [300.0, 700.0] {
+        let points: Vec<Pos2> = (0..8).map(|n| on_stage(&w, 400.0 + n as f32 * 60.0, y)).collect();
+        pen(&mut w, &points);
+        w.state_mut().finish_merging();
+        w.run_steps(5);
+    }
+    assert_eq!(shapes(&w).len(), 2, "each stroke is a shape of its own");
+    key(&mut w, CMD, Key::Z);
+    assert_eq!(shapes(&w).len(), 1, "and one step to undo");
+
+    // A tap presses buttons, and a drag moves the end of the cel.
+    let brush = find(&w, "Eraser").center();
+    pen(&mut w, &[brush]);
+    assert_eq!(w.state().tool, Tool::Eraser);
+    let edge = find(&w, "Cel on Layer 1, frame 1, 1 long").right_center() - vec2(1.0, 0.0);
+    pen(&mut w, &[edge, edge + vec2(FRAME * 2.0, 0.0), edge + vec2(FRAME * 5.0, 0.0)]);
+    assert_eq!(spans(&w, 0), [(0, 6)]);
+    // Nothing is still being dragged.
+    let ruler = find(&w, "Ruler").left_center() + vec2(5.0, 0.0);
+    pen(&mut w, &[ruler, ruler + vec2(FRAME * 3.0, 0.0)]);
+    assert_eq!((w.state().frame(), spans(&w, 0)), (3, vec![(0, 6)]));
 }

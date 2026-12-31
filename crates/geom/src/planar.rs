@@ -492,6 +492,16 @@ fn coincide(a: &Seg, b: &Seg, ends: &[(f64, f64)]) -> bool {
     (1..=5).all(|k| nearest(&b.c, b.line, eval(&a.c, lo + (hi - lo) * f64::from(k) / 6.0)).1 < TOL)
 }
 
+/// The parameter of a flat curve at a fraction of the way along its chord. A curve can be straight
+/// and still not run evenly from one end to the other, depending on where its handles are.
+fn on_curve(c: &Cubic, along: f64) -> f64 {
+    let even = |p: P, k: f64| p.dist(c[0].lerp(c[3], k)) <= FLAT;
+    if even(c[1], 1.0 / 3.0) && even(c[2], 2.0 / 3.0) {
+        return along;
+    }
+    nearest(c, false, c[0].lerp(c[3], along)).0
+}
+
 /// Crossings by recursive subdivision (bounding boxes, then chords once both are flat).
 fn cross(a: &Cubic, ra: (f64, f64), b: &Cubic, rb: (f64, f64), depth: u32, budget: &mut u32, out: &mut Vec<(f64, f64)>) {
     if *budget == 0 || !boxes_meet(bbox(a), bbox(b), FLAT) {
@@ -501,6 +511,7 @@ fn cross(a: &Cubic, ra: (f64, f64), b: &Cubic, rb: (f64, f64), depth: u32, budge
     let (fa, fb) = (flatness(a) <= FLAT, flatness(b) <= FLAT);
     if (fa && fb) || depth >= 48 {
         if let Some((s, t)) = seg_seg(a[0], a[3], b[0], b[3]) {
+            let (s, t) = (on_curve(a, s), on_curve(b, t));
             out.push((ra.0 + s * (ra.1 - ra.0), rb.0 + t * (rb.1 - rb.0)));
         }
         return;

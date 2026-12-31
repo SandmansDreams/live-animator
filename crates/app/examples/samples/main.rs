@@ -1,6 +1,9 @@
 //! Makes a sample project for each milestone, to open in the app and try things on.
 //!
-//! `cargo run --release --example samples -- <folder with the video, songs and pictures> <where to put them>`
+//! `cargo run --release --example samples -- <folder with the video, songs and pictures> <where to put them> [M5]`
+
+mod moon;
+mod tune;
 
 use engine::effects::What;
 use engine::title::{Title, Words};
@@ -24,7 +27,19 @@ fn main() {
         std::process::exit(1);
     };
     std::fs::create_dir_all(&to).unwrap();
-    for (name, project) in [("M1 Timeline", timeline()), ("M2 Drawing", drawing()), ("M3 Video and audio", video(&from)), ("M4 Effects and titles", effects(&from))] {
+    let sounds = to.join("The Moon Slipped sounds");
+    tune::save(&sounds);
+    // One can be made by itself, which doesn't need the files.
+    let only = args.next().map(|n| n.to_string_lossy().into_owned());
+    let all: [(&str, &dyn Fn() -> Project); 5] = [
+        ("M1 Timeline", &timeline),
+        ("M2 Drawing", &drawing),
+        ("M3 Video and audio", &|| video(&from)),
+        ("M4 Effects and titles", &|| effects(&from)),
+        ("M5 The Moon Slipped", &|| moon::film(&sounds)),
+    ];
+    for (name, make) in all.into_iter().filter(|(name, _)| only.as_ref().is_none_or(|o| name.starts_with(o))) {
+        let project = make();
         let path = to.join(format!("{name}.live"));
         file::save(&project, &path).unwrap();
         assert_eq!(file::open(&path).unwrap(), project, "{name} came back different");

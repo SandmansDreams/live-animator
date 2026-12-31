@@ -260,3 +260,31 @@ fn the_bucket_crosses_gaps_reliably() {
     println!("filled {filled} of 60, {leaked} leaked, slowest {slowest:.0} ms");
     assert!(filled >= 57 && leaked == 0, "filled {filled} of 60, {leaked} leaked");
 }
+
+/// A straight line can be stored as a curve whose handles aren't spread evenly. It used to be cut in
+/// the wrong place, and lose everything past the shape it crossed.
+#[test]
+fn a_straight_curve_keeps_both_ends_when_something_covers_its_middle() {
+    let ink = Paint::Color(Color([1, 2, 3, 255]));
+    let dot = Paint::Color(Color([200, 2, 3, 255]));
+    let v = Vec2::new;
+    for turn in 0..48 {
+        for uneven in [0.1, 0.3, 0.62, 0.9] {
+            let a = turn as f32 * std::f32::consts::TAU / 48.0 + 0.01;
+            let way = v(a.cos(), a.sin());
+            let mut line = Path::new();
+            line.move_to(way * -50.0).quad_to(way * (-50.0 + 300.0 * uneven), way * 250.0);
+            let shapes = [Shape::line(line, ink, 8.0), Shape::fill(Path::ellipse(0.0, 0.0, 14.0, 14.0), dot)];
+            let merged = engine::art::add(&[], &shapes).0;
+            let mut ends: Vec<f32> = Vec::new();
+            for s in merged.iter().filter(|s| s.width.is_some()) {
+                let points = s.path.flatten(&geom::Affine::IDENTITY, 0.05);
+                let points: Vec<Vec2> = points.iter().flat_map(|p| p.points.clone()).collect();
+                ends.extend([points[0].dot(way), points[points.len() - 1].dot(way)]);
+            }
+            ends.sort_by(f32::total_cmp);
+            let near = ends.len() == 4 && ends.iter().zip([-50.0, -14.0, 14.0, 250.0]).all(|(a, b)| (a - b).abs() < 0.5);
+            assert!(near, "turned {turn}, handle at {uneven}: {ends:?}");
+        }
+    }
+}

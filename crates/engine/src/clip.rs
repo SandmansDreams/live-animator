@@ -128,7 +128,7 @@ impl Still {
 impl Media {
     /// A moment safely inside the picture that starts around `t`. Files store times rounded, some
     /// by most of a millisecond, so asking for a picture's exact start could get the one before.
-    pub(crate) fn inside_picture(&self, t: Tick) -> Tick {
+    pub fn inside_picture(&self, t: Tick) -> Tick {
         match (self.kind, self.rate) {
             (MediaKind::Video, Some(rate)) => {
                 // Past either end, the first or last picture stays.

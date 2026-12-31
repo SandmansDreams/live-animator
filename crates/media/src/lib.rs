@@ -112,13 +112,26 @@ pub struct Pool {
     wake: Wake,
 }
 
+/// Where a file is now. One that has moved along with the project's folder, maybe to another
+/// computer, is looked for next to the project and in the folders beside it.
+pub fn find(path: &Path, folder: Option<&Path>) -> PathBuf {
+    if path.exists() {
+        return path.to_owned();
+    }
+    let Some(folder) = folder else { return path.to_owned() };
+    // The path may come from another kind of computer, so its parts are split up by hand.
+    let text = path.to_string_lossy();
+    let parts: Vec<&str> = text.split(['/', '\\']).filter(|p| !p.is_empty() && *p != "." && *p != ".." && !p.ends_with(':')).collect();
+    // As many of its folders as still match, so the closest match wins.
+    (0..parts.len()).map(|n| parts[n..].iter().fold(folder.to_owned(), |at, p| at.join(p))).find(|p| p.is_file()).unwrap_or_else(|| path.to_owned())
+}
+
 impl Pool {
     pub fn new(wake: Wake) -> Pool {
         Pool { entries: Arc::default(), wake }
     }
 
-    /// Opens whatever a project needs that isn't open yet. A file that has moved together with
-    /// the project is found next to it.
+    /// Opens whatever a project needs that isn't open yet, from wherever [`find`] says it is.
     pub fn sync(&self, media: &[Arc<Media>], project: Option<&Path>) {
         let mut entries = lock(&self.entries.0);
         for m in media {
@@ -127,9 +140,9 @@ impl Pool {
             }
             entries.insert(m.id, Entry { path: m.path.clone(), state: State::Opening });
             let (me, id, path) = (self.clone(), m.id, m.path.clone());
-            let beside = project.and_then(|p| Some(p.parent()?.join(path.file_name()?)));
+            let folder = project.and_then(Path::parent).map(Path::to_owned);
             std::thread::spawn(move || {
-                let real = if path.exists() { path.clone() } else { beside.filter(|b| b.exists()).unwrap_or_else(|| path.clone()) };
+                let real = find(&path, folder.as_deref());
                 let state = open(&real).map_or_else(State::Missing, State::Ready);
                 me.settle(id, &path, state);
             });
@@ -145,6 +158,10 @@ impl Pool {
     pub fn add(&self, media: &Media, source: SharedSource) {
         lock(&self.entries.0).insert(media.id, Entry { path: media.path.clone(), state: State::Ready(source) });
         self.entries.1.notify_all();
+    }
+
+    pub fn forget(&self, id: Id) {
+        lock(&self.entries.0).remove(&id);
     }
 
     fn settle(&self, id: Id, path: &Path, state: State) {

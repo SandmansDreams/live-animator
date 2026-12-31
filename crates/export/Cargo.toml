@@ -1,0 +1,29 @@
+[package]
+name = "export"
+description = "Turns a project into MP4, SWF, PNG and JPG files. Never changes the project"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+geom.workspace = true
+media.workspace = true
+render.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+flate2 = "1"
+# Turns curves into the simpler kind that SWF has. The same version that Vello uses.
+kurbo = "0.13"
+# Writing SWF. From Ruffle; see THIRD_PARTY.md.
+swf = { version = "0.5", default-features = false, features = ["flate2"] }
+# Encoding video and audio, and writing MP4. Locked to the commits that `media` uses.
+filmcraft-export = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-isobmff = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f", default-features = false, features = ["aac-encode", "mp3-encode"] }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f", features = ["h264-encode"] }
+
+[dev-dependencies]
+tempfile = "3"
+filmcraft-media = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }

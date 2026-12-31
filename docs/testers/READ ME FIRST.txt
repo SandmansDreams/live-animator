@@ -1,0 +1,84 @@
+LIVE ANIMATOR: AN EARLY TEST VERSION
+
+Thanks for trying this. It's a video editor with a Flash-style animation
+studio inside. It's a prototype: rough, unfinished, and yours to break.
+
+
+STARTING IT
+
+1. Unzip the whole folder first. Don't run it from inside the zip.
+2. Open "Live Animator.exe".
+3. Windows will probably say it "protected your PC", because the app isn't
+   signed yet. Click "More info", then "Run anyway". Only do this if you got
+   the folder straight from the person who asked you to test it.
+
+It needs 64-bit Windows 10 or 11 and a reasonably recent graphics driver.
+There's nothing to install. To remove it, delete the folder.
+
+
+WHAT TO DO
+
+Make something short, 10 seconds or so. Anything you like: a bouncing ball,
+a doodle over a video, a talking blob. Then export it.
+
+That's all. Please don't ask how things work before you've tried them.
+Where you get stuck is the most useful thing you can tell us.
+
+
+FINDING YOUR WAY AROUND
+
+  B, E             Brush, eraser
+  V                Select and move
+  R, O, L          Rectangle, oval, line
+  G, I, T          Paint bucket, eyedropper, text
+  N, D             New blank cel, copy of this cel
+  M                Turn what's selected into a motion tween
+  Enter            Go into the selected scene
+  Space            Play or pause
+  Shift+O          Onion skin
+  Ctrl+I           Import a video, sound or picture. You can also drop
+                   files onto the window
+  Ctrl+Z           Undo
+  Ctrl+Enter       Quick preview
+  Ctrl+E           Export
+
+A "cel" is one drawing on the timeline. A "scene" is like a symbol in Flash:
+a piece with its own timeline that you can use again and again.
+
+The Samples folder has three finished projects to open and take apart.
+
+
+IF YOU HAVE A TABLET
+
+Wacom and Huion tablets have never been tested on Windows. Please try:
+
+  - Does a light touch make a thin line, and a hard one a thick line?
+  - Does each stroke stay separate, and start where the pen touched?
+  - Does the eraser end erase, if your pen has one?
+
+If pressure doesn't work, look for "Windows Ink" in your tablet's own
+settings and turn it on, then restart the app.
+
+
+IF IT GOES WRONG
+
+Your work is saved in the background every few seconds. If the app closes by
+itself, open it again and it will offer to bring your work back.
+
+Please send us the log file. In the app, choose Help > Show Log File. If the
+app won't open, paste this into the address bar of a folder window:
+
+  %APPDATA%\Live Animator\data
+
+The log has the app's version, your graphics card and any errors. It can
+include the names of files and folders. Nothing is ever sent by itself.
+
+
+BEFORE YOU SEND A PROJECT BACK
+
+A project remembers where your videos and sounds are, but doesn't contain
+them. Keep them in the same folder as the project, or in a folder next to it,
+and send the whole folder.
+
+
+Then fill in "What annoyed you.txt" and send it back.

@@ -71,6 +71,7 @@ impl App {
                     // It keeps trying, so keep looking.
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
+                self.export_status(ui);
                 if let Some(text) = self.import_status() {
                     ui.label(text);
                 }

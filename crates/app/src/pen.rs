@@ -43,9 +43,9 @@ impl Pen {
         Pen {
             heard,
             #[cfg(target_os = "macos")]
-            _listener: craft_tablet::macos::Monitor::install(hear).ok(),
+            _listener: craft_tablet::macos::Monitor::install(hear).map_err(|e| crate::log::add(&format!("Pen pressure isn't available: {e:?}"))).ok(),
             #[cfg(windows)]
-            _listener: craft_tablet::windows_ink::Monitor::install_with(hear).ok(),
+            _listener: craft_tablet::windows_ink::Monitor::install_with(hear).map_err(|e| crate::log::add(&format!("Pen pressure isn't available: {e:?}"))).ok(),
         }
     }
 

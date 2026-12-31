@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 engine.workspace = true
+export.workspace = true
 render.workspace = true
 media.workspace = true
 geom.workspace = true
@@ -21,6 +22,9 @@ craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "a69b65c
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGEventSource"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 fastrand = "2"

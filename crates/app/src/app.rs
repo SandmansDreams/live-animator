@@ -3,6 +3,7 @@
 use crate::ask::{Ask, Asking};
 use crate::dialogs::{Dialog, Then};
 use crate::effects::Whose;
+use crate::exporting::{Choice, Exporting, Preview};
 use crate::clipboard::Copied;
 use crate::import::Import;
 use crate::merging::Merging;
@@ -29,6 +30,9 @@ pub struct Folders {
     pub recovery: PathBuf,
     /// For recordings made before the project is saved. After that they go next to it.
     pub recordings: PathBuf,
+    pub previews: PathBuf,
+    /// What went wrong, for sending to whoever can fix it.
+    pub log: PathBuf,
 }
 
 impl Folders {
@@ -37,7 +41,7 @@ impl Folders {
         Folders::inside(&base)
     }
     pub fn inside(base: &Path) -> Folders {
-        Folders { settings: base.join("settings.json"), recovery: base.join("recovery"), recordings: base.join("Recordings") }
+        Folders { settings: base.join("settings.json"), recovery: base.join("recovery"), recordings: base.join("Recordings"), previews: base.join("previews"), log: base.join("Live Animator log.txt") }
     }
 }
 
@@ -67,6 +71,9 @@ pub struct App {
     pub(crate) copied: Option<Copied>,
     pub sources: Sources,
     pub(crate) imports: Vec<Import>,
+    pub(crate) exporting: Option<Exporting>,
+    pub(crate) previewed: Option<Preview>,
+    pub(crate) last_export: Choice,
     /// Where files are being held over the window.
     pub(crate) files_over: Option<Pos2>,
     /// Frame rates the user has said not to change to: the project's, and the video's.
@@ -130,6 +137,10 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, folders: Folders, open: Option<PathBuf>) -> App {
+        if let Some(gpu) = &cc.wgpu_render_state {
+            let card = gpu.adapter.get_info();
+            crate::log::add(&format!("Graphics: {} ({:?}, {:?}) {} {}", card.name, card.device_type, card.backend, card.driver, card.driver_info));
+        }
         let user = settings::load(&folders.settings);
         theme::install(&cc.egui_ctx, &user);
         let editor = Editor::new(blank(&user));
@@ -146,6 +157,9 @@ impl App {
             copied: None,
             sources: Sources::new(&cc.egui_ctx),
             imports: Vec::new(),
+            exporting: None,
+            previewed: None,
+            last_export: Choice::default(),
             files_over: None,
             kept_rates: Vec::new(),
             silent: false,
@@ -351,6 +365,10 @@ impl App {
         (self.picked, self.chosen, self.swatch) = (None, None, None);
         (self.trying, self.drag, self.renaming) = (None, None, None);
         self.kept_rates.clear();
+        if self.exporting.is_some() && self.export_name().is_none() {
+            self.cancel_export();
+        }
+        self.drop_preview();
         self.sources.clear();
         self.sources.sync(&self.editor.project().media, self.editor.path.as_deref());
         self.playhead = Tick::ZERO;
@@ -459,6 +477,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.poll_merging(&ctx);
         self.poll_imports();
+        self.poll_export();
         self.dropped_files(&ctx);
         self.tick(&ctx);
         self.drop_stale_picks();
@@ -468,7 +487,11 @@ impl eframe::App for App {
             self.stop();
             self.finish_merging();
         }
-        if closing && !self.may_close && self.editor.unsaved() {
+        if closing && self.export_name().is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.may_close = false;
+            self.dialog = Some(Dialog::StillExporting);
+        } else if closing && !self.may_close && self.editor.unsaved() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Unsaved(Then::Quit));
         }
@@ -520,6 +543,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.stop();
+        self.cancel_export();
+        self.drop_preview();
         self.finish_merging();
         if self.unsaved_settings {
             self.save_settings();

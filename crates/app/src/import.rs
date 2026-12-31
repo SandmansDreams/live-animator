@@ -299,7 +299,19 @@ fn system_pointer(ctx: &egui::Context) -> Option<Pos2> {
     let zoom = ctx.zoom_factor();
     Some(Pos2::new(at.x as f32 / zoom, at.y as f32 / zoom) - window.min.to_vec2())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn system_pointer(ctx: &egui::Context) -> Option<Pos2> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: it only writes to `at`, which outlives the call.
+    if unsafe { GetCursorPos(&mut at) } == 0 {
+        return None;
+    }
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    let each = ctx.pixels_per_point();
+    Some(Pos2::new(at.x as f32 / each, at.y as f32 / each) - window.min.to_vec2())
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 fn system_pointer(_: &egui::Context) -> Option<Pos2> {
     None
 }

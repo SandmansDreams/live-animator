@@ -1,6 +1,7 @@
 //! Turns a [`Picture`] into pixels with Vello. Never changes the project.
 
 mod effects;
+pub mod studio;
 mod video;
 
 use engine::palette::color_of;
@@ -102,7 +103,8 @@ impl Painter {
         self.effects.begin(&mut self.renderer);
         self.build(picture, &View { size: (width, height), ..*view }, &Gpu { device, queue, find })?;
         let Some(target) = &self.target else { return Ok(()) };
-        let base = view.around.unwrap_or(Color([0, 0, 0, 255]));
+        // With nothing behind the drawings, whatever they don't cover stays see-through.
+        let base = view.around.unwrap_or(Color([0, 0, 0, if picture.background.0[3] == 0 { 0 } else { 255 }]));
         let params = RenderParams { base_color: color(base), width, height, antialiasing_method: AaConfig::Area };
         self.renderer.render_to_texture(device, queue, &self.scene, &target.view, &params).map_err(|e| e.to_string())
     }

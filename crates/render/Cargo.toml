@@ -9,9 +9,9 @@ publish.workspace = true
 engine.workspace = true
 geom.workspace = true
 vello = "0.12"
+pollster = "0.4"
 filmcraft-color = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
 filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
 
 [dev-dependencies]
 filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
-pollster = "0.4"

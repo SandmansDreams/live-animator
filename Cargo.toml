@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 engine = { path = "crates/engine" }
+export = { path = "crates/export" }
 geom = { path = "crates/geom" }
 media = { path = "crates/media" }
 render = { path = "crates/render" }

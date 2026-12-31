@@ -8,7 +8,9 @@ mod clipboard;
 mod clips;
 mod dialogs;
 mod effects;
+mod exporting;
 mod import;
+pub mod log;
 mod menus;
 mod merging;
 mod panels;
@@ -23,5 +25,6 @@ mod titles;
 
 pub use actions::Action;
 pub use app::{App, Folders, Tool};
+pub use exporting::{Choice, Format};
 pub use import::To;
 pub use timeline::Edit;

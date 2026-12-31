@@ -249,7 +249,7 @@ impl App {
             self.drag = Some(Drag::Playhead);
         }
         if matches!(self.drag, Some(Drag::Playhead)) {
-            if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
                 self.scrub_to(m.frame(p.x).floor() as i64);
             }
             if !ui.input(|i| i.pointer.any_down()) {
@@ -618,7 +618,7 @@ impl App {
     fn dragging(&mut self, ui: &Ui, c: &Colors, timeline: &Timeline, m: Map, tracks: Rect) {
         let rate = self.project().rate;
         let Some(drag) = self.drag.take() else { return };
-        let (at, down, keys) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_down(), i.modifiers));
+        let (at, down, keys) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_down(), i.modifiers));
         let Some(at) = at else {
             self.drag = Some(drag);
             return;

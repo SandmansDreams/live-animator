@@ -1,6 +1,7 @@
 //! Questions, problems and the settings screen.
 
 use crate::app::App;
+use crate::exporting::Sheet;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
@@ -22,6 +23,9 @@ pub enum Dialog {
     Unsaved(Then),
     Recover(Vec<Found>),
     Settings,
+    Export(Sheet),
+    /// The app is closing before a file is finished.
+    StillExporting,
     Problem(String),
     /// A video that was just placed has another frame rate than the project.
     Rates { name: String, rate: Rate },
@@ -131,6 +135,35 @@ impl App {
                     self.recover(found.remove(n));
                 } else if !later && !found.is_empty() {
                     self.dialog = Some(Dialog::Recover(found));
+                }
+            }
+            Dialog::Export(mut sheet) => {
+                let r = egui::Modal::new(id).show(ctx, |ui| self.export_ui(ui, &mut sheet));
+                match r.inner {
+                    Some(true) => self.choose_export(sheet.choice),
+                    Some(false) => {}
+                    None if r.should_close() => {}
+                    None => self.dialog = Some(Dialog::Export(sheet)),
+                }
+            }
+            Dialog::StillExporting => {
+                // It may have finished while this was open.
+                let Some(name) = self.export_name() else { return };
+                let r = egui::Modal::new(id).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.heading(format!("{name} isn't finished"));
+                    ui.label("If you quit now, there won't be a file.");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| (ui.button("Keep Going").clicked(), ui.button("Stop and Quit").clicked())).inner
+                });
+                match r.inner {
+                    (_, true) => {
+                        self.cancel_export();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    (true, _) => {}
+                    _ if r.should_close() => {}
+                    _ => self.dialog = Some(Dialog::StillExporting),
                 }
             }
             Dialog::Settings => {

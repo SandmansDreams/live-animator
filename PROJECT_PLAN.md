@@ -104,9 +104,10 @@ The stage can fill the whole screen. When a scene is too heavy to play smoothly,
 | Audio effects | FilmCraft's `audio-dsp`, instead of the one in craft-libs | Works. It came along with FilmCraft's decoding code |
 | Audio output | cpal | Works on your Mac |
 | Text for titles | parley and skrifa | Works on your Mac. Emoji don't show yet |
-| Pen pressure | craft-libs `tablet` | Not yet tried |
+| Pen pressure | craft-libs `tablet` | Built in. Not yet tried with a real tablet |
+| MP4 writing | FilmCraft's exporting code and craft-libs | Works on your Mac, with its hardware encoder. Falls back to a pure Rust one |
 | SWF writing | Ruffle's `swf` | Works. Output matched in Ruffle |
-| Project file | SQLite | Not yet tried |
+| Project file | SQLite | Works |
 
 craft-libs is young and changes daily, so we lock it to one exact version and update on purpose.
 
@@ -240,19 +241,28 @@ Throwaway tests, before anything is built on them.
 
 ### M5. Export
 
-- [ ] MP4
-- [ ] SWF, with its warnings and picture-frame option
-- [ ] PNG and JPG of the current picture
-- [ ] The setting for hidden layers
-- [ ] Quick previews of a scene or project
+- [x] MP4
+- [x] SWF, with its warnings and picture-frame option
+- [x] PNG and JPG of the current picture
+- [x] The setting for hidden layers
+- [x] Quick previews of a scene or project
 
 **Pass:** the MP4 uploads to YouTube, the SWF matches the stage in Ruffle, and you complete the full demo from section 1.
+
+**So far:** the SWF part passed. How the sample film was made is in [The Moon Slipped](docs/the-moon-slipped.md). On 12 frames from each of the five sample projects, fewer than 1 pixel in 2,000 clearly differed between Ruffle and the stage. MP4s open in Apple's own player at the right length, and tests read them back to check that every frame is right and the sound is within 4 ms. A 28-second animated film in 1080p takes about 4 seconds to export, and is 1.3 MB as an SWF. Still for you to do: upload an MP4 to YouTube, and finish the demo with a voice track from a real microphone. In Ruffle the sound runs about 24 ms late, too little to notice. No export has been tried on Windows or Linux.
 
 ### M6. Friends try it
 
 - [ ] A Windows build that works properly
 - [ ] Wacom and Huion tested on Windows
 - [ ] A few animators make something short, and we collect what annoyed them
+
+**So far:** the app and all its tests compile for Windows, but nobody has run it there yet. GitHub can build it, run the tests on a real Windows machine and pack a folder for testers, with the app, three samples, a guide and a feedback form. That starts once this branch is pushed. Before that, these were fixed:
+
+- **Pens on Windows.** Strokes made with a pen would never have been saved. A test now sends what Windows sends.
+- **Dropped files** land where the mouse is.
+- **Shared projects.** Sounds and videos are found again when a project's folder moves to another computer, as long as they moved with it.
+- **Crashes are written down.** Help > Show Log File finds a text file that a tester can send back.
 
 **Decide here:** keep egui or replace it, and what version 1 needs.
 
@@ -325,4 +335,7 @@ We'll place these after M6, using what your friends ask for.
 | Vello over Vello GPU | About 3.7 times faster at 1,000 moving shapes, and 6 times at 10,000 |
 | A crossfade reaches the same way into both items | Neither has to move, and it works on any two that touch. One without enough footage holds its last picture |
 | A title keeps its letters as shapes | It looks the same on a computer without the font |
+| A preview plays on the stage, and any change ends it | It never shows something that's no longer true, and there's no separate window to manage |
+| An SWF bakes only the parts that need it | Everything else stays as drawings, which are smaller and sharp at any size |
+| Testers send a log file themselves | The app never sends anything on its own |
 | Freezing waits until after the prototype | Quick previews cover heavy scenes until then |

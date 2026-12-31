@@ -152,7 +152,8 @@ impl App {
         }
         let (scale, corner) = lie(&mut self.stage);
 
-        let picture = self.picture();
+        let previewing = self.is_previewing();
+        let picture = if previewing { self.preview_picture(self.playhead) } else { None }.unwrap_or_else(|| self.picture());
         let view = if self.full_screen {
             View::whole(size, ((whole.x * scale * px).round() as u32, (whole.y * scale * px).round() as u32))
         } else {
@@ -165,6 +166,9 @@ impl App {
         self.stage.show(frame, picture, view, stills);
         if let Some(t) = self.stage.texture {
             ui.painter().image(t, shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        if previewing && !self.full_screen {
+            ui.painter().text(area.left_top() + vec2(10.0, 8.0), egui::Align2::LEFT_TOP, "Quick preview", egui::FontId::proportional(13.0), c.text);
         }
         if let Some(why) = &self.stage.problem {
             ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, format!("The stage can't be drawn. {why}"), egui::FontId::proportional(14.0), c.text);
@@ -189,10 +193,14 @@ impl App {
     fn stills(&self, picture: &Picture) -> Vec<Option<Arc<VideoFrame>>> {
         let keys = |p: &Picture| -> Vec<Key> { p.drawings.iter().filter_map(|d| d.drawing.still()).map(|s| (s.media, s.at)).collect() };
         let now = keys(picture);
-        if !self.project().media.is_empty() {
+        let previewing = self.is_previewing();
+        if previewing || !self.project().media.is_empty() {
             let rate = self.project().rate;
             let end = self.end().0.max(1);
-            let next = |n| evaluate_in(self.project(), self.which(), engine::Tick((self.playhead + rate.frames(n)).0 % end));
+            let next = |n| {
+                let t = engine::Tick((self.playhead + rate.frames(n)).0 % end);
+                if previewing { self.preview_picture(t) } else { None }.unwrap_or_else(|| evaluate_in(self.project(), self.which(), t))
+            };
             let ahead = if self.playing.is_some() { AHEAD } else { 2 };
             self.sources.frames.want(&now, &(1..=ahead).flat_map(|n| keys(&next(n))).collect::<Vec<_>>());
         }
@@ -210,12 +218,12 @@ impl App {
     }
 
     /// The outermost timeline that still shows, as a place in `inside`.
-    fn first_in_place(&self) -> usize {
+    pub(crate) fn first_in_place(&self) -> usize {
         self.inside.iter().rposition(|i| i.instance.is_none()).map_or(0, |n| n + 1)
     }
 
     /// How the timeline being edited lies on the stage.
-    fn within(&self) -> Affine {
+    pub(crate) fn within(&self) -> Affine {
         (self.first_in_place()..self.inside.len()).fold(Affine::IDENTITY, |at, n| at.mul(&self.placed_in_outer(n)))
     }
 
@@ -343,7 +351,7 @@ impl App {
         let place = |p: Pos2| back.apply(Vec2::new(p.x, p.y));
         let onto = |p: Vec2| crate::select::screen(to_screen.apply(p));
         let scale = to_screen.mean_scale().max(1e-3);
-        let (events, at, keys) = ui.input(|i| (i.events.clone(), i.pointer.latest_pos(), i.modifiers));
+        let (events, at, keys) = ui.input(|i| (i.events.clone(), i.pointer.interact_pos(), i.modifiers));
         let pressures = self.pen.take();
         let pressures = if self.is_on(PRESSURE) { pressures } else { Vec::new() };
         let over = response.contains_pointer();

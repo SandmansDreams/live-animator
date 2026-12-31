@@ -16,6 +16,7 @@ pub enum Action {
     Save,
     SaveAs,
     Import,
+    Export,
     Settings,
     Quit,
     Undo,
@@ -54,6 +55,7 @@ pub enum Action {
     DeleteLayer,
     HideLayer,
     Play,
+    Preview,
     Record,
     PreviousFrame,
     NextFrame,
@@ -65,6 +67,7 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     Fit,
+    ShowLog,
     Tool(Tool),
 }
 
@@ -96,7 +99,7 @@ const fn entry(action: Action, menu: &'static str, name: &'static str, keys: &'s
     Entry { action, menu, name, keys, gap }
 }
 
-pub const MENUS: [&str; 8] = ["File", "Edit", "Tools", "Timeline", "Animate", "Scene", "Playback", "View"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "Tools", "Timeline", "Animate", "Scene", "Playback", "View", "Help"];
 
 pub const ALL: &[Entry] = &[
     entry(Action::New, "File", "New", &[cmd(Key::N)], false),
@@ -104,6 +107,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Save, "File", "Save", &[cmd(Key::S)], true),
     entry(Action::SaveAs, "File", "Save As…", &[cmd_shift(Key::S)], false),
     entry(Action::Import, "File", "Import…", &[cmd(Key::I)], true),
+    entry(Action::Export, "File", "Export…", &[cmd(Key::E)], false),
     entry(Action::Settings, "File", "Settings…", &[cmd(Key::Comma)], true),
     entry(Action::Quit, "File", "Quit", &[cmd(Key::Q)], true),
     entry(Action::Undo, "Edit", "Undo", &[cmd(Key::Z)], false),
@@ -149,6 +153,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),
     entry(Action::Play, "Playback", "Play or Pause", &[key(Key::Space)], false),
+    entry(Action::Preview, "Playback", "Quick Preview", &[cmd(Key::Enter)], false),
     entry(Action::Record, "Playback", "Record Voice", &[shift(Key::R)], false),
     entry(Action::PreviousFrame, "Playback", "Previous Frame", &[key(Key::ArrowLeft), key(Key::Comma)], true),
     entry(Action::NextFrame, "Playback", "Next Frame", &[key(Key::ArrowRight), key(Key::Period)], false),
@@ -162,6 +167,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::ZoomIn, "View", "Zoom Timeline In", &[cmd(Key::Equals), cmd(Key::Plus)], true),
     entry(Action::ZoomOut, "View", "Zoom Timeline Out", &[cmd(Key::Minus)], false),
     entry(Action::Fit, "View", "Fit Timeline", &[cmd(Key::Num0)], false),
+    entry(Action::ShowLog, "Help", "Show Log File", &[], false),
 ];
 
 /// Whether an item is a picture or title that can be turned into drawings.
@@ -239,6 +245,7 @@ impl App {
             Action::Save => self.save(false, None, ctx),
             Action::SaveAs => self.save(true, None, ctx),
             Action::Import => self.choose_files(crate::import::To::Library),
+            Action::Export => self.open_export(),
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::Undo => {
                 if self.editor.undo() {
@@ -333,6 +340,7 @@ impl App {
                     self.play();
                 }
             }
+            Action::Preview => self.preview(),
             Action::Record => self.record(),
             Action::PreviousFrame => self.scrub_to(self.frame() - 1),
             Action::NextFrame => self.scrub_to(self.frame() + 1),
@@ -344,6 +352,11 @@ impl App {
             Action::ZoomIn => self.view.zoom(1.4, None),
             Action::ZoomOut => self.view.zoom(1.0 / 1.4, None),
             Action::Fit => self.view.fit = true,
+            Action::ShowLog => {
+                if let Err(why) = crate::log::show(&self.folders.log) {
+                    self.dialog = Some(Dialog::Problem(format!("The log is at {}, but its folder couldn't be opened. {why}", self.folders.log.display())));
+                }
+            }
             Action::Tool(tool) => (self.tool, self.edit) = (tool, Edit::Move),
         }
     }

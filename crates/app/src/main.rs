@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
-use live_animator::{App, Folders};
+use live_animator::{App, Folders, log};
 
-fn main() -> eframe::Result {
+fn main() {
     let folders = Folders::standard();
+    log::start(&folders.log);
+    let kept = folders.log.clone();
     // A project can be given on the command line.
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
@@ -17,5 +19,14 @@ fn main() -> eframe::Result {
         })),
         ..Default::default()
     };
-    eframe::run_native("Live Animator", options, Box::new(|cc| Ok(Box::new(App::new(cc, folders, file)))))
+    if let Err(why) = eframe::run_native("Live Animator", options, Box::new(|cc| Ok(Box::new(App::new(cc, folders, file))))) {
+        log::add(&format!("It couldn't start: {why}"));
+        // Without a window, this is the only way to say anything.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Live Animator couldn't start")
+            .set_description(format!("{why}\n\nThis is often an out-of-date graphics driver. There's more in the log:\n{}", kept.display()))
+            .show();
+        std::process::exit(1);
+    }
 }

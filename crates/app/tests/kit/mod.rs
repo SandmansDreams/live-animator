@@ -107,6 +107,22 @@ pub fn stroke(w: &mut Window, points: &[(f32, f32)]) {
     w.state_mut().finish_merging();
     w.run_steps(20);
 }
+/// What a pen sends on Windows, where the window library reports it as a touch: nothing while it
+/// hovers, and a pointer that's gone the moment it lifts.
+pub fn pen(w: &mut Window, points: &[Pos2]) {
+    use eframe::egui::{TouchDeviceId, TouchId, TouchPhase};
+    let touch = |phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: Some(0.5) };
+    let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let last = points[points.len() - 1];
+    w.input_mut().events.extend([touch(TouchPhase::Start, points[0]), Event::PointerMoved(points[0]), press(points[0], true)]);
+    w.step();
+    for p in &points[1..] {
+        w.input_mut().events.extend([touch(TouchPhase::Move, *p), Event::PointerMoved(*p)]);
+        w.step();
+    }
+    w.input_mut().events.extend([touch(TouchPhase::End, last), press(last, false), Event::PointerGone]);
+    w.run_steps(3);
+}
 /// Presses something by its name on screen.
 pub fn push(w: &mut Window, label: &str) {
     let at = find(w, label).center();

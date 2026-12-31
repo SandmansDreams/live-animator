@@ -88,6 +88,15 @@ impl Frames {
         keys.iter().all(|k| s.held.contains_key(k) || !matches!(self.pool.state(k.0), crate::State::Opening | crate::State::Ready(_)))
     }
 
+    /// Waits until there's nothing more to wait for. They have to have been asked for.
+    pub fn wait_for(&self, keys: &[Key]) {
+        let mut s = lock(&self.shared.0);
+        let missing = |s: &Inner, k: &Key| !s.held.contains_key(k) && self.pool.source(k.0).is_some();
+        while keys.iter().any(|k| missing(&s, k)) {
+            s = self.shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
     /// Forgets a file's pictures, for when it has been replaced.
     pub fn forget(&self, media: Id) {
         let mut s = lock(&self.shared.0);

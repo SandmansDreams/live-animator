@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::dialogs::Then;
+use crate::exporting::Choice;
 use crate::import::To;
 use eframe::egui;
 use engine::file;
@@ -17,6 +18,8 @@ pub enum Ask {
     /// Where to save, and what to do after that.
     Save(Option<Then>),
     Import(To),
+    /// Where an export should go.
+    Export(Choice),
 }
 
 pub(crate) struct Asking {
@@ -77,6 +80,11 @@ impl App {
                 let picked = project(ask).set_file_name(format!("{}.{}", self.editor.name(), file::EXTENSION)).save_file();
                 std::thread::spawn(move || done(pollster::block_on(picked).map(|f| f.path().to_owned()).into_iter().collect()));
             }
+            Ask::Export(choice) => {
+                let kind = choice.format.extension();
+                let picked = ask.add_filter(kind.to_uppercase(), &[kind]).set_file_name(format!("{}.{kind}", self.editor.name())).save_file();
+                std::thread::spawn(move || done(pollster::block_on(picked).map(|f| f.path().to_owned()).into_iter().collect()));
+            }
             Ask::Import(to) => {
                 let all: Vec<&str> = [media::VIDEO, media::AUDIO, media::IMAGES].concat();
                 let ask = ask
@@ -112,6 +120,11 @@ impl App {
                 }
             }
             Ask::Import(to) => self.import(paths, to),
+            Ask::Export(choice) => {
+                let kind = choice.format.extension();
+                let right = first.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind) || (kind == "jpg" && e.eq_ignore_ascii_case("jpeg")));
+                self.export(choice, &if right { first } else { first.with_added_extension(kind) });
+            }
         }
     }
 }

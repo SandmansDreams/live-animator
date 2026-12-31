@@ -50,6 +50,7 @@ pub const SNAP_POINTS: &str = "draw.snap";
 pub const ONION: &str = "onion.show";
 pub const ONION_BEFORE: &str = "onion.before";
 pub const ONION_AFTER: &str = "onion.after";
+pub const EXPORT_HIDDEN: &str = "export.hidden";
 pub const NEW_RATE: &str = "new.rate";
 pub const NEW_WIDTH: &str = "new.width";
 pub const NEW_HEIGHT: &str = "new.height";
@@ -174,6 +175,14 @@ pub const ALL: &[Setting] = &[
         help: "How many later cels to show.",
         control: Control::Number { default: 1, min: 0, max: 10, unit: "cels" },
         per_project: false,
+    },
+    Setting {
+        key: EXPORT_HIDDEN,
+        group: "Exporting",
+        name: "Hidden layers",
+        help: "Include hidden layers, with their sound. Otherwise they're left out. You can also change this each time you export.",
+        control: Control::Toggle(false),
+        per_project: true,
     },
     Setting {
         key: NEW_RATE,

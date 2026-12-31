@@ -8,11 +8,11 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 | --- | --- | --- | --- |
 | Curves, and shapes that merge and cut | `crates/geom` | [AniCraft](https://github.com/storytold/anicraft) `crates/geom`, commit `fc4f9ca0523d9b213e5c411b735ebacff6e33535`. © 2026 ArtCraft Team and the AniCraft contributors | MIT or Apache-2.0, both kept in `crates/geom` |
 
-**Changed since copying:** `planar.rs` finds nearby lines by height instead of checking all of them, so merging many strokes is faster. Its results are the same.
+**Changed since copying:** `planar.rs` finds nearby lines by height instead of checking all of them, so merging many strokes is faster, with the same results. It also cuts straight curves with uneven handles in the right place. They used to lose the part past whatever they crossed.
 
 ## Libraries
 
-`Cargo.lock` lists every library and its exact version. As of M4 they're nearly all MIT, Apache-2.0, Zlib, BSD, ISC, BSL-1.0 or Unicode-3.0. The rest:
+`Cargo.lock` lists every library and its exact version. As of M5 they're nearly all MIT, Apache-2.0, Zlib, BSD, ISC, BSL-1.0 or Unicode-3.0. The rest:
 
 - **`symphonia`** and its parts (versions 0.5.5 and 0.6.1), which read audio files, plus **`option-ext`** and **`colored`**, are MPL-2.0. That's fine for a paid app as long as we don't change their code, and say where to get it.
 - **The fonts built into egui** are under the Open Font License and the Ubuntu font license, which allow bundling them in an app.
@@ -21,8 +21,11 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 - **`filmcraft-*`** reads video, audio and image files, and uses the system's own video decoders. It comes straight from [FilmCraft](https://github.com/storytold/filmcraft) 0.21.1 at commit `fe83bceacc9a6f808212da72866065186cff4f64`, and brings in more of craft-libs at commit `cdc0c31a0585ae0f2d9fe5b9409499134720c44f`. Both are MIT or Apache-2.0.
 - **`cpal`** 0.18.2 plays and records sound (Apache-2.0), with **`rtrb`** 0.3.6 (MIT or Apache-2.0).
 - **`parley`** 0.13.0 lays out text and finds fonts, and **`skrifa`** 0.50.0 reads the letters' shapes. Both are Apache-2.0 or MIT.
+- **`swf`** 0.5.0, from [Ruffle](https://github.com/ruffle-rs/ruffle), writes SWF files (MIT or Apache-2.0).
+- **`filmcraft-export`** and **`filmcraft-isobmff`** write MP4 files, and craft-libs' **`craft-video`** and **`craft-audio`** encode H.264, AAC and MP3. They come from the same commits as `filmcraft-*` above.
+- **`image`** 0.25.10 and **`flate2`** write PNG, JPG and compressed data, and **`kurbo`** 0.13.2 turns curves into the kind SWF uses. All are MIT or Apache-2.0.
 - **`jpeg-encoder`** adds the Independent JPEG Group license, **`libfuzzer-sys`** adds NCSA, and **`notify`** is CC0-1.0. All three allow paid use.
 
-A license to the code isn't a license to the patents on H.264, HEVC and AAC. That's in section 9 of the [project plan](PROJECT_PLAN.md).
+A license to the code isn't a license to the patents on H.264, HEVC and AAC, and exporting MP4s uses two of them. That's in section 9 of the [project plan](PROJECT_PLAN.md).
 
-Before the first release, the app needs a screen or file with all of these license texts. Most of these licenses require it.
+The folder for testers includes all of these license texts in `Licenses.txt`, made by [`tools/package.py`](tools/package.py). Most of these licenses require it, so every build we give to anyone needs that file.
