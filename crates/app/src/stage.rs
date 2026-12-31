@@ -830,8 +830,9 @@ impl App {
         if self.tool == Tool::Select {
             let handles = !matches!(self.stage.gesture, Some(Gesture::Move { .. }));
             if self.selection.len() > 1 {
-                for id in &self.selection {
-                    if let Some(f) = self.instance_frame(*id) {
+                // Only what's under the playhead has a place on the stage.
+                for (id, _) in self.selected_places() {
+                    if let Some(f) = self.instance_frame(id) {
                         f.draw(&paint, c.accent, false, onto);
                     }
                 }

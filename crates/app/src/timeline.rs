@@ -7,6 +7,7 @@ use crate::theme::{Colors, colors};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use engine::settings::SNAP;
 use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Level, Media, Motion, Onto, Project, Rate, Tick, Timeline};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const NAMES: f32 = 170.0;
@@ -16,6 +17,11 @@ const CLIP_ROW: f32 = 50.0;
 const RULER: f32 = 22.0;
 /// How close to an item's edge counts as grabbing the edge.
 const GRIP: f32 = 5.0;
+/// How wide a frame can be, in points. All the way out, half a day fits in the window.
+const ZOOM: (f32, f32) = (0.001, 80.0);
+/// Items narrower than this can only be moved, as there's no aiming at an edge or a volume line.
+/// With a whole film in view, most of them are.
+const NARROW: f32 = 6.0;
 /// How far snapping reaches.
 const PULL: f32 = 7.0;
 /// Below this many points per frame, a group shows as one clip.
@@ -34,6 +40,10 @@ pub struct View {
     /// only being tried out.
     tracks: Rect,
     tops: Vec<f32>,
+    /// What was selected when this redraw began, and what that's linked by. Quicker to look things
+    /// up in than the selection itself.
+    selected: HashSet<Id>,
+    links: HashSet<Id>,
 }
 
 /// What the mouse does to items on the timeline.
@@ -47,7 +57,7 @@ pub enum Edit {
 
 impl Default for View {
     fn default() -> View {
-        View { scale: 14.0, left: 0.0, width: 800.0, fit: false, follow: false, tracks: Rect::NOTHING, tops: Vec::new() }
+        View { scale: 14.0, left: 0.0, width: 800.0, fit: false, follow: false, tracks: Rect::NOTHING, tops: Vec::new(), selected: HashSet::new(), links: HashSet::new() }
     }
 }
 
@@ -56,7 +66,7 @@ impl View {
     pub fn zoom(&mut self, by: f32, around: Option<f32>) {
         let around = around.unwrap_or(self.width / 2.0);
         let frame = self.left + around / self.scale;
-        self.scale = (self.scale * by).clamp(0.05, 80.0);
+        self.scale = (self.scale * by).clamp(ZOOM.0, ZOOM.1);
         self.left = (frame - around / self.scale).max(0.0);
     }
 }
@@ -156,7 +166,7 @@ impl App {
         let now = self.frame() as f32;
         let v = &mut self.view;
         if std::mem::take(&mut v.fit) && frames > 0.0 {
-            v.scale = (v.width / (frames * 1.05)).clamp(0.05, 80.0);
+            v.scale = (v.width / (frames * 1.05)).clamp(ZOOM.0, ZOOM.1);
             v.left = 0.0;
         }
         if ui.rect_contains_pointer(area) {
@@ -224,6 +234,7 @@ impl App {
     /// What things snap to: the edges of items, the playhead and the start.
     fn targets(&self, moving: &[Id]) -> Vec<Tick> {
         let rate = self.project().rate;
+        let moving: HashSet<Id> = moving.iter().copied().collect();
         let others = self.settled_timeline().layers.iter().flat_map(|l| &l.items).filter(|i| !moving.contains(&i.id));
         others.flat_map(|i| [i.start, i.end()]).chain([rate.frames(self.frame()), Tick::ZERO]).collect()
     }
@@ -266,6 +277,8 @@ impl App {
         let (all, _) = ui.allocate_exact_size(vec2(body.width(), (tall + ROW).max(ui.available_height())), Sense::hover());
         let tracks = Rect::from_min_max(pos2(tracks_x, all.top()), all.max);
         let m = self.map(tracks.min, &tops);
+        self.view.selected = self.selection.iter().copied().collect();
+        self.view.links = self.selected().filter_map(|i| i.link).collect();
 
         // There's always some space under the last layer, for dropping things into.
         let empty = ui.interact(tracks, ui.scope_id().with("tracks"), Sense::click_and_drag());
@@ -399,7 +412,7 @@ impl App {
         let clip = track.intersect(ui.clip_rect());
         let paint = ui.painter().with_clip_rect(clip);
         let fade = |color: Color32| if layer.hidden { color.gamma_multiply(0.4) } else { color };
-        let selected = self.selection.contains(&item.id);
+        let selected = self.view.selected.contains(&item.id);
         match &item.kind {
             // Cels always show one by one, however far out the view is.
             Kind::Cel(_) if item.tween.is_some() => {
@@ -442,7 +455,7 @@ impl App {
         }
         if selected {
             paint.rect_stroke(rect, 2, Stroke::new(2.0, c.accent), StrokeKind::Inside);
-        } else if item.link.is_some() && self.linked_to_selection(item) {
+        } else if item.link.is_some_and(|l| self.view.links.contains(&l)) {
             paint.rect_stroke(rect, 2, Stroke::new(1.5, c.accent.gamma_multiply(0.55)), StrokeKind::Inside);
         }
 
@@ -469,7 +482,7 @@ impl App {
             return;
         }
         // The volume line gives way to the edges, or short sounds couldn't be trimmed.
-        let line = if item.sound().is_some() && self.edit == Edit::Move { Some(volume_area(rect)) } else { None };
+        let line = if item.sound().is_some() && self.edit == Edit::Move && rect.width() >= NARROW { Some(volume_area(rect)) } else { None };
         let on_line = |p: Pos2| near_edge(rect, p.x).is_none() && line.is_some_and(|a| on_volume_line(item, a, m, p));
         let edge = r.hover_pos().or(r.interact_pointer_pos()).and_then(|p| near_edge(rect, p.x));
         if r.hovered() && edge.is_some() && self.drag.is_none() {
@@ -557,7 +570,7 @@ impl App {
             let area = Rect::from_center_size(at, vec2(size * 2.0 + 2.0, 13.0)).intersect(clip);
             let r = ui.interact(area, ui.scope_id().with(("key", item.id, n)), Sense::click_and_drag());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Keyframe on {}, frame {}", layer.name, frame + 1)));
-            let here = self.frame() == frame && self.selection.contains(&item.id);
+            let here = self.frame() == frame && self.view.selected.contains(&item.id);
             let fill = if here || r.hovered() { c.accent } else { c.text };
             diamond(&paint, at, size, fill, c.cel_edge);
             if r.clicked() || r.drag_started() {
@@ -672,6 +685,7 @@ impl App {
                 let paint = ui.painter().with_clip_rect(tracks.intersect(ui.clip_rect()));
                 paint.rect(area, 0, c.accent.gamma_multiply(0.15), Stroke::new(1.0, c.accent), StrokeKind::Inside);
                 self.selection.clone_from(before);
+                let before: HashSet<Id> = before.iter().copied().collect();
                 for (n, l) in timeline.layers.iter().enumerate() {
                     if m.top(n) > area.bottom() || m.top(n + 1) < area.top() {
                         continue;
@@ -703,7 +717,7 @@ impl App {
         let timeline = self.settled_timeline();
         let Some((_, item)) = timeline.item(grabbed) else { return whole };
         let along = self.along_with(moving);
-        let free = along.iter().filter_map(|id| timeline.item(*id)).all(|(_, i)| i.clip().is_some());
+        let free = timeline.find_all(&along).iter().all(|(_, i)| i.clip().is_some());
         if keys.command || !self.is_on(SNAP) {
             return if free { by } else { whole };
         }
@@ -732,12 +746,9 @@ impl App {
     /// Items together with everything linked to them.
     pub(crate) fn along_with(&self, items: &[Id]) -> Vec<Id> {
         let all = || self.settled_timeline().layers.iter().flat_map(|l| &l.items);
-        let links: Vec<Id> = all().filter(|i| items.contains(&i.id)).filter_map(|i| i.link).collect();
+        let items: HashSet<Id> = items.iter().copied().collect();
+        let links: HashSet<Id> = all().filter(|i| items.contains(&i.id)).filter_map(|i| i.link).collect();
         all().filter(|i| items.contains(&i.id) || i.link.is_some_and(|l| links.contains(&l))).map(|i| i.id).collect()
-    }
-
-    fn linked_to_selection(&self, item: &Item) -> bool {
-        self.selection.iter().filter_map(|id| self.timeline().item(*id)).any(|(_, i)| i.link == item.link)
     }
 
     /// Shows a file from the library where it would go.
@@ -815,6 +826,9 @@ fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &It
 }
 
 fn near_edge(rect: Rect, x: f32) -> Option<Edge> {
+    if rect.width() < NARROW {
+        return None;
+    }
     // Narrow items keep a middle to grab.
     let grip = GRIP.min(rect.width() / 4.0);
     if x >= rect.right() - grip {

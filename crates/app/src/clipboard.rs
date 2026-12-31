@@ -33,7 +33,7 @@ impl App {
             Copied::Shapes(p.moved().map(|s| s.transformed(&self.drawing_lies(p.layer))).collect())
         } else {
             let timeline = self.timeline();
-            let picked: Vec<(usize, Item)> = self.along_with(&self.selection).iter().filter_map(|id| timeline.item(*id)).map(|(n, i)| (n, i.clone())).collect();
+            let picked: Vec<(usize, Item)> = timeline.find_all(&self.along_with(&self.selection)).into_iter().map(|(n, i)| (n, i.clone())).collect();
             let top = picked.iter().map(|(n, _)| *n).min();
             // From the start of a frame, so clips between frames keep their place.
             let rate = self.project().rate;

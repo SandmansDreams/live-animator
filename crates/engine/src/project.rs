@@ -12,6 +12,7 @@ use crate::time::{Rate, Tick};
 use crate::title::Title;
 use geom::{Affine, Rect};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Names one thing for good. Random, so ids never clash after an undo or between projects.
@@ -330,6 +331,17 @@ impl Timeline {
     /// Which layer an item is on, and the item.
     pub fn item(&self, id: Id) -> Option<(usize, &Item)> {
         self.layers.iter().enumerate().find_map(|(n, l)| Some((n, l.items.iter().find(|i| i.id == id)?)))
+    }
+    /// The same for many at once, in the order they're given. Any that aren't here are left out.
+    /// It goes through the timeline once, where asking for each would go through it every time.
+    pub fn find_all(&self, ids: &[Id]) -> Vec<(usize, &Item)> {
+        if let [one] = ids {
+            return self.item(*one).into_iter().collect();
+        }
+        let wanted: HashSet<Id> = ids.iter().copied().collect();
+        let all = self.layers.iter().enumerate().flat_map(|(n, l)| l.items.iter().map(move |i| (n, i)));
+        let found: HashMap<Id, (usize, &Item)> = all.filter(|(_, i)| wanted.contains(&i.id)).map(|(n, i)| (i.id, (n, i))).collect();
+        ids.iter().filter_map(|id| found.get(id).copied()).collect()
     }
 }
 

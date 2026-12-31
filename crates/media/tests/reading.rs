@@ -377,3 +377,34 @@ fn files_are_found_after_their_folder_moves_to_another_computer() {
     let here = folder.join("splash.wav");
     assert_eq!(media::find(&here, Some(dir.path())), here);
 }
+
+/// Macs often let a program have only 256 files open. The limit is for a whole program, so this
+/// starts itself again with a lower one.
+#[cfg(unix)]
+#[test]
+fn a_project_can_have_more_files_than_can_be_open_at_once() {
+    if std::env::var_os("FEW_FILES").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let args = ["--exact", "a_project_can_have_more_files_than_can_be_open_at_once", "--nocapture"];
+        let run = std::process::Command::new("sh").args(["-c", "ulimit -n 256 && exec \"$0\" \"$@\""]).arg(me).args(args).env("FEW_FILES", "1").output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("0.wav");
+    wav(&first, 8000, &tone(440.0, 8000, 0.1));
+    let about = media::describe(&first, &media::open(&first).unwrap()).unwrap();
+    let all: Vec<Arc<Media>> = (0..1500)
+        .map(|n| {
+            let path = dir.path().join(format!("{n}.wav"));
+            if n > 0 {
+                std::fs::copy(&first, &path).unwrap();
+            }
+            Arc::new(Media { id: Id::new(), path, ..about.clone() })
+        })
+        .collect();
+    let pool = Pool::new(quiet());
+    pool.sync(&all, None);
+    let lost = all.iter().filter(|m| pool.wait_for(m.id).is_none()).count();
+    assert_eq!(lost, 0, "files that couldn't be opened");
+}

@@ -227,7 +227,7 @@ impl App {
             Action::DeleteKey => self.selected_mover().is_some(),
             Action::Group => self.selection.len() > 1,
             Action::Ungroup => {
-                self.selection.iter().any(|id| timeline.item(*id).is_some_and(|(_, i)| matches!(i.kind, Kind::Group(_))))
+                self.selected().any(|i| matches!(i.kind, Kind::Group(_)))
             }
             Action::DeleteLayer => timeline.layers.len() > 1,
             _ => true,
@@ -368,8 +368,7 @@ impl App {
     }
 
     pub(crate) fn selected(&self) -> impl Iterator<Item = &Item> {
-        let timeline = self.timeline();
-        self.selection.iter().filter_map(|id| timeline.item(*id)).map(|(_, i)| i)
+        self.timeline().find_all(&self.selection).into_iter().map(|(_, i)| i)
     }
 
     /// The selected item, if it's one that has a place on the stage.

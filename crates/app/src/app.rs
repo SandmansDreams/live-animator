@@ -299,7 +299,7 @@ impl App {
         self.sources.sync(&project.media, self.editor.path.as_deref());
         self.leave_missing_scenes();
         let timeline = project.timeline(self.which()).unwrap_or(&project.main);
-        self.selection.retain(|id| timeline.item(*id).is_some());
+        self.selection = timeline.find_all(&self.selection).iter().map(|(_, i)| i.id).collect();
         if timeline.layer(self.layer).is_none() {
             self.layer = timeline.layers[0].id;
         }
@@ -454,8 +454,7 @@ impl App {
 
     /// How many cels are in the selection, counting those inside groups.
     pub(crate) fn selected_cels(&self) -> usize {
-        let timeline = self.timeline();
-        self.selection.iter().filter_map(|id| timeline.item(*id)).map(|(_, i)| i.cels().len()).sum()
+        self.selected().map(|i| i.cels().len()).sum()
     }
 }
 

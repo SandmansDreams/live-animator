@@ -307,12 +307,7 @@ impl App {
     /// The places of the selected items at the playhead.
     pub(crate) fn selected_places(&self) -> Vec<(Id, Place)> {
         let now = self.project().rate.frames(self.frame());
-        let timeline = self.timeline();
-        let of = |id: &Id| {
-            let (_, item) = timeline.item(*id)?;
-            Some((*id, item.motion().filter(|_| item.contains(now))?.place_at(now - item.start)))
-        };
-        self.selection.iter().filter_map(of).collect()
+        self.selected().filter_map(|i| Some((i.id, i.motion().filter(|_| i.contains(now))?.place_at(now - i.start)))).collect()
     }
 
     /// The topmost thing at a place on the timeline being edited.

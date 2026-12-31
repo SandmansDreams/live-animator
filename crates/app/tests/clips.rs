@@ -442,3 +442,27 @@ fn onto_and_insert_from_a_file_manager() {
     drop_files(&mut w, below, &[&two]);
     assert_eq!(names(&w).len(), 2);
 }
+
+#[test]
+fn clips_too_narrow_to_trim_still_move() {
+    let dir = folder();
+    let mut w = with_video(&dir);
+    let whole = items(&w, 0)[0].id;
+    w.state_mut().run(&Command::Split { items: vec![whole], at: Tick::from_seconds(1.0) });
+    let last = items(&w, 0)[1].id;
+    w.state_mut().run(&Command::MoveItems { items: vec![last], by: Tick::from_seconds(3600.0), layers: 0, insert: false });
+    // An hour across the window, so each clip is less than a point wide.
+    key(&mut w, CMD, Key::Num0);
+    crate::picture(&mut w, "clips-hour");
+    let before = [items(&w, 0), items(&w, 1)];
+    let on = at(&w, "Sound 1", 0.015);
+    click(&mut w, on);
+    key(&mut w, CMD, Key::A);
+    drag(&mut w, on, on + vec2(60.0, 0.0), Modifiers::NONE);
+    let by = items(&w, 0)[0].start - before[0][0].start;
+    assert!(by > Tick::from_seconds(60.0), "moved by {}", by.seconds());
+    for (layer, was) in before.iter().enumerate() {
+        let moved: Vec<(Tick, Tick)> = was.iter().map(|i| (i.start + by, i.len)).collect();
+        assert_eq!(items(&w, layer).iter().map(|i| (i.start, i.len)).collect::<Vec<_>>(), moved);
+    }
+}

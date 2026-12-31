@@ -59,7 +59,7 @@ pub(crate) fn group_loose(t: &mut Timeline, mut ids: Vec<Id>) -> Result<(Vec<Id>
 /// Unlinks these items from everything.
 pub(crate) fn unlink(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
     let all = linked(t, ids);
-    if !all.iter().any(|id| t.item(*id).is_some_and(|(_, i)| i.link.is_some())) {
+    if !t.find_all(&all).iter().any(|(_, i)| i.link.is_some()) {
         return Err(Refused("Select something that's linked to unlink it."));
     }
     each(t, &all, |i| i.link = None);
@@ -67,6 +67,7 @@ pub(crate) fn unlink(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
 }
 
 fn each(t: &mut Timeline, ids: &[Id], mut change: impl FnMut(&mut Item)) {
+    let ids: HashSet<Id> = ids.iter().copied().collect();
     for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(|i| ids.contains(&i.id))) {
         Arc::make_mut(layer).items.iter_mut().filter(|i| ids.contains(&i.id)).for_each(&mut change);
     }
@@ -134,6 +135,32 @@ pub(crate) fn put(layer: &mut Layer, item: Item, rate: Rate) {
     layer.items.insert(n, item);
 }
 
+/// The same as putting these in one after another, for items that don't overlap each other.
+fn put_all(layer: &mut Layer, mut items: Vec<Item>, rate: Rate) {
+    items.sort_by_key(|i| i.start);
+    let mut kept = Vec::with_capacity(layer.items.len() + items.len() + 1);
+    for item in layer.items.drain(..) {
+        let mut rest = Some(item);
+        // Only what lands on it. Everything before that ends too soon to matter.
+        for new in &items[items.partition_point(|n| rest.as_ref().is_some_and(|r| n.end() <= r.start))..] {
+            let Some(old) = rest.take() else { break };
+            if new.start >= old.end() {
+                rest = Some(old);
+                break;
+            }
+            let before = old.part(old.start, new.start, rate);
+            let after = old.part(new.end(), old.end(), rate);
+            // One sticking out of both sides becomes two.
+            rest = if before.is_some() { after.map(|i| Item { id: Id::new(), ..i }) } else { after };
+            kept.extend(before);
+        }
+        kept.extend(rest);
+    }
+    kept.append(&mut items);
+    kept.sort_by_key(|i| i.start);
+    layer.items = kept;
+}
+
 /// Makes room on some layers by moving everything from `at` onwards later. Anything linked to what
 /// moves goes with it, along with everything after that on its own layer. Items across `at` are
 /// split, with whatever they're linked to.
@@ -181,15 +208,16 @@ pub(crate) fn move_items(t: &mut Timeline, rate: Rate, ids: &[Id], by: Tick, lay
     for (_, i) in &mut moved {
         i.start = i.start + by;
     }
-    let named = |i: &Item| ids.contains(&i.id);
+    let picked: HashSet<Id> = ids.iter().copied().collect();
+    let named = |i: &Item| picked.contains(&i.id);
     let rows = || moved.iter().filter(|(_, i)| named(i)).map(|(n, _)| *n as isize);
     let (top, bottom) = (rows().min().unwrap_or(0), rows().max().unwrap_or(0));
     let down = layers.clamp(-top, t.layers.len() as isize - 1 - bottom);
     let landing = |n: usize, i: &Item| if named(i) { (n as isize + down) as usize } else { n };
     // Linked items can't land on each other.
-    let clash = moved.iter().enumerate().any(|(k, (n, a))| {
-        moved[k + 1..].iter().any(|(m, b)| landing(*n, a) == landing(*m, b) && a.start < b.end() && b.start < a.end())
-    });
+    let mut places: Vec<(usize, Tick, Tick)> = moved.iter().map(|(n, i)| (landing(*n, i), i.start, i.end())).collect();
+    places.sort_unstable();
+    let clash = places.windows(2).any(|w| w[0].0 == w[1].0 && w[1].1 < w[0].2);
     if !clash {
         let rows: Vec<usize> = moved.iter().map(|(n, i)| landing(*n, i)).collect();
         moved.iter_mut().zip(rows).for_each(|((n, _), row)| *n = row);
@@ -197,10 +225,15 @@ pub(crate) fn move_items(t: &mut Timeline, rate: Rate, ids: &[Id], by: Tick, lay
     if insert {
         make_room(t, rate, &moved);
     }
-    for (n, i) in &moved {
-        put(Arc::make_mut(&mut t.layers[*n]), i.clone(), rate);
+    let done = moved.iter().map(|(_, i)| i.id).filter(|id| picked.contains(id)).collect();
+    let mut rows: HashMap<usize, Vec<Item>> = HashMap::new();
+    for (n, i) in moved {
+        rows.entry(n).or_default().push(i);
     }
-    Ok(moved.into_iter().map(|(_, i)| i.id).filter(|id| ids.contains(id)).collect())
+    for (n, items) in rows {
+        put_all(Arc::make_mut(&mut t.layers[n]), items, rate);
+    }
+    Ok(done)
 }
 
 pub(crate) fn make_room(t: &mut Timeline, rate: Rate, items: &[(usize, Item)]) {
@@ -538,6 +571,45 @@ pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
             } else {
                 items.push(item.clone());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::{Part, Sound};
+
+    /// What a layer holds, without the ids, which are new for the later half of anything cut in two.
+    fn holds(l: &Layer) -> Vec<(Tick, Tick, Tick)> {
+        l.items.iter().map(|i| (i.start, i.len, i.clip().unwrap().from)).collect()
+    }
+
+    #[test]
+    fn putting_many_in_at_once_is_the_same_as_one_by_one() {
+        let rate = Rate::whole(24).unwrap();
+        let mut chance = fastrand::Rng::with_seed(7);
+        let mut row = |most: i64, gap: i64, media: Id| -> Vec<Item> {
+            let mut at = 0;
+            (0..chance.i64(1..most))
+                .map(|_| {
+                    let (start, len) = (at + chance.i64(0..gap), chance.i64(1..9));
+                    at = start + len;
+                    Item::new(rate.frames(start), rate.frames(len), Kind::Clip(Clip { media, from: Tick::ZERO, speed: 1.0, part: Part::Sound(Sound::default()) }))
+                })
+                .collect()
+        };
+        for _ in 0..2000 {
+            let old = Layer { items: row(12, 4, Id::new()), ..Layer::new("Old") };
+            let new = row(8, 12, Id::new());
+            let (mut a, mut b) = (old.clone(), old);
+            for i in &new {
+                put(&mut a, i.clone(), rate);
+            }
+            put_all(&mut b, new, rate);
+            assert_eq!(holds(&a), holds(&b));
+            let ids: HashSet<Id> = b.items.iter().map(|i| i.id).collect();
+            assert_eq!(ids.len(), b.items.len(), "two items share an id");
         }
     }
 }
