@@ -450,3 +450,29 @@ fn a_dropped_fla_file_becomes_a_project() {
     }
     assert_eq!(w.state().editor.name(), "Angry Face");
 }
+
+#[test]
+fn a_changed_setting_can_be_put_back() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    // In the panel, for the current tool.
+    key(&mut w, Modifiers::NONE, Key::B);
+    assert!(w.query_by_label("Reset Smoothing").is_none(), "it's as it always was");
+    w.state_mut().set(settings::SMOOTH, Value::Number(83));
+    w.run_steps(2);
+    picture(&mut w, "reset-in-the-panel");
+    push(&mut w, "Reset Smoothing");
+    assert_eq!(Value::Number(w.state().setting(settings::SMOOTH)), settings::find(settings::SMOOTH).unwrap().default());
+    assert!(w.query_by_label("Reset Smoothing").is_none());
+    // In the window with all of them, also one that only this project has.
+    w.state_mut().set(settings::SNAP, Value::Toggle(false));
+    w.state_mut().run(&Command::SetSetting { key: settings::HOLD.into(), value: Some(Value::Number(3)) });
+    key(&mut w, CMD, Key::Comma);
+    w.run_steps(3);
+    picture(&mut w, "reset-in-settings");
+    assert!(w.query_by_label("Reset New cel hold").is_none(), "only the project's own is different");
+    push(&mut w, "Reset Snapping");
+    push(&mut w, "Reset New cel hold in this project");
+    assert!(w.state().is_on(settings::SNAP));
+    assert_eq!(w.state().project().settings.get(settings::HOLD), Some(&Value::Number(1)));
+}

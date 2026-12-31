@@ -10,7 +10,7 @@ Part 1's ground rules, parts and rules (its sections 2 to 4) still apply. Words 
 |---|---|---|---|
 | **Match Flash** | | | |
 | M7 | Color, shading and groups | Gradients, masks, blend modes, shadows, movable pivot, grouping on the stage | 2 |
-| **M15a** | **Pixel brushes, moved up: next after masks** | Pixel drawings on the timeline, soft and textured brushes, Photoshop brushes | 2 |
+| **M15a** | **Pixel brushes, moved up: next after masks** | Pixel drawings on the timeline, soft and textured brushes, brushes from Photoshop, Procreate and Clip Studio Paint | 2 |
 | M8 | Speed and editing | Freezing, memory, playback warning, effect layers, closing gaps, stretching many clips, GIF and MOV | 3 |
 | M9 | A new look | Visual overhaul, icons, movable panels, several projects open | 2 |
 | M10 | In-betweens | Better onion skin, editing many frames, shape tweens | 2 |
@@ -21,7 +21,7 @@ Part 1's ground rules, parts and rules (its sections 2 to 4) still apply. Words 
 | | **Version 1 is ready to release here** | | |
 | **Go past Moho** | | | |
 | M14 | Smart bones, physics, particles | Smart bones, springs, physics, particles | 3 |
-| M15b | The rest of pixels | Image editing, pixel selections, other apps' brushes | 2 |
+| M15b | The rest of pixels | Image editing, pixel selections, Krita's brushes | 2 |
 | M16 | Video tools | Chroma key, tracking, painted video, other editors' timelines | 3 |
 | M17 | Lights, infographics and generators | 2D lights and shadows, charts, ready-made effects | 2 |
 | **Open it up** | | | |
@@ -64,7 +64,7 @@ AniCraft, FilmCraft and craft-libs already contain working code for much of this
 | Lip sync, movement from sound | Loudness per frame, and mouth shapes from speech | AniCraft `audio` |
 | Camera | Pan, zoom, turn and layer depth | AniCraft `doc` |
 | Textured brushes | Paper grain and scatter | Already in our `crates/geom` |
-| Photoshop brushes | Reading `.abr` | craft-libs `psd` |
+| Photoshop brushes | Reading `.abr` | craft-libs `psd`, already in our `crates/brushes` |
 | Chroma key, tracking, steadying | Working versions of each | FilmCraft `render` and `engine` |
 | Finding the beat | Tempo and beat positions in a song | FilmCraft `audio-dsp` |
 | Other editors' timelines | Premiere Pro XML, FCPXML, EDL and OTIO | FilmCraft `interchange` |
@@ -98,7 +98,7 @@ Every milestone has its own pass mark, and all of these too:
 - [x] Double-clicking a line or a fill selects everything of its color that it's joined to
 - [x] Turning lines into fills
 - [x] The drawing tools show at the pointer how big they'll draw
-- [ ] Blend modes, such as multiply and screen
+- [x] Blend modes on layers, such as Multiply and Screen
 - [ ] Drop shadow, inner shade, colored glow and bevel
 - [ ] A pivot point you can drag, used for turning, scaling and tweens
 - [ ] Finding everything that shares a color and tying it to a locked swatch
@@ -107,7 +107,7 @@ Every milestone has its own pass mark, and all of these too:
 - [x] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
 - [ ] `.fla` import brings over all of the above
 
-**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else. A mask takes in the layers right under it. In SWF it's a real mask as long as it's solid and has no pictures in it, and otherwise it's baked.
+**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else. A mask takes in the layers right under it. In SWF it's a real mask as long as it's solid and has no pictures in it, and otherwise it's baked. A layer's blend mode mixes its finished picture, effects and all, with everything under it, also from inside a mask or a scene. Whatever puts several layers together first, such as a blur or a fade on a whole scene, keeps their blending among themselves. SWF has 8 of our 16 modes. A layer with one of the others is baked together with everything under it, which makes a big file. Flash's Subtract, Invert, Alpha and Erase are missing here, and a `.fla` that uses them gets a note.
 
 **Watch out for:** shapes with the same paint merge. Two gradients should only merge if they're the same gradient in the same place.
 
@@ -258,15 +258,22 @@ Before anyone outside your friends gets it:
 
 **Then, brushes with character:**
 
-- [ ] Brush tips made from a picture, with spacing, scatter, turning and paper grain
-- [ ] A few good brushes to start with, and saving your own
-- [ ] Importing `.abr` (Photoshop) brushes
+- [x] Brush tips made from a picture, with spacing, scatter, turning and paper grain
+- [x] A few good brushes to start with, and saving your own
+- [x] Importing `.abr` (Photoshop) brushes
+- [x] Importing `.brushset` and `.brush` (Procreate) brushes, moved here from M15b
+- [x] Importing `.sut` (Clip Studio Paint) brushes, moved here from M15b. Still to be tried on a real one
 
-**How:** a pixel drawing is stored as small square tiles, and only the ones with paint on them. A stroke only saves the tiles it changed, so undo and autosave stay small. The brush is painted by the processor, a tile at a time, and only the tiles that changed go to the graphics card. That was quick enough, and there's nothing to read back. On a 4K drawing a picture takes 3 to 9 ms with brushes up to 500 px, and about 33 ms with the biggest one, 1000 px (measured on the Mac it's built on). craft-libs has a reader for `.abr`.
+**How:** a pixel drawing is stored as small square tiles, and only the ones with paint on them. A stroke only saves the tiles it changed, so undo and autosave stay small. The brush is painted by the processor, a tile at a time, and only the tiles that changed go to the graphics card. That was quick enough, and there's nothing to read back. Every core paints tiles of its own, and a tile that's solid all over is left alone for the rest of the stroke. On a 4K drawing a picture takes 3 to 7 ms with brushes up to 500 px, textured or not, and 7 to 14 ms with the biggest ones, 1000 px (measured on the Mac it's built on). Throwing 8 soft tips of 600 px far around takes about 15 ms, and 16 chalk ones of 1000 px about 40 ms. craft-libs has a reader for `.abr`.
+
+Brushes belong to the person and not to a project, because what's painted with them is only pixels. They're in a `Brushes` folder next to the app's settings. Nobody has published how Procreate or Clip Studio Paint keep their brushes, so those two readers are our own. Procreate's was made by comparing a real set of 24 with the previews saved in it. `cargo run --release -p brushes --example sheet -- <file> <picture>` draws every brush in a file, to check another one.
 
 **Watch out for:**
 
 - Paint is one color for now. With a gradient picked, the brush uses its middle color and says so.
+- Second tips, colors that change along a stroke, and wet or mixing paint don't come over from other apps. Importing says how many brushes had them.
+- Procreate keeps a brush's size as a share, not in pixels, and its grain is in every stamp. Both are matched by eye.
+- For Clip Studio Paint, only [where its pictures are](https://github.com/Loperamide/CSPExtract) is known for certain. The names of its settings are from memory, and any that don't fit are ignored.
 - A whole painted drawing can be moved, but only resized or turned as a tween or a scene. Handles for it belong with selecting pixels, in M15b.
 - The graphics card can hold about five or six full 4K drawings at once at 100 %. With more than that on screen they're shown with less detail.
 
@@ -277,11 +284,11 @@ Before anyone outside your friends gets it:
 - [ ] Basic image editing: selecting part of a painting with a box or the lasso (which only select a whole one for now), moving, adjusting color, and drawing on imported pictures
 - [ ] Grouping pixels: a selected part of a pixel drawing can be kept as its own piece, so it doesn't paint over what's under it
 - [ ] Turning textures into brushes
-- [ ] Importing brushes: `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita)
+- [ ] Importing `.kpp` (Krita) brushes
 
 **Watch out for:**
 
-- None of these has a reader we can use. `.sut` files are [reportedly](https://krita-artists.org/t/csp-brush-png-extractor/31626) a small database with the brush's picture inside. I found no official description of any of the three, so expect their shapes to come over and not all of their settings.
+- There's no reader for `.kpp` that we can use, so expect the shapes to come over and not every setting.
 
 **Pass:** you cut a character out of a photo, move its arm and paint in what was behind it, without leaving the app.
 
@@ -397,7 +404,7 @@ Before anyone outside your friends gets it:
 | Pixel brushes and pixel animation | M15a |
 | Image editing | M15b |
 | Importing `.abr` | M15a |
-| Importing other brushes | M15b |
+| Importing other brushes | M15a, and M15b for Krita's |
 | Lag on Windows | M8 |
 | iPad and tablets | After version 1 |
 | Chroma key and post-processing | M16 |

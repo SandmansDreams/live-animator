@@ -1,6 +1,7 @@
 // Shrinks a painted drawing, so that it's still smooth when it's shown small.
 
-@group(0) @binding(0) var painted: texture_2d<f32>;
+// One piece of it at a time. Each is where it would be if pieces were laid out over the whole drawing.
+@group(0) @binding(0) var piece: texture_2d<f32>;
 // How many pixels each way become one.
 override by: u32 = 2u;
 
@@ -10,11 +11,11 @@ override by: u32 = 2u;
 }
 
 @fragment fn shrink(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    let first = vec2u(at.xy) * by;
+    let first = (vec2u(at.xy) * by) % textureDimensions(piece);
     var total = vec4f(0.0);
     for (var y = 0u; y < by; y++) {
         for (var x = 0u; x < by; x++) {
-            let c = textureLoad(painted, first + vec2u(x, y), 0);
+            let c = textureLoad(piece, first + vec2u(x, y), 0);
             total += vec4f(c.rgb * c.a, c.a);
         }
     }

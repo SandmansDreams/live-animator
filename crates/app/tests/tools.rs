@@ -823,9 +823,11 @@ fn double_clicking_takes_everything_joined_and_lines_become_fills() {
     picture(&mut w, "joined-lines");
 
     // A gradient goes on all of them.
+    scroll_properties(&mut w, 300.0);
     push(&mut w, "Linear");
     let on_line = |w: &Window, x: f32, y: f32| at(w, x, y).is_some_and(|p| p.gradient().is_some());
     assert!(on_line(&w, 500.0, 300.0) && on_line(&w, 800.0, 500.0) && !on_line(&w, 1200.0, 500.0));
+    scroll_properties(&mut w, -300.0);
     push(&mut w, "Convert Lines to Fills");
     assert_eq!(w.state().editor.can_undo(), Some("Convert Lines to Fills"));
     assert_eq!(shapes(&w).iter().filter(|s| s.width.is_some()).count(), 1);

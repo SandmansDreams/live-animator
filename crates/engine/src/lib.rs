@@ -4,6 +4,7 @@
 
 mod arrange;
 pub mod art;
+pub mod blend;
 pub mod bucket;
 pub mod clip;
 pub mod command;
@@ -24,15 +25,18 @@ pub mod recovery;
 pub mod scene;
 pub mod settings;
 pub mod time;
+pub mod tips;
 pub mod title;
 pub mod tone;
 
+pub use blend::Blend;
 pub use bucket::Reach;
 pub use command::{Brushed, Change, Command, CopiedItem, Done, Edge, Onto, Refused};
 pub use editor::Editor;
 pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Tie, Timeline};
 pub use masks::Masking;
-pub use painting::{Ink, Painting, PixelTip};
+pub use painting::{Ink, Painting, Paper, PixelTip};
+pub use tips::Grain;
 pub use pixels::Pixels;
 pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer, evaluate_open};
 pub use gradient::{Gradient, Grip, Past, Stop};

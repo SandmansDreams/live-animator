@@ -288,4 +288,66 @@ fn a_tint_has_a_color_and_an_amount() {
     let e = w.state().project().effects(on).unwrap()[0].clone();
     assert_eq!(["red", "green", "blue", "amount"].map(|k| e.marks(k).len()), [1, 1, 1, 0]);
     picture(&mut w, "tint");
+    // Each can go back to how it started. The color never changed.
+    assert!(w.query_by_label("Reset Color").is_none());
+    push(&mut w, "Reset Amount");
+    w.run_steps(3);
+    assert_eq!(w.state().project().effects(on).unwrap()[0].get("amount", Tick::ZERO), 50.0);
+    assert!(w.query_by_label("Reset Amount").is_none());
+}
+
+#[test]
+fn a_layer_can_be_blended_and_drawn_on_like_that() {
+    use engine::{Blend, Color, Command};
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    w.state_mut().run(&Command::SetBackground(Color([200, 200, 100, 255])));
+    draw_square(&mut w, 0.0, 0.0);
+    let orange = pixel(&mut w, 960.0, 540.0);
+    push(&mut w, "Layer");
+    w.run_steps(3);
+    assert!(w.query_by_label("Reset Blend mode").is_none());
+    let list = field(&w, "Blend mode").center();
+    click(&mut w, list);
+    w.run_steps(4);
+    picture(&mut w, "blend-list");
+    choose(&mut w, "Multiply");
+    w.run_steps(4);
+    let layer = w.state().layer;
+    assert_eq!(w.state().project().main.layer(layer).unwrap().blend, Blend::Multiply);
+    let times = |a: [u8; 3]| [0, 1, 2].map(|n| (f32::from(a[n]) * [200.0, 200.0, 100.0][n] / 255.0).round() as u8);
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+    let now = pixel(&mut w, 960.0, 540.0);
+    assert!(near(now, times(orange)), "{now:?}");
+    picture(&mut w, "blend-multiply");
+
+    // On a new layer with nothing on it yet, it's blended while the mouse is still down.
+    w.state_mut().run(&Command::AddLayer { beside: Some(layer), below: false, guide: false });
+    let other = w.state().project().main.layers[0].id;
+    w.state_mut().layer = other;
+    assert_ne!(other, layer);
+    w.state_mut().run(&Command::SetBlend { layer: other, blend: Blend::Multiply });
+    plain(&mut w, Key::B);
+    let (from, to) = (on_stage(&w, 300.0, 300.0), on_stage(&w, 500.0, 300.0));
+    button(&mut w, from, true, Modifiers::NONE);
+    w.input_mut().events.push(Event::PointerMoved(to));
+    w.run_steps(3);
+    let during = pixel(&mut w, 400.0, 300.0);
+    button(&mut w, to, false, Modifiers::NONE);
+    w.run_steps(5);
+    let after = pixel(&mut w, 400.0, 300.0);
+    assert!(near(during, times(orange)) && near(after, during), "{during:?} {after:?}");
+
+    push(&mut w, "Reset Blend mode");
+    w.run_steps(3);
+    assert_eq!(w.state().project().main.layer(other).unwrap().blend, Blend::Normal);
+    assert!(near(pixel(&mut w, 400.0, 300.0), orange));
+    // It's in the layer's own menu too.
+    let name = find(&w, "Layer 1").center();
+    right_click(&mut w, name);
+    push(&mut w, "Blend Mode");
+    w.run_steps(20);
+    picture(&mut w, "blend-menu");
+    push(&mut w, "Screen");
+    assert_eq!(w.state().project().main.layer(layer).unwrap().blend, Blend::Screen);
 }

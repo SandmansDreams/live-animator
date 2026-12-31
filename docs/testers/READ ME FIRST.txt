@@ -29,7 +29,9 @@ FINDING YOUR WAY AROUND
 
   B, E             Brush, eraser
   P                Pixel brush. It paints soft or hard-edged pixels, where the
-                   brush draws shapes. A cel can have one or the other
+                   brush draws shapes. A cel can have one or the other. Click
+                   the picture of a stroke on the right to choose a brush, or to
+                   save your own
   V                Select and move
   W                Lasso. Draw around something to select it
   R, O, L          Rectangle, oval, line
@@ -82,13 +84,26 @@ a piece with its own timeline that you can use again and again.
 The Samples folder has three finished projects to open and take apart.
 
 
+IF YOU HAVE BRUSHES FROM ANOTHER APP
+
+Drop them on the window, or use File > Import Brushes. These work:
+
+  .abr               Photoshop
+  .brushset, .brush  Procreate
+  .sut               Clip Studio Paint
+  .png, .jpg         Any picture, with Import Brushes. Its dark parts paint
+
+A list will tell you what didn't come over, such as brushes that mix wet
+paint. Clip Studio Paint's have never been tried with a real file, so please
+tell us how yours turn out.
+
+
 IF YOU HAVE OLD FLASH FILES
 
 Use File > Open on a .fla from Flash 8 or later, or drop it on the window.
 It becomes a new project, and your original isn't touched. This is brand new,
-and a list will tell you what came out different. Blend
-modes don't work yet. If a file won't open or looks wrong, please tell us
-what's in it.
+and a list will tell you what came out different. If a file won't open or
+looks wrong, please tell us what's in it.
 
 
 IF YOU HAVE A TABLET

@@ -6,7 +6,7 @@ use crate::app::{App, Tool};
 use crate::gradients::ramp;
 use crate::icons;
 use crate::menus::tweened;
-use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, number, primary, section, settled, tip, width_field};
+use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, number, primary, reset, section, settled, tip, width_field};
 use crate::theme::colors;
 use crate::timeline::Edit;
 use eframe::egui::{self, RichText};
@@ -208,7 +208,13 @@ impl App {
         };
         let e = entry_of(Action::Tool(self.tool));
         heading(ui, icons::of(e.action), e.name);
+        if self.tool == Tool::PixelBrush {
+            self.brush_button(ui);
+        }
         self.options(ui, "tool", keys);
+        if self.tool == Tool::PixelBrush {
+            self.brush_details(ui);
+        }
         if matches!(self.tool, Tool::Rectangle | Tool::Oval) {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.with_fill, "Fill it");
@@ -229,13 +235,18 @@ impl App {
     }
 
     /// Rows of settings, by their keys.
-    fn options(&mut self, ui: &mut egui::Ui, salt: &str, keys: &[&str]) {
-        grid(salt).show(ui, |ui| {
+    pub(crate) fn options(&mut self, ui: &mut egui::Ui, salt: &str, keys: &[&str]) {
+        grid(salt).num_columns(3).min_col_width(18.0).show(ui, |ui| {
             for s in keys.iter().filter_map(|k| settings::find(k)) {
                 let name = ui.label(s.name).on_hover_text(s.help).id;
                 let now = settings::get(s.key, &self.editor.project().settings, &self.user);
                 if let Some(v) = control(ui, s, &now, name, true) {
-                    self.set(s.key, v);
+                    self.set_here(s.key, v);
+                }
+                // A brush has its own idea of what's usual.
+                let usual = self.of_the_brush(s.key).unwrap_or_else(|| s.default());
+                if reset(ui, s.name, (now != usual).then(|| s.words(&usual))) {
+                    self.set_here(s.key, usual);
                 }
                 ui.end_row();
             }

@@ -1,10 +1,10 @@
 //! Keeps painted drawings on the GPU. Only the tiles that have changed since the last time are sent,
 //! so a stroke on a big drawing costs no more than one on a small drawing.
 
-use engine::pixels::{Area, SIDE, corner};
+use engine::pixels::{Area, SIDE, Spot, corner};
 use engine::{Id, Pixels};
 use geom::{Affine, Rect};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use vello::Renderer;
 use vello::peniko::ImageData;
 use vello::wgpu;
@@ -19,13 +19,18 @@ const LIVE_STEP: i32 = 1024;
 /// How many pixels of pictures Vello can hold at once, with some room left for everything else. It
 /// leaves out whatever doesn't fit.
 const ROOM: u64 = (crate::LARGEST as u64).pow(2) / 4 * 3;
-/// The smallest a drawing gets shrunk, as one pixel for this many each way.
-const SMALLEST: u32 = 16;
+/// The smallest a drawing gets shrunk, as one pixel for this many each way. A tile still has to come
+/// out as a whole number of pixels.
+const SMALLEST: u32 = SIDE as u32;
+/// Drawings are shrunk in pieces of up to this size, so it doesn't matter how big they are.
+const PIECE: i32 = 2048;
 
 pub struct Sheets {
     module: wgpu::ShaderModule,
     /// By how much they shrink.
     shrink: HashMap<u32, wgpu::RenderPipeline>,
+    /// Where each piece goes before it's shrunk.
+    piece: Option<wgpu::Texture>,
     slots: Vec<Slot>,
     draw: u64,
     /// How many pixels have been handed out for this draw.
@@ -37,9 +42,8 @@ struct Slot {
     pixels: Pixels,
     area: Area,
     by: u32,
-    source: wgpu::Texture,
-    /// Where it's shrunk to, if it is.
-    small: Option<wgpu::TextureView>,
+    /// Shrunk, unless `by` is 1.
+    texture: wgpu::Texture,
     image: ImageData,
     used: u64,
 }
@@ -59,7 +63,7 @@ pub fn enlarged(at: &Affine) -> f32 {
 
 impl Sheets {
     pub fn new(device: &wgpu::Device) -> Sheets {
-        Sheets { module: device.create_shader_module(wgpu::include_wgsl!("pixels.wgsl")), shrink: HashMap::new(), slots: Vec::new(), draw: 0, taken: 0 }
+        Sheets { module: device.create_shader_module(wgpu::include_wgsl!("pixels.wgsl")), shrink: HashMap::new(), piece: None, slots: Vec::new(), draw: 0, taken: 0 }
     }
 
     /// Call before each drawing of the stage.
@@ -88,8 +92,8 @@ impl Sheets {
         while by < SMALLEST && (w.max(h) / by > most || u64::from(w / by) * u64::from(h / by) + self.taken > ROOM) {
             by *= 2;
         }
-        if w.max(h) > device.limits().max_texture_dimension_2d {
-            // Only if it's far bigger than any stage.
+        if w.max(h) / by > most {
+            // Only if it's as big as a hundred stages.
             return None;
         }
         self.taken += u64::from(w / by) * u64::from(h / by);
@@ -105,79 +109,128 @@ impl Sheets {
             s.used = self.draw;
             return s.image.clone();
         }
-        let same = |s: &Slot, spot| s.pixels.tile(spot).map(|t| t.id) == pixels.tile(spot).map(|t| t.id);
         // One that isn't in use now, with as much as possible of the same on it already.
         let free = self.slots.iter().enumerate().filter(|(_, s)| s.used < self.draw && fits(s));
-        let n = free.min_by_key(|(_, s)| area.spots().filter(|p| !same(s, *p)).count()).map(|(n, _)| n);
+        let n = free.min_by_key(|(_, s)| changed(&s.pixels, pixels, area).len()).map(|(n, _)| n);
         let n = n.unwrap_or_else(|| self.add(device, renderer, *area, by));
         let slot = &mut self.slots[n];
-        let changed: Vec<_> = area.spots().filter(|p| !same(slot, *p)).collect();
+        let changed = changed(&slot.pixels, pixels, area);
         (slot.drawing, slot.pixels, slot.used) = (id, pixels.clone(), self.draw);
         if changed.is_empty() {
             return slot.image.clone();
         }
         renderer.mark_override_image_dirty(&slot.image);
-        let (w, h) = area.size();
-        let layout = |wide: u32| wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 4), rows_per_image: None };
-        if changed.len() * 4 > area.spots().count() {
-            queue.write_texture(slot.source.as_image_copy(), pixels.copy(area).as_flattened(), layout(w), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-        } else {
-            let side = SIDE as u32;
-            for spot in changed {
-                let (x, y) = corner(spot);
-                let origin = wgpu::Origin3d { x: (x - area.left) as u32, y: (y - area.top) as u32, z: 0 };
-                let block = pixels.tile(spot).map(|t| t.block());
-                let bytes = block.as_ref().map_or(&[0; SIDE * SIDE * 4][..], |b| b.as_flattened());
-                let to = wgpu::TexelCopyTextureInfo { origin, ..slot.source.as_image_copy() };
-                queue.write_texture(to, bytes, layout(side), wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 });
+        let send = |to: wgpu::TexelCopyTextureInfo, part: &Area| {
+            let (width, height) = part.size();
+            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+            queue.write_texture(to, pixels.copy(part).as_flattened(), layout, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+        };
+        let inside = |part: &Area| ((part.left - area.left) as u32, (part.top - area.top) as u32);
+        if by == 1 {
+            for strip in strips(&changed, area) {
+                let (x, y) = inside(&strip);
+                send(wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x, y, z: 0 }, ..slot.texture.as_image_copy() }, &strip);
             }
+            return slot.image.clone();
         }
-        if let Some(small) = &slot.small {
-            let pipeline = self.shrink.entry(by).or_insert_with(|| shrinker(device, &self.module, by));
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&slot.source.create_view(&Default::default())) }],
-            });
+        let piece = self.piece.get_or_insert_with(|| {
+            texture(device, (PIECE as u32, PIECE as u32), wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING)
+        });
+        let pipeline = self.shrink.entry(by).or_insert_with(|| shrinker(device, &self.module, by));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&piece.create_view(&Default::default())) }],
+        });
+        let small = slot.texture.create_view(&Default::default());
+        for part in pieces(&changed, area) {
+            let ((x, y), (w, h)) = (inside(&part), part.size());
+            // The shader looks for it at the same place, counting from where a whole piece would start.
+            let origin = wgpu::Origin3d { x: x % PIECE as u32, y: y % PIECE as u32, z: 0 };
+            send(wgpu::TexelCopyTextureInfo { origin, ..piece.as_image_copy() }, &part);
             let mut commands = device.create_command_encoder(&Default::default());
             {
+                // What's around it stays as it is.
                 let target = wgpu::RenderPassColorAttachment {
-                    view: small,
+                    view: &small,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 };
                 let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(target)], ..Default::default() });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &bind, &[]);
+                pass.set_scissor_rect(x / by, y / by, w / by, h / by);
                 pass.draw(0..3, 0..1);
             }
+            // Before the next piece takes its place.
             queue.submit([commands.finish()]);
         }
         slot.image.clone()
     }
 
     fn add(&mut self, device: &wgpu::Device, renderer: &mut Renderer, area: Area, by: u32) -> usize {
-        let make = |width, height, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("painted drawing"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage,
-                view_formats: &[],
-            })
-        };
         let (w, h) = area.size();
-        let source = make(w, h, wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
-        let small = (by > 1).then(|| make(w / by, h / by, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC));
-        let view = small.as_ref().map(|t| t.create_view(&Default::default()));
-        let image = renderer.register_texture(small.unwrap_or_else(|| source.clone()));
-        self.slots.push(Slot { drawing: Id(0), pixels: Pixels::default(), area, by, source, small: view, image, used: 0 });
+        let how = if by == 1 { wgpu::TextureUsages::COPY_DST } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
+        let texture = texture(device, (w / by, h / by), how | wgpu::TextureUsages::COPY_SRC);
+        let image = renderer.register_texture(texture.clone());
+        self.slots.push(Slot { drawing: Id(0), pixels: Pixels::default(), area, by, texture, image, used: 0 });
         self.slots.len() - 1
     }
+}
+
+fn texture(device: &wgpu::Device, (width, height): (u32, u32), usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("painted drawing"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage,
+        view_formats: &[],
+    })
+}
+
+/// The tiles in an area that aren't the same in both, row by row and from left to right. Only looks
+/// at tiles that have paint, because an area can be far bigger than what's painted in it.
+fn changed(was: &Pixels, now: &Pixels, area: &Area) -> Vec<Spot> {
+    let side = SIDE as i32;
+    let (columns, rows) = (area.left.div_euclid(side)..=(area.right - 1).div_euclid(side), area.top.div_euclid(side)..=(area.bottom - 1).div_euclid(side));
+    let new = now.tiles().filter(|(s, t)| was.tile(*s).is_none_or(|o| o.id != t.id));
+    let gone = was.tiles().filter(|(s, _)| now.tile(*s).is_none());
+    let mut all: Vec<Spot> = new.chain(gone).map(|(s, _)| s).filter(|(x, y)| columns.contains(x) && rows.contains(y)).collect();
+    all.sort_unstable_by_key(|(x, y)| (*y, *x));
+    all
+}
+
+/// The tiles that have changed, cut up so that each part is within one piece, counting pieces from
+/// the area's corner.
+fn pieces(changed: &[Spot], area: &Area) -> Vec<Area> {
+    let mut by_piece: BTreeMap<(i32, i32), Vec<Spot>> = BTreeMap::new();
+    for spot in changed {
+        let (x, y) = corner(*spot);
+        by_piece.entry(((y - area.top).div_euclid(PIECE), (x - area.left).div_euclid(PIECE))).or_default().push(*spot);
+    }
+    by_piece.values().flat_map(|spots| strips(spots, area)).collect()
+}
+
+/// The tiles that have changed, as a few bigger pieces, because sending many small ones is slow. Each
+/// is as wide as the tiles in its rows need, and rows that need nearly the same go together.
+fn strips(changed: &[Spot], area: &Area) -> Vec<Area> {
+    let side = SIDE as i32;
+    let mut all: Vec<Area> = Vec::new();
+    // They come row by row, and from left to right.
+    for row in changed.chunk_by(|a, b| a.1 == b.1) {
+        let (Some(first), Some(last)) = (row.first(), row.last()) else { continue };
+        let ((left, top), (right, _)) = (corner(*first), corner(*last));
+        let new = Area { left, top, right: right + side, bottom: top + side }.intersect(area);
+        match all.last_mut() {
+            Some(a) if a.bottom == new.top && (a.left - new.left).abs() + (a.right - new.right).abs() <= side * 4 => *a = a.union(&new),
+            _ => all.push(new),
+        }
+    }
+    all
 }
 
 fn shrinker(device: &wgpu::Device, module: &wgpu::ShaderModule, by: u32) -> wgpu::RenderPipeline {

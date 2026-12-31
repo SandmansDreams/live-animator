@@ -18,6 +18,7 @@ pub enum Ask {
     /// Where to save, and what to do after that.
     Save(Option<Then>),
     Import(To),
+    Brushes,
     /// Where an export should go.
     Export(Choice),
 }
@@ -86,6 +87,11 @@ impl App {
                 let picked = ask.add_filter(kind.to_uppercase(), &[kind]).set_file_name(format!("{}.{kind}", self.editor.name())).save_file();
                 std::thread::spawn(move || done(pollster::block_on(picked).map(|f| f.path().to_owned()).into_iter().collect()));
             }
+            Ask::Brushes => {
+                let all = [brushes::FILES, brushes::PICTURES].concat();
+                let picked = ask.add_filter("Brushes and pictures", &all).pick_files();
+                std::thread::spawn(move || done(pollster::block_on(picked).unwrap_or_default().iter().map(|f| f.path().to_owned()).collect()));
+            }
             Ask::Import(to) => {
                 let all: Vec<&str> = [media::VIDEO, media::AUDIO, media::IMAGES].concat();
                 let ask = ask
@@ -121,6 +127,7 @@ impl App {
                 }
             }
             Ask::Import(to) => self.import(paths, to),
+            Ask::Brushes => self.import_brushes(paths),
             Ask::Export(choice) => {
                 let kind = choice.format.extension();
                 let right = first.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind) || (kind == "jpg" && e.eq_ignore_ascii_case("jpeg")));

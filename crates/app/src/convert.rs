@@ -38,7 +38,7 @@ impl App {
                 if notes.is_empty() {
                     self.say("It's open. Save it to keep it as a project.");
                 } else {
-                    self.dialog = Some(Dialog::Converted { name: converting.name, notes });
+                    self.dialog = Some(Dialog::Notes { heading: format!("{} is now a project", converting.name), about: "The original stays as it was. This is what's different here:".into(), notes });
                 }
                 return;
             }

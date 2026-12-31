@@ -985,6 +985,7 @@ pub(crate) fn set_rate_keeping_frames(p: &mut Project, rate: Rate, clips: bool) 
                 hidden: layer.hidden,
                 guide: layer.guide,
                 masking: if layer.masking == Masking::Masked { Masking::Masked } else { Masking::None },
+                blend: layer.blend,
                 effects,
                 ..Layer::new(format!("{} clips", layer.name))
             });

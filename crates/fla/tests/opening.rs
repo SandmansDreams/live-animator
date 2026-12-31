@@ -326,3 +326,14 @@ fn only_fills_count_in_a_mask_and_they_are_solid() {
     check(&p);
     assert!(p.scenes.iter().all(|s| p.uses(s.id) == 1 && !s.name.contains("as a mask")), "{:?}", p.scenes.iter().map(|s| (&s.name, p.uses(s.id))).collect::<Vec<_>>());
 }
+
+#[test]
+fn blend_modes_come_over_and_what_we_lack_is_said() {
+    let (p, notes, _dir) = open("filters");
+    let picture = evaluate(&p, engine::Tick::ZERO);
+    let mut blends: Vec<&str> = picture.groups.iter().filter_map(|g| if let engine::Look::Blend(b) = g.look { Some(b.name()) } else { None }).collect();
+    blends.sort_unstable();
+    println!("{blends:?} {notes:?}");
+    assert_eq!(blends, ["Add", "Difference", "Hard Light", "Multiply", "Overlay", "Screen"]);
+    assert!(notes.iter().any(|n| n.contains("Subtract, Invert")));
+}

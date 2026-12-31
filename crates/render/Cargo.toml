@@ -14,4 +14,5 @@ filmcraft-color = { git = "https://github.com/storytold/filmcraft", rev = "fe83b
 filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }
 
 [dev-dependencies]
+brushes.workspace = true
 filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "fe83bceacc9a6f808212da72866065186cff4f64" }

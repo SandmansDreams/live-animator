@@ -10,6 +10,8 @@ pub use p::{
     PLUS, REPEAT, SLIDERS_HORIZONTAL, SPARKLE, STACK, STOP, SWAP, TIMER, TRASH, WARNING,
 };
 
+pub const BRUSH_TIP: &str = p::DOTS_THREE_CIRCLE;
+pub const RESET: &str = p::ARROW_COUNTER_CLOCKWISE;
 pub const FIND: &str = p::MAGNIFYING_GLASS;
 pub const RECENT: &str = p::CLOCK_COUNTER_CLOCKWISE;
 pub const EASING: &str = p::BEZIER_CURVE;
@@ -20,6 +22,7 @@ pub fn of(action: Action) -> &'static str {
         Action::Open => p::FOLDER_OPEN,
         Action::Save | Action::SaveAs => p::FLOPPY_DISK,
         Action::Import => p::DOWNLOAD_SIMPLE,
+        Action::ImportBrushes => p::PAINT_BRUSH_BROAD,
         Action::Export => p::EXPORT,
         Action::Settings => GEAR,
         Action::Quit => p::SIGN_OUT,

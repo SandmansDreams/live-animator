@@ -3,6 +3,7 @@
 use crate::ask::{Ask, Asking};
 use crate::dialogs::{Dialog, Then};
 use crate::effects::Whose;
+use crate::brush_picker::BrushPicker;
 use crate::exporting::{Choice, Exporting, Preview};
 use crate::clipboard::Copied;
 use crate::import::Import;
@@ -33,6 +34,7 @@ pub struct Folders {
     /// For recordings made before the project is saved. After that they go next to it.
     pub recordings: PathBuf,
     pub previews: PathBuf,
+    pub brushes: PathBuf,
     /// What went wrong, for sending to whoever can fix it.
     pub log: PathBuf,
 }
@@ -43,7 +45,7 @@ impl Folders {
         Folders::inside(&base)
     }
     pub fn inside(base: &Path) -> Folders {
-        Folders { settings: base.join("settings.json"), recent: base.join("recent.json"), recovery: base.join("recovery"), recordings: base.join("Recordings"), previews: base.join("previews"), log: base.join("Live Animator log.txt") }
+        Folders { settings: base.join("settings.json"), recent: base.join("recent.json"), recovery: base.join("recovery"), recordings: base.join("Recordings"), previews: base.join("previews"), brushes: base.join("Brushes"), log: base.join("Live Animator log.txt") }
     }
 }
 
@@ -81,6 +83,7 @@ pub struct App {
     pub(crate) copied: Option<Copied>,
     pub sources: Sources,
     pub(crate) imports: Vec<Import>,
+    pub(crate) picker: BrushPicker,
     pub(crate) exporting: Option<Exporting>,
     pub(crate) previewed: Option<Preview>,
     pub(crate) last_export: Choice,
@@ -180,6 +183,7 @@ impl App {
         theme::install(&cc.egui_ctx, &user);
         let editor = Editor::new(blank(&user));
         let left_behind = recovery::find(&folders.recovery);
+        let picker = BrushPicker::open(&folders.brushes);
         let mut app = App {
             layer: editor.project().main.layers[0].id,
             more_layers: (Id(0), Vec::new()),
@@ -198,6 +202,7 @@ impl App {
             copied: None,
             sources: Sources::new(&cc.egui_ctx),
             imports: Vec::new(),
+            picker,
             exporting: None,
             previewed: None,
             last_export: Choice::default(),
@@ -285,6 +290,15 @@ impl App {
     pub fn set(&mut self, key: &str, value: Value) {
         self.user.insert(key.to_owned(), value);
         self.unsaved_settings = true;
+    }
+    /// Changes a setting where it counts, which is in the project if that has its own value.
+    pub(crate) fn set_here(&mut self, key: &str, value: Value) {
+        let own = settings::find(key).is_some_and(|s| s.per_project) && self.project().settings.contains_key(key);
+        if own {
+            self.run(&Command::SetSetting { key: key.to_owned(), value: Some(value) });
+        } else {
+            self.set(key, value);
+        }
     }
 
     /// Makes a change as one undo step.
@@ -580,6 +594,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.poll_merging(&ctx);
         self.poll_imports();
+        self.poll_brushes();
         self.poll_export();
         self.dropped_files(&ctx);
         self.tick(&ctx);

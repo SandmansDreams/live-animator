@@ -27,6 +27,7 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 - **`parley`** 0.13.0 lays out text and finds fonts, and **`skrifa`** 0.50.0 reads the letters' shapes. Both are Apache-2.0 or MIT.
 - **`swf`** 0.5.0, from [Ruffle](https://github.com/ruffle-rs/ruffle), writes SWF files (MIT or Apache-2.0).
 - **`filmcraft-export`** and **`filmcraft-isobmff`** write MP4 files, and craft-libs' **`craft-video`** and **`craft-audio`** encode H.264, AAC and MP3. They come from the same commits as `filmcraft-*` above.
+- **`craft-psd`** reads Photoshop's brush files, and **`craft-plist`** the settings in Procreate's. They come from craft-libs at commit `cdc0c31a0585ae0f2d9fe5b9409499134720c44f` (MIT or Apache-2.0). The rest of reading Procreate's and Clip Studio Paint's brushes is our own code.
 - **`image`** 0.25.10 and **`flate2`** write PNG, JPG and compressed data, and **`kurbo`** 0.13.2 turns curves into the kind SWF uses. All are MIT or Apache-2.0.
 - **`jpeg-encoder`** adds the Independent JPEG Group license, **`libfuzzer-sys`** adds NCSA, and **`notify`** is CC0-1.0. All three allow paid use.
 

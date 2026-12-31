@@ -204,3 +204,154 @@ fn hard_pixels_look_like_pixels() {
     assert!(before.iter().any(|c| *c != WHITE) && edge(&mut w) == before);
     picture(&mut w, "pixels-hard-and-soft");
 }
+
+fn number(w: &Window, key: &str) -> i64 {
+    w.state().setting(key)
+}
+/// Opens the list of brushes, and gives the button that opens it.
+fn open_brushes(w: &mut Window) {
+    let name = format!("Brush: {}", w.state().brush_name());
+    push(w, &name);
+    w.run_steps(4);
+}
+
+#[test]
+fn choosing_a_brush_changes_how_it_paints() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::P);
+    assert_eq!(w.state().brush_name(), "Round");
+    set(&mut w, settings::SMOOTH, 0);
+    open_brushes(&mut w);
+    picture(&mut w, "brush-list");
+    push(&mut w, "Chalk");
+    assert_eq!((w.state().brush_name(), number(&w, settings::PIXEL_SIZE), number(&w, settings::PIXEL_PAPER)), ("Chalk", 44, 75));
+    assert!(w.query_by_label("Spray").is_none(), "the list is closed");
+    let rows = [("Pencil", 200.0), ("Ink Pen", 300.0), ("Chalk", 400.0), ("Charcoal", 520.0), ("Dry Brush", 640.0), ("Airbrush", 770.0), ("Spray", 770.0), ("Splatter", 920.0)];
+    color(&mut w, BLUE);
+    for (name, y) in rows {
+        open_brushes(&mut w);
+        push(&mut w, name);
+        let line: Vec<(f32, f32)> = (0..=30).map(|n| (300.0 + n as f32 * 44.0, y + (n as f32 * 0.4).sin() * 30.0)).collect();
+        stroke(&mut w, &line);
+    }
+    picture(&mut w, "brush-strokes");
+    // Chalk leaves bare paper inside its stroke, and paints some of it solid.
+    let pixels = drawing(&w).pixels().unwrap().clone();
+    let across: Vec<u8> = (0..300).map(|n| pixels.color_at(pixels.place.inverse().unwrap().apply(point(900.0 + n as f32, 395.0))).map_or(0, |c| c.0[3])).collect();
+    assert!(across.iter().any(|a| *a < 40) && across.iter().any(|a| *a > 200), "{across:?}");
+}
+
+#[test]
+fn a_brush_of_your_own_can_be_saved_changed_and_deleted() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::P);
+    set(&mut w, settings::PIXEL_SCATTER, 150);
+    w.run_steps(2);
+    push(&mut w, "Save as New");
+    assert_eq!(w.state().brush_name(), "Round 2");
+    set(&mut w, settings::PIXEL_SCATTER, 300);
+    w.run_steps(2);
+    push(&mut w, "Update");
+    set(&mut w, settings::PIXEL_SCATTER, 0);
+    w.run_steps(2);
+    push(&mut w, "Reset");
+    assert_eq!(number(&w, settings::PIXEL_SCATTER), 300);
+    push(&mut w, "Brush details");
+    w.run_steps(20);
+    picture(&mut w, "brush-details");
+    push(&mut w, "Brush details");
+    w.run_steps(20);
+    // Starters stay as they are.
+    open_brushes(&mut w);
+    assert!(w.query_by_label("Delete Brush").is_some());
+    scroll_properties(&mut w, -2000.0);
+    push(&mut w, "Round");
+    assert_eq!(number(&w, settings::PIXEL_SCATTER), 0);
+    open_brushes(&mut w);
+    assert!(w.query_by_label("Delete Brush").is_none());
+    // Further down than what shows.
+    scroll_properties(&mut w, 2000.0);
+    push(&mut w, "Round 2");
+    open_brushes(&mut w);
+    push(&mut w, "Delete Brush");
+    w.run_steps(4);
+    picture(&mut w, "brush-delete");
+    push(&mut w, "Cancel");
+    assert_eq!(w.state().brush_name(), "Round 2");
+    open_brushes(&mut w);
+    push(&mut w, "Delete Brush");
+    w.run_steps(4);
+    push(&mut w, "Delete");
+    assert_eq!(w.state().brush_name(), "Round");
+    // The one that's chosen stays so, with its size, for the next time.
+    open_brushes(&mut w);
+    push(&mut w, "Ink Pen");
+    set(&mut w, settings::PIXEL_SIZE, 77);
+    w.run_steps(3);
+    drop(w);
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::P);
+    w.run_steps(3);
+    assert_eq!((w.state().brush_name(), number(&w, settings::PIXEL_SIZE)), ("Ink Pen", 77));
+    // One setting goes back to what it is in the brush, and the others stay.
+    set(&mut w, settings::PIXEL_OPACITY, 40);
+    w.run_steps(3);
+    push(&mut w, "Reset Pixel brush size");
+    assert_eq!((number(&w, settings::PIXEL_SIZE), number(&w, settings::PIXEL_OPACITY)), (22, 40));
+    push(&mut w, "Reset");
+    assert_eq!(number(&w, settings::PIXEL_OPACITY), 100);
+}
+
+fn finish_brushes(w: &mut Window, name: &str) {
+    let began = std::time::Instant::now();
+    while w.state().brush_name() != name {
+        assert!(began.elapsed().as_secs() < 20, "still {}", w.state().brush_name());
+        w.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    w.run_steps(3);
+}
+
+#[test]
+fn brushes_come_from_photoshop_files_and_pictures() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    // One round brush, 60 px, half as high as it's wide.
+    let numbers = [1u16, 1, 1, 0, 14, 0, 0, 40, 60, 50, 0, 100];
+    let abr = dir.path().join("Inks.abr");
+    std::fs::write(&abr, numbers.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>()).unwrap();
+    let at = on_stage(&w, 900.0, 500.0);
+    drop_files(&mut w, at, &[&abr]);
+    finish_brushes(&mut w, "Inks 1");
+    assert_eq!(w.state().tool, live_animator::Tool::PixelBrush);
+    assert_eq!([settings::PIXEL_SIZE, settings::PIXEL_ROUND, settings::PIXEL_SPACING].map(|k| number(&w, k)), [60, 50, 40]);
+    assert!(w.state().project().media.is_empty());
+    // A picture whose left half is dark.
+    let leaf = dir.path().join("Leaf.png");
+    image::RgbaImage::from_fn(64, 64, |x, _| image::Rgba(if x < 32 { [0, 0, 0, 255] } else { [255; 4] })).save(&leaf).unwrap();
+    let ctx = w.ctx.clone();
+    w.state_mut().act(live_animator::Action::ImportBrushes, &ctx);
+    assert!(w.state().is_asking());
+    w.state_mut().answer(vec![leaf], &ctx);
+    finish_brushes(&mut w, "Leaf");
+    color(&mut w, RED);
+    click_stage(&mut w, 900.0, 500.0);
+    // 100 high, and with its empty half cut off, 50 wide.
+    assert_eq!([(880.0, 500.0), (920.0, 460.0), (930.0, 500.0), (870.0, 500.0)].map(|(x, y)| pixel(&mut w, x, y)), [RED, RED, WHITE, WHITE]);
+    open_brushes(&mut w);
+    picture(&mut w, "brush-list-imported");
+    assert!(w.query_by_label("Leaf").is_some(), "it opens at the chosen brush");
+    plain(&mut w, Key::Escape);
+    // One that isn't a brush says so.
+    let bad = dir.path().join("Broken.BrushSet");
+    std::fs::write(&bad, b"nothing here").unwrap();
+    drop_files(&mut w, at, &[&bad]);
+    let began = std::time::Instant::now();
+    while w.query_by_label_contains("Some brushes couldn't be imported.").is_none() {
+        assert!(began.elapsed().as_secs() < 20);
+        w.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

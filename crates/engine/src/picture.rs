@@ -2,6 +2,7 @@
 
 use crate::clip::Still;
 use crate::art;
+use crate::blend::Blend;
 use crate::effects::{Effect, What, reach};
 use crate::masks::Masking;
 use crate::palette::Swatch;
@@ -74,6 +75,9 @@ pub enum Look {
     Vignette { strength: f32, size: f32, softness: f32 },
     /// The last `by` drawings are a mask. They aren't shown, and the others only are where those are.
     Masked { by: usize },
+    /// Mixes with what's under it in some other way than covering it. What's under it is everything
+    /// before it in the group that it's right inside of.
+    Blend(Blend),
 }
 
 impl Placed {
@@ -93,6 +97,18 @@ impl Group {
         let by = if let Look::Masked { by } = self.look { by } else { 0 };
         self.to - by..self.to
     }
+}
+
+/// The groups that aren't in any other of these, each with the ones inside it.
+pub fn outermost(groups: &[Group]) -> impl Iterator<Item = (&Group, &[Group])> {
+    let mut left = groups;
+    std::iter::from_fn(move || {
+        let (g, after) = left.split_first()?;
+        let inside = after.iter().take_while(|h| h.from >= g.from && h.to <= g.to).count();
+        let (inner, rest) = after.split_at(inside);
+        left = rest;
+        Some((g, inner))
+    })
 }
 
 impl Picture {
@@ -157,6 +173,44 @@ impl Picture {
         // Its end isn't known yet.
         self.groups.push(Group { from: n, to: usize::MAX, look, background });
     }
+    /// Adds some of another picture's drawings, and the groups around those.
+    fn append(&mut self, other: &Picture, drawings: Range<usize>, groups: &[Group]) {
+        let n = self.drawings.len();
+        self.groups.extend(groups.iter().map(|g| Group { from: g.from - drawings.start + n, to: g.to - drawings.start + n, ..*g }));
+        self.drawings.extend_from_slice(&other.drawings[drawings]);
+    }
+
+    /// Adds what a mask covers, with the mask. Whatever is blended is masked by itself, so that it
+    /// still mixes with everything under the mask too, and not only with what's in it.
+    fn append_masked(&mut self, shown: &Picture, mask: &Picture) {
+        // Without a mask nothing gets through, and without anything under it nothing shows.
+        if mask.drawings.is_empty() {
+            return;
+        }
+        let mut add = |drawings: Range<usize>, groups: &[Group], blend: Option<Look>| {
+            if drawings.is_empty() {
+                return;
+            }
+            let count = self.groups.len();
+            blend.into_iter().for_each(|look| self.open(look, false));
+            self.open(Look::Masked { by: mask.drawings.len() }, false);
+            self.append(shown, drawings, groups);
+            self.append(mask, 0..mask.drawings.len(), &mask.groups);
+            self.close(count);
+        };
+        let (mut from, mut at) = (0, 0);
+        let mut k = 0;
+        for (g, inner) in outermost(&shown.groups) {
+            if let Look::Blend(_) = g.look {
+                add(from..g.from, &shown.groups[at..k], None);
+                add(g.from..g.to, inner, Some(g.look));
+                (from, at) = (g.to, k + 1 + inner.len());
+            }
+            k += 1 + inner.len();
+        }
+        add(from..shown.drawings.len(), &shown.groups[at..], None);
+    }
+
     /// Ends every group opened since there were `count`.
     fn close(&mut self, count: usize) {
         let n = self.drawings.len();
@@ -323,20 +377,10 @@ impl Looking<'_> {
                 self.layer(mask, t, &at, out);
                 out.close(count);
             } else {
-                let (from, count) = (out.drawings.len(), out.groups.len());
-                out.open(Look::Masked { by: 0 }, false);
-                masked(out);
-                let start = out.drawings.len();
-                self.layer(mask, t, &at, out);
-                let by = out.drawings.len() - start;
-                if by == 0 || start == from {
-                    // Without a mask nothing gets through, and without anything under it nothing shows.
-                    out.drawings.truncate(from);
-                    out.groups.truncate(count);
-                    continue;
-                }
-                out.groups[count].look = Look::Masked { by };
-                out.close(count);
+                let (mut shown, mut by) = (Picture::empty(self.project), Picture::empty(self.project));
+                masked(&mut shown);
+                self.layer(mask, t, &at, &mut by);
+                out.append_masked(&shown, &by);
             }
         }
         out.close(count);
@@ -345,6 +389,9 @@ impl Looking<'_> {
     fn layer(&self, layer: &Layer, t: Tick, at: &Affine, out: &mut Picture) {
         let Some(showing) = layer.showing(t, self.project.rate.frame()).filter(|_| layer.shows(self.guides)) else { return };
         let count = out.groups.len();
+        if !layer.blend.is_normal() && layer.masking != Masking::Mask {
+            out.open(Look::Blend(layer.blend), false);
+        }
         let at = out.enter(&layer.effects, t, layer.end(), at, false, self.seed);
         match showing {
             Showing::One(item) => self.item(item, t, &at, out),

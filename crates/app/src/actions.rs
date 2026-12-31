@@ -16,6 +16,7 @@ pub enum Action {
     Save,
     SaveAs,
     Import,
+    ImportBrushes,
     Export,
     Settings,
     Quit,
@@ -120,6 +121,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Save, "File", "Save", &[cmd(Key::S)], true),
     entry(Action::SaveAs, "File", "Save As…", &[cmd_shift(Key::S)], false),
     entry(Action::Import, "File", "Import…", &[cmd(Key::I)], true),
+    entry(Action::ImportBrushes, "File", "Import Brushes…", &[], false),
     entry(Action::Export, "File", "Export…", &[cmd(Key::E)], false),
     entry(Action::Settings, "File", "Settings…", &[cmd(Key::Comma)], true),
     entry(Action::Quit, "File", "Quit", &[cmd(Key::Q)], true),
@@ -307,6 +309,7 @@ impl App {
             Action::Save => self.save(false, None, ctx),
             Action::SaveAs => self.save(true, None, ctx),
             Action::Import => self.choose_files(crate::import::To::Library),
+            Action::ImportBrushes => self.ask(crate::ask::Ask::Brushes),
             Action::Export => self.open_export(),
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::Undo => {

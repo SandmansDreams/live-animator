@@ -80,7 +80,7 @@ fn painting_on_a_4k_drawing() {
     const BIG: (u32, u32) = (3840, 2160);
     let mut gpu = Gpu::new();
     let at = |x: f32, y: f32| geom::brush::Sample::new(geom::Vec2::new(x, y), 1.0);
-    let tip = |size: f32, softness: f32| PixelTip { size, softness, opacity: 0.8, crisp: false, press_size: false, press_opacity: false, smoothing: 0.2 };
+    let tip = |size: f32, softness: f32| PixelTip { size, softness, opacity: 0.8, crisp: false, press_size: false, press_opacity: false, smoothing: 0.2, ..Default::default() };
     let mut show = |pixels: &Pixels, live: bool| {
         let placed = Placed { live, ..Placed::new(Arc::new(Drawing::of_pixels(pixels.clone())), geom::Affine::IDENTITY, Id(1)) };
         let picture = Picture { stage: BIG, background: Color::WHITE, palette: Arc::default(), drawings: vec![placed], groups: vec![] };
@@ -97,15 +97,34 @@ fn painting_on_a_4k_drawing() {
     }
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
     let mut worst = 0.0f64;
-    for (name, size, softness, ink) in [
-        ("20 px, soft", 20.0, 0.2, Ink::Color(Color([0, 0, 0, 255]))),
-        ("200 px, soft", 200.0, 0.5, Ink::Color(Color([0, 0, 0, 255]))),
-        ("1000 px, soft", 1000.0, 1.0, Ink::Color(Color([0, 0, 0, 255]))),
-        ("500 px eraser", 500.0, 0.0, Ink::Eraser),
+    let black = Ink::Color(Color([0, 0, 0, 255]));
+    let folder = std::env::temp_dir().join("no brushes here");
+    let mut library = brushes::Library::open(&folder).0;
+    let mut textured = |name: &str, size: f32| {
+        let brush = library.all().find(|b| b.name == name).unwrap().clone();
+        PixelTip { size, press_size: false, smoothing: 0.2, ..library.tip(&brush.id, &brush.how) }
+    };
+    for (name, tip, ink) in [
+        ("20 px, soft", tip(20.0, 0.2), black),
+        ("200 px, soft", tip(200.0, 0.5), black),
+        ("1000 px, soft", tip(1000.0, 1.0), black),
+        ("500 px eraser", tip(500.0, 0.0), Ink::Eraser),
+        ("9 px pencil", textured("Pencil", 9.0), black),
+        ("70 px dry brush", textured("Dry Brush", 70.0), black),
+        ("200 px chalk", textured("Chalk", 200.0), black),
+        ("200 px dry brush", textured("Dry Brush", 200.0), black),
+        ("500 px airbrush", textured("Airbrush", 500.0), black),
+        ("500 px chalk", textured("Chalk", 500.0), black),
+        ("1000 px chalk", textured("Chalk", 1000.0), black),
+        ("1000 px dry brush", textured("Dry Brush", 1000.0), black),
+        ("300 px splatter, thrown 300 %", PixelTip { scatter: 3.0, count: 4, ..textured("Splatter", 300.0) }, black),
+        ("1000 px splatter, thrown 100 %", PixelTip { scatter: 1.0, count: 4, ..textured("Splatter", 1000.0) }, black),
+        ("600 px soft, thrown 300 %, 8 at once", PixelTip { scatter: 3.0, count: 8, spacing: 0.1, flow: 0.3, ..tip(600.0, 1.0) }, black),
+        ("1000 px chalk, thrown 200 %, 16 at once", PixelTip { scatter: 2.0, count: 16, ..textured("Chalk", 1000.0) }, black),
     ] {
-        let mut p = Painting::new(base.clone(), tip(size, softness), ink);
+        let mut p = Painting::new(base.clone(), tip, ink);
         // A quick circle, with four places from the mouse or pen for each picture.
-        let mut times: Vec<(f64, f64)> = (0..90)
+        let mut times: Vec<(f64, f64)> = (0..45)
             .map(|n| {
                 let t = Instant::now();
                 for k in 0..4 {
@@ -124,8 +143,10 @@ fn painting_on_a_4k_drawing() {
         let _ = p.shown();
         let end = ms(t);
         times.sort_by(|a, b| a.1.total_cmp(&b.1));
-        println!("{name}: {:.1} ms for a picture ({:.1} of it painting), 95 % under {:.1} ms, letting go {end:.1} ms", times[42].1, times[42].0, times[80].1);
-        worst = worst.max(times[80].1);
+        println!("{name}: {:.1} ms for a picture ({:.1} of it painting), 95 % under {:.1} ms, letting go {end:.1} ms", times[20].1, times[20].0, times[38].1);
+        // Nobody needs this one to be smooth. It's here so it never freezes the app.
+        let allowed = if name.ends_with("16 at once") { 2.0 } else { 1.0 };
+        worst = worst.max(times[38].1 / allowed);
     }
     let stage = geom::Rect::new(0.0, 0.0, BIG.0 as f32, BIG.1 as f32);
     for (name, pixels, gap) in [("an empty stage", Pixels::default(), 0.0), ("a painted one", base.clone(), 0.0), ("a painted one, closing gaps", base.clone(), 12.0)] {

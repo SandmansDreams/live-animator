@@ -249,3 +249,91 @@ fn a_mask_only_lets_through_what_is_inside_it() {
     let p = draw(&mut gpu, vec![red(), mask(RED)], vec![(0, 2, Look::Tone(Tone::tint([0.0, 0.0, 1.0], 1.0))), (0, 2, Look::Masked { by: 1 })]);
     assert!(near(at(&p, 50, 50), [0, 0, 255], 0) && near(at(&p, 20, 20), white, 0));
 }
+
+/// What a blend mode makes of two solid colors, by the formulas that every program uses.
+fn blended(mode: Blend, under: [f32; 3], over: [f32; 3]) -> [f32; 3] {
+    let light = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let strength = |c: [f32; 3]| c.iter().copied().fold(0.0, f32::max) - c.iter().copied().fold(1.0, f32::min);
+    let lit = |c: [f32; 3], l: f32| {
+        let c = c.map(|v| v + l - light(c));
+        let (l, low, high) = (light(c), c.iter().copied().fold(1.0, f32::min), c.iter().copied().fold(0.0, f32::max));
+        let c = if low < 0.0 { c.map(|v| l + (v - l) * l / (l - low)) } else { c };
+        if high > 1.0 { c.map(|v| l + (v - l) * (1.0 - l) / (high - l)) } else { c }
+    };
+    let strong = |c: [f32; 3], s: f32| {
+        let low = c.iter().copied().fold(1.0, f32::min);
+        c.map(|v| if strength(c) > 0.0 { (v - low) * s / strength(c) } else { 0.0 })
+    };
+    let hard = |b: f32, s: f32| if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) };
+    let each = |f: &dyn Fn(f32, f32) -> f32| std::array::from_fn(|n| f(under[n], over[n]));
+    match mode {
+        Blend::Normal => over,
+        Blend::Darken => each(&f32::min),
+        Blend::Multiply => each(&|b, s| b * s),
+        Blend::ColorBurn => each(&|b, s| if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / s).min(1.0) }),
+        Blend::Lighten => each(&f32::max),
+        Blend::Screen => each(&|b, s| b + s - b * s),
+        Blend::ColorDodge => each(&|b, s| if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { (b / (1.0 - s)).min(1.0) }),
+        Blend::Add => each(&|b, s| (b + s).min(1.0)),
+        Blend::Overlay => each(&|b, s| hard(s, b)),
+        Blend::HardLight => each(&hard),
+        Blend::SoftLight => each(&|b, s| {
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (d - b) }
+        }),
+        Blend::Difference => each(&|b, s| (b - s).abs()),
+        Blend::Exclusion => each(&|b, s| b + s - 2.0 * b * s),
+        Blend::Hue => lit(strong(over, strength(under)), light(under)),
+        Blend::Saturation => lit(strong(under, strength(over)), light(under)),
+        Blend::Color => lit(over, light(under)),
+        Blend::Luminosity => lit(under, light(over)),
+    }
+}
+
+#[test]
+fn every_blend_mode_mixes_colors_the_usual_way() {
+    let mut gpu = Gpu::new();
+    for (under, over) in [([200, 120, 40], [60, 160, 220]), ([30, 90, 210], [240, 200, 20]), ([128, 128, 128], [255, 0, 0])] {
+        let solid = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        for mode in Blend::ALL.iter().flat_map(|a| *a) {
+            let both = vec![block(0.0, 0.0, 128.0, 96.0, solid(under)), block(40.0, 40.0, 40.0, 40.0, solid(over))];
+            let p = gpu.draw(&picture(both, vec![(1, 2, Look::Blend(*mode))]), SIZE, None);
+            let part = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+            let want = blended(*mode, part(under), part(over)).map(|v| (v * 255.0).round() as u8);
+            assert!(near(at(&p, 60, 60), want, 2), "{}: {:?} and not {want:?}", mode.name(), at(&p, 60, 60));
+            assert!(near(at(&p, 10, 10), under, 0), "nothing happens around it");
+        }
+    }
+}
+
+#[test]
+fn blending_goes_with_everything_else() {
+    let mut gpu = Gpu::new();
+    let gray = [128, 128, 128, 255];
+    let half = || block(0.0, 0.0, 128.0, 96.0, gray);
+    let red = || block(20.0, 20.0, 60.0, 60.0, [255, 128, 0, 255]);
+    let multiply = Look::Blend(Blend::Multiply);
+    // The background counts as something under it.
+    let mut p = picture(vec![red()], vec![(0, 1, multiply)]);
+    p.background = Color(gray);
+    assert!(near(at(&gpu.draw(&p, SIZE, None), 50, 50), [128, 64, 0], 1));
+    // Without anything there, it's just itself.
+    p.background = Color([0; 4]);
+    assert_eq!(at(&gpu.draw(&p, SIZE, None), 50, 50), [255, 128, 0, 255]);
+    // Half faded, it does half as much.
+    let p = gpu.draw(&picture(vec![half(), red()], vec![(1, 2, multiply), (1, 2, Look::Fade(0.5))]), SIZE, None);
+    assert!(near(at(&p, 50, 50), [128, 96, 64], 2), "{:?}", at(&p, 50, 50));
+    // Its effects are done before it's blended, also the slow ones.
+    let blur = Look::Blur { size: 16.0, edges: false };
+    let p = gpu.draw(&picture(vec![half(), red()], vec![(1, 2, multiply), (1, 2, blur)]), SIZE, None);
+    let edge = at(&p, 80, 50);
+    assert!(near(at(&p, 50, 50), [128, 64, 0], 4) && (60..100).contains(&edge[2]) && near(edge, [128, 96, 64], 8), "{edge:?}");
+    // Through a mask, it still sees what's under that.
+    let mask = block(40.0, 0.0, 88.0, 96.0, RED);
+    let p = gpu.draw(&picture(vec![half(), red(), mask], vec![(1, 3, multiply), (1, 3, Look::Masked { by: 1 })]), SIZE, None);
+    assert!(near(at(&p, 50, 50), [128, 64, 0], 1) && near(at(&p, 30, 50), [128, 128, 128], 0) && near(at(&p, 100, 50), [128, 128, 128], 0));
+    // A tint around both changes what comes out, and not what goes in.
+    let tone = Tone { times: [0.5, 1.0, 1.0], plus: [0.0, 0.0, 0.5] };
+    let p = gpu.draw(&picture(vec![half(), red()], vec![(0, 2, Look::Tone(tone)), (1, 2, multiply)]), SIZE, None);
+    assert!(near(at(&p, 50, 50), [64, 64, 128], 2), "{:?}", at(&p, 50, 50));
+}

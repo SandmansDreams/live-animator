@@ -7,6 +7,7 @@ use crate::arrange::{self, Around, open_gap, put, resize, set_rate, take};
 use crate::art::{self, Grab};
 use crate::corners::Curves;
 use crate::groups;
+use crate::blend::Blend;
 use crate::masks::{self, Masking};
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
@@ -55,6 +56,8 @@ pub enum Command {
     SetMasking { layer: Id, masking: Masking },
     /// Makes a layer a guide, or a normal layer again.
     SetGuide { layer: Id, guide: bool },
+    /// Changes how a layer mixes with what's under it.
+    SetBlend { layer: Id, blend: Blend },
     /// Adds the next cel at `frame`. In empty space it goes there. Partway through a held cel
     /// it takes over the rest of the hold. On a cel's first frame it goes straight after it.
     NewCel { layer: Id, frame: i64, hold: i64, copy: bool },
@@ -257,6 +260,7 @@ impl Command {
             Command::HideLayer { .. } => "Show Layer",
             Command::SetGuide { guide: true, .. } => "Turn into Guide Layer",
             Command::SetGuide { .. } | Command::SetMasking { masking: Masking::None, .. } => "Turn into Normal Layer",
+            Command::SetBlend { .. } => "Change Blend Mode",
             Command::AddMask { .. } => "Add Mask Layer",
             Command::SetMasking { masking: Masking::Mask, .. } => "Turn into Mask Layer",
             Command::SetMasking { masking: Masking::Masked, .. } => "Put in Mask",
@@ -382,6 +386,7 @@ impl Command {
             | Command::MoveLayer { layer, .. }
             | Command::HideLayer { layer, .. }
             | Command::SetGuide { layer, .. }
+            | Command::SetBlend { layer, .. }
             | Command::AddMask { over: layer }
             | Command::SetMasking { layer, .. }
             | Command::NewCel { layer, .. }
@@ -613,6 +618,7 @@ impl Command {
                 }
                 layer_mut(t, *layer)?.guide = *guide;
             }
+            Command::SetBlend { layer, blend } => layer_mut(t, *layer)?.blend = *blend,
             Command::AddMask { over } => {
                 let (n, name) = (place(t, *over)?, new_name(t, "Mask"));
                 done.layer = Some(masks::add(t, n, name)?.id);
@@ -1136,17 +1142,20 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
         Masking::Masked if t.mask_of(n).is_some_and(|n| went.contains(&n)) => Masking::Masked,
         _ => Masking::None,
     };
+    // One layer's blend mode stays on that layer, as the scene goes there. Several keep theirs in the
+    // scene, where they still mix with everything under it.
+    let several = went.len() > 1;
     let mut layers: Vec<(usize, Layer)> = Vec::new();
     for (n, item) in taken {
         if layers.last().is_none_or(|(m, _)| *m != n) {
-            layers.push((n, Layer { hidden: t.layers[n].hidden, guide: mixed && t.layers[n].guide, masking: masking(t, n), ..Layer::new(t.layers[n].name.clone()) }));
+            layers.push((n, Layer { hidden: t.layers[n].hidden, guide: mixed && t.layers[n].guide, masking: masking(t, n), blend: if several { t.layers[n].blend } else { Blend::Normal }, ..Layer::new(t.layers[n].name.clone()) }));
         }
         if let Some((_, l)) = layers.last_mut() {
             l.items.push(Item { start: item.start - start, ..item });
         }
     }
-    // On its layer, the scene would be a mask itself.
-    let above = if masking(t, top) == Masking::Mask { add_layer(t, Some(t.layers[top].id), false, false) } else { t.layers[top].id };
+    // On its layer, the scene would be a mask itself, or all of it would be blended.
+    let above = if masking(t, top) == Masking::Mask || (several && t.layers[top].blend != Blend::Normal) { add_layer(t, Some(t.layers[top].id), false, false) } else { t.layers[top].id };
     let scene = new_scene(p, Timeline { layers: layers.into_iter().map(|(_, l)| Arc::new(l)).collect(), ..Timeline::default() });
     let item = Item::new(start, end - start, in_place(p, scene, tween));
     let id = item.id;

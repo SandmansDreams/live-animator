@@ -453,7 +453,7 @@ fn a_tint_stays_a_tint_in_an_swf() {
 #[test]
 fn a_painted_drawing_is_one_picture_in_an_swf() {
     let paint = |crisp, points: &[(f32, f32)]| {
-        let tip = engine::PixelTip { size: 30.0, softness: 0.0, opacity: 1.0, crisp, press_size: false, press_opacity: false, smoothing: 0.0 };
+        let tip = engine::PixelTip { size: 30.0, softness: 0.0, opacity: 1.0, crisp, press_size: false, press_opacity: false, smoothing: 0.0, ..Default::default() };
         let mut p = engine::Painting::new(engine::Pixels::default(), tip, engine::Ink::Color(RED));
         points.iter().for_each(|(x, y)| p.go(&geom::brush::Sample::new(geom::Vec2::new(*x, *y), 1.0)));
         p.end(None);
@@ -500,4 +500,38 @@ fn a_mask_stays_a_mask_in_an_swf() {
     s.run(Command::Draw { layer: over, frame: 0, hold: 10, shapes: vec![half] });
     assert_eq!(placed(&mut s), (vec![(1, None), (2, None)], 1));
     assert!(export::limits(s.editor.project(), false).baked.is_some_and(|b| b.contains("masks")));
+}
+
+#[test]
+fn blend_modes_in_an_swf() {
+    let gray = Color([128, 128, 128, 255]);
+    let placed = |s: &Set| {
+        let file = read(&s.make(SWF, "a.swf"));
+        let tags = file.tags();
+        let find = |tags: &[swf::Tag]| tags.iter().filter_map(|t| if let swf::Tag::PlaceObject(p) = t { Some((p.depth, p.blend_mode)) } else { None }).collect::<Vec<_>>();
+        let inside: Vec<_> = tags.iter().filter_map(|t| if let swf::Tag::DefineSprite(s) = t { Some(find(&s.tags).len()) } else { None }).collect();
+        (find(&tags), inside, count(&tags, is_bitmap))
+    };
+    let set = |s: &mut Set, layer: Id, blend| s.run(Command::SetBlend { layer, blend });
+    let mut s = Set::new();
+    s.block([50.0, 50.0, 300.0, 200.0], gray, 0, 10);
+    let (over, item) = s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 10);
+    s.block([10.0, 10.0, 20.0, 20.0], BLUE, 0, 10);
+    // Flash has this one, and it's still a drawing.
+    set(&mut s, over, Blend::Multiply);
+    let multiply = Some(swf::BlendMode::Multiply);
+    assert_eq!(placed(&s), (vec![(1, None), (2, multiply), (3, None)], vec![1], 0));
+    assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
+    // Moving it doesn't take a new one for each frame.
+    s.run(Command::Tween(vec![item]));
+    let place = Place { at: geom::Vec2::new(400.0, 300.0), ..s.editor.project().main.item(item).unwrap().1.motion().unwrap().place_at(Tick::ZERO) };
+    s.run(Command::SetPlaces { places: vec![(item, place)], frame: 9 });
+    let (all, inside, _) = placed(&s);
+    assert_eq!((all.iter().filter(|p| **p == (2, multiply)).count(), inside), (10, vec![1]));
+
+    // Flash doesn't have this one, so it's in a picture with everything under it, and only that.
+    set(&mut s, over, Blend::SoftLight);
+    let (all, inside, pictures) = placed(&s);
+    assert_eq!((all.len(), inside.len(), pictures), (11, 0, 10));
+    assert_eq!(export::limits(s.editor.project(), false).baked.unwrap(), "Soft Light layers with everything under them");
 }

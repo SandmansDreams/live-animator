@@ -2,12 +2,12 @@
 
 use crate::app::App;
 use crate::panels::color_button;
-use crate::parts::number;
+use crate::parts::{number, reset};
 use crate::theme::{Colors, colors};
 use crate::timeline::{Drag, Map, diamond};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use engine::effects::{ALL, Knob, KnobKind, reach};
-use engine::{Color, Command, Edge, Effect, Id, Item, Kind, Layer, Target, Tick, What};
+use engine::{Blend, Color, Command, Edge, Effect, Id, Item, Kind, Layer, Masking, Target, Tick, What};
 
 /// Whose effects the panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub enum Whose {
     Layer,
     Everything,
 }
+
+pub(crate) const BLEND: &str = "How this layer's colors mix with everything under it.";
 
 /// How far a fade's handle stays from the end of its item, which is for trimming.
 const INSET: f32 = 11.0;
@@ -48,6 +50,9 @@ impl App {
                 }
             }
         });
+        if whose == Whose::Layer {
+            self.blend_row(ui);
+        }
         if let [on] = on.as_slice() {
             let list = self.project().effects(*on).unwrap_or_default().to_vec();
             for (n, e) in list.iter().enumerate() {
@@ -68,6 +73,35 @@ impl App {
             }
         });
         add.response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Add Effect"));
+    }
+
+    /// How the current layer mixes with what's under it.
+    fn blend_row(&mut self, ui: &mut Ui) {
+        let Some(layer) = self.timeline().layer(self.layer).filter(|l| l.masking != Masking::Mask) else { return };
+        let (layer, now) = (layer.id, layer.blend);
+        ui.horizontal(|ui| {
+            let name = ui.label("Blend mode").on_hover_text(BLEND).id;
+            let list = egui::ComboBox::from_id_salt("blend mode").selected_text(now.name()).height(520.0).show_ui(ui, |ui| self.blend_modes(ui, layer, now));
+            list.response.labelled_by(name);
+            if reset(ui, "Blend mode", (now != Blend::Normal).then(|| Blend::Normal.name().into())) {
+                self.run(&Command::SetBlend { layer, blend: Blend::Normal });
+            }
+        });
+    }
+
+    /// The list of blend modes, for a layer.
+    pub(crate) fn blend_modes(&mut self, ui: &mut Ui, layer: Id, now: Blend) {
+        for (n, some) in Blend::ALL.iter().enumerate() {
+            if n > 0 {
+                ui.separator();
+            }
+            for b in *some {
+                if ui.selectable_label(*b == now, b.name()).on_hover_text(b.help()).clicked() {
+                    self.run(&Command::SetBlend { layer, blend: *b });
+                    ui.close();
+                }
+            }
+        }
     }
 
     fn effect(&mut self, ui: &mut Ui, on: Target, e: &Effect, n: usize, count: usize) {
@@ -96,13 +130,13 @@ impl App {
             });
         });
         ui.add_enabled_ui(!e.off, |ui| {
-            egui::Grid::new("knobs").num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
+            egui::Grid::new("knobs").num_columns(4).min_col_width(18.0).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
                 let mut left = about.knobs;
                 while let Some((k, after)) = left.split_first() {
                     left = after;
                     if k.kind == KnobKind::Mixed {
                         left = &after[2..];
-                        self.color_knob(ui, on, e, k.name, [k.key, after[0].key, after[1].key]);
+                        self.color_knob(ui, on, e, [k, &after[0], &after[1]]);
                     } else {
                         self.knob(ui, on, e, k);
                     }
@@ -122,6 +156,10 @@ impl App {
             if ui.checkbox(&mut yes, "").labelled_by(name).changed() {
                 self.run(&set(f32::from(u8::from(yes))));
             }
+            ui.label("");
+            if reset(ui, k.name, (v != k.usual).then(|| if k.usual > 0.5 { "on" } else { "off" }.into())) {
+                self.run(&set(k.usual));
+            }
             return;
         }
         let step = match k.unit {
@@ -135,11 +173,18 @@ impl App {
         self.settle(&r, || set(v));
         if k.kind == KnobKind::Number {
             self.knob_keys(ui, on, e, k.name, &[k.key]);
+        } else {
+            ui.label("");
+        }
+        // What it is now, and not what it's being dragged to, or the button would come and go.
+        if reset(ui, k.name, ((e.get(k.key, self.effect_time(on)) - k.usual).abs() > 1e-4).then(|| format!("{}{}", k.usual, k.unit))) {
+            self.run(&set(k.usual));
         }
     }
 
     /// A color, which is three of an effect's values.
-    fn color_knob(&mut self, ui: &mut Ui, on: Target, e: &Effect, name: &str, keys: [&str; 3]) {
+    fn color_knob(&mut self, ui: &mut Ui, on: Target, e: &Effect, knobs: [&Knob; 3]) {
+        let (name, keys) = (knobs[0].name, knobs.map(|k| k.key));
         let now = self.effect_time(on);
         let [r, g, b] = keys.map(|k| e.get(k, now).round() as u8);
         let mut color = Color([r, g, b, 255]);
@@ -150,6 +195,10 @@ impl App {
             self.try_out(Command::SetKnob { on, effect: e.id, to, frame: self.frame() });
         }
         self.knob_keys(ui, on, e, name, &keys);
+        if reset(ui, name, knobs.iter().any(|k| e.get(k.key, now).round() != k.usual.round()).then(|| "its first color".into())) {
+            let to = knobs.iter().map(|k| (k.key.to_owned(), k.usual)).collect();
+            self.run(&Command::SetKnob { on, effect: e.id, to, frame: self.frame() });
+        }
     }
 
     /// The moment at the playhead, as an effect's keyframes count it.

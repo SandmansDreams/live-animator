@@ -4,6 +4,7 @@
 mod actions;
 mod app;
 mod ask;
+mod brush_picker;
 mod clipboard;
 mod clips;
 mod convert;

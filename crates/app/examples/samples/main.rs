@@ -2,7 +2,9 @@
 //!
 //! `cargo run --release --example samples -- <folder with the video, songs and pictures> <where to put them> [M5]`
 
+mod blends;
 mod moon;
+mod pixels;
 mod tune;
 
 use engine::effects::What;
@@ -31,13 +33,15 @@ fn main() {
     tune::save(&sounds);
     // One can be made by itself, which doesn't need the files.
     let only = args.next().map(|n| n.to_string_lossy().into_owned());
-    let all: [(&str, &dyn Fn() -> Project); 6] = [
+    let all: [(&str, &dyn Fn() -> Project); 8] = [
         ("M1 Timeline", &timeline),
         ("M2 Drawing", &drawing),
         ("M3 Video and audio", &|| video(&from)),
         ("M4 Effects and titles", &|| effects(&from)),
         ("M5 The Moon Slipped", &|| moon::film(&sounds)),
         ("M6 Guides and names", &guides),
+        ("M7a Blend modes", &blends::street),
+        ("M15a Pixel brushes", &pixels::campfire),
     ];
     for (name, make) in all.into_iter().filter(|(name, _)| only.as_ref().is_none_or(|o| name.starts_with(o))) {
         let project = make();

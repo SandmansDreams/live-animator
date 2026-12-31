@@ -7,7 +7,8 @@ use crate::reel::Reel;
 use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
 use engine::pixels::Area;
-use engine::{Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Pixels, Placed, Project, Shape, Still, Tick, Tone, What};
+use engine::picture::outermost;
+use engine::{Blend, Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Pixels, Placed, Project, Shape, Still, Tick, Tone, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -18,7 +19,7 @@ use std::thread::JoinHandle;
 use swf::write::write_tag;
 use swf::{
     AudioCompression, BitmapFormat, ColorTransform, Compression, DefineBitsJpeg3, DefineBitsLossless, FileAttributes, FillStyle, Fixed8, Fixed16, GradientInterpolation, GradientRecord, GradientSpread, Header, LineStyle, Matrix,
-    PlaceObject, PlaceObjectAction, Point, PointDelta, Rectangle, RemoveObject, ShapeFlag, ShapeRecord, ShapeStyles, SoundFormat, SoundStreamHead, StyleChangeData, Tag, Twips,
+    PlaceObject, PlaceObjectAction, Point, PointDelta, Rectangle, RemoveObject, ShapeFlag, ShapeRecord, ShapeStyles, SoundFormat, SoundStreamHead, Sprite, StyleChangeData, Tag, Twips,
 };
 
 /// The version of Flash it's for.
@@ -63,6 +64,9 @@ pub fn limits(project: &Project, hidden: bool) -> Limits {
         for e in effects.filter(|e| !e.off && matches!(e.what, What::Blur | What::Color | What::Glow | What::Grain | What::Vignette)) {
             baked.insert(e.what.about().name.to_lowercase());
         }
+        for l in t.layers.iter().filter(|l| !l.hidden && l.masking != Masking::Mask && own_blend(l.blend).is_none()) {
+            baked.insert(format!("{} layers with everything under them", l.blend.name()));
+        }
         for l in t.layers.iter().filter(|l| l.masking == Masking::Mask && !l.hidden) {
             let see_through = |i: &Item| i.cels().iter().any(|c| c.drawing.pixels().is_some() || c.drawing.shapes().iter().any(|s| !s.paint.is_solid(&project.palette)));
             let fades = |e: &Effect| !e.off && matches!(e.what, What::Opacity | What::Fade);
@@ -94,7 +98,7 @@ pub(crate) fn write(reel: &mut Reel, video: bool, count: i64, to: &Path, progres
     let project = reel.project.clone();
     let mut sound = Sound::new(reel, count)?;
     let videos: HashSet<Id> = project.media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
-    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), painted: HashMap::new(), masks: HashMap::new(), baked: VecDeque::new(), showing: Vec::new() };
+    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), painted: HashMap::new(), masks: HashMap::new(), baked: VecDeque::new(), sprites: HashMap::new(), showing: Vec::new() };
     book.put(&Tag::FileAttributes(FileAttributes::empty()))?;
     let Color([r, g, b, _]) = project.background;
     book.put(&Tag::SetBackgroundColor(swf::Color { r, g, b, a: 255 }))?;
@@ -148,6 +152,17 @@ struct Thing {
     plus: [i16; 3],
     /// How many of the things right on top of it this is a mask for. If it's any, it isn't shown.
     masks: u16,
+    blend: Blend,
+}
+
+impl Thing {
+    /// Everything about it, as numbers.
+    fn key(&self) -> [i32; 16] {
+        let Matrix { a, b, c, d, tx, ty } = self.at;
+        let [r, g, b2] = self.times.map(|v| v.get().into());
+        let [x, y, z] = self.plus.map(i32::from);
+        [self.id.into(), a.get(), b.get(), c.get(), d.get(), tx.get(), ty.get(), self.alpha.get().into(), r, g, b2, x, y, z, self.masks.into(), self.blend as i32]
+    }
 }
 
 /// What the groups around something do to it.
@@ -155,14 +170,16 @@ struct Thing {
 struct Around {
     alpha: f32,
     tone: Tone,
+    /// The background of the stage, where that's what's behind everything.
+    background: Color,
 }
 
 impl Around {
-    const NOTHING: Around = Around { alpha: 1.0, tone: Tone::SAME };
+    const NOTHING: Around = Around { alpha: 1.0, tone: Tone::SAME, background: Color([0; 4]) };
 
     fn thing(&self, id: u16, at: Matrix) -> Thing {
         let Tone { times, plus } = self.tone;
-        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16), masks: 0 }
+        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16), masks: 0, blend: Blend::Normal }
     }
 }
 
@@ -183,6 +200,8 @@ struct Book<'a> {
     /// Masks that had to be put together from several drawings, or from lines.
     masks: HashMap<Vec<(Id, [u32; 6])>, Arc<Drawing>>,
     baked: VecDeque<(Picture, Option<Baked>)>,
+    /// Things that were put together so they could be blended as one.
+    sprites: HashMap<Vec<[i32; 16]>, u16>,
     /// What's on the stage now, bottom first.
     showing: Vec<Thing>,
 }
@@ -226,7 +245,7 @@ impl Book<'_> {
             if old == new {
                 continue;
             }
-            let same = matches!((old, new), (Some(a), Some(b)) if (a.id, a.masks) == (b.id, b.masks));
+            let same = matches!((old, new), (Some(a), Some(b)) if (a.id, a.masks, a.blend) == (b.id, b.masks, b.blend));
             if old.is_some() && !same {
                 self.put(&Tag::RemoveObject(RemoveObject { depth, character_id: None }))?;
             }
@@ -246,7 +265,7 @@ impl Book<'_> {
             // The background isn't a thing of its own, so an effect on it takes the whole stage.
             out.extend(self.bake(picture.clone(), &Around::NOTHING)?);
         } else {
-            self.run(picture, (0, picture.drawings.len()), &picture.groups, &Around::NOTHING, &mut out)?;
+            self.run(picture, (0, picture.drawings.len()), &picture.groups, &Around { background: picture.background, ..Around::NOTHING }, &mut out)?;
         }
         if out.len() >= usize::from(u16::MAX) {
             return Err(failed("There are too many drawings on one frame for an SWF."));
@@ -257,6 +276,14 @@ impl Book<'_> {
     /// Goes through some of the drawings and the groups they're in, as the painter does.
     fn run(&mut self, picture: &Picture, (from, to): (usize, usize), groups: &[Group], around: &Around, out: &mut Vec<Thing>) -> Result<(), Stopped> {
         let mut n = from;
+        let mut groups = groups;
+        // SWF doesn't have this way of blending, so what it goes on top of is in the picture too.
+        if let Some(last) = outermost(groups).map(|(g, _)| g).filter(|g| matches!(g.look, Look::Blend(b) if own_blend(b).is_none())).last() {
+            let whole = Group { from, to: last.to, look: Look::Whole, background: false };
+            let (under, over) = groups.split_at(groups.partition_point(|g| g.from < last.to));
+            out.extend(self.bake(Picture { background: around.background, ..part(picture, &whole, under) }, around)?);
+            (n, groups) = (last.to, over);
+        }
         for (g, inner) in outermost(groups) {
             for p in &picture.drawings[n..g.from.max(n)] {
                 self.add(picture, p, around, out)?;
@@ -265,7 +292,7 @@ impl Book<'_> {
             match g.look {
                 // SWF fades each thing by itself, so whatever is behind another would show.
                 Look::Fade(a) if apart(picture, (g.from, g.to), inner) => self.run(picture, (g.from, g.to), inner, &Around { alpha: around.alpha * a, ..*around }, out)?,
-                Look::Tone(t) => self.run(picture, (g.from, g.to), inner, &Around { tone: t.then(&around.tone), ..*around }, out)?,
+                Look::Tone(t) if !blends(inner) => self.run(picture, (g.from, g.to), inner, &Around { tone: t.then(&around.tone), ..*around }, out)?,
                 Look::Masked { .. } => {
                     let mask = g.mask();
                     let (shown, masks) = inner.split_at(inner.partition_point(|h| h.from < mask.start));
@@ -282,6 +309,11 @@ impl Book<'_> {
                     if count == 0 {
                         out.truncate(at);
                     }
+                }
+                Look::Blend(blend) => {
+                    let mut things = Vec::new();
+                    self.run(picture, (g.from, g.to), inner, &Around::NOTHING, &mut things)?;
+                    out.extend(self.sprite(things)?.map(|t| Thing { blend, ..t }));
                 }
                 Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), &Around { alpha: around.alpha * a, ..*around })?),
                 _ => out.extend(self.bake(part(picture, g, with(groups, g, inner)), around)?),
@@ -434,6 +466,31 @@ impl Book<'_> {
         Ok(baked.map(|b| around.thing(b.id, matrix(&Affine::translate(b.corner.0 as f32, b.corner.1 as f32), 1))))
     }
 
+    /// Puts things together as one. Blending is only for those: they'd each be blended with the ones
+    /// under them otherwise, and Flash itself never blends a loose drawing.
+    fn sprite(&mut self, mut things: Vec<Thing>) -> Result<Option<Thing>, Stopped> {
+        let Some(first) = things.first().copied() else { return Ok(None) };
+        let plain = Around::NOTHING.thing(first.id, matrix(&Affine::IDENTITY, 1));
+        // One thing can be moved around without a new sprite for every frame.
+        let alone = things.len() == 1;
+        if alone {
+            things = vec![Thing { blend: first.blend, ..plain }];
+        }
+        let key: Vec<_> = things.iter().map(Thing::key).collect();
+        let id = match self.sprites.get(&key) {
+            Some(id) => *id,
+            None => {
+                let id = self.number()?;
+                let placed = things.iter().enumerate().map(|(n, t)| Tag::PlaceObject(Box::new(place(PlaceObjectAction::Place(t.id), n as u16 + 1, t))));
+                let tags = placed.chain([Tag::ShowFrame]).collect();
+                self.put(&Tag::DefineSprite(Sprite { id, num_frames: 1, tags }))?;
+                self.sprites.insert(key, id);
+                id
+            }
+        };
+        Ok(Some(if alone { Thing { id, blend: Blend::Normal, ..first } } else { Thing { id, ..plain } }))
+    }
+
     /// Adds a picture, and a rectangle filled with it to put on the stage.
     fn bitmap(&mut self, rgba: Vec<u8>, size: (u32, u32), kept: Kept) -> Result<u16, Stopped> {
         let (picture, rectangle) = (self.number()?, self.number()?);
@@ -514,18 +571,6 @@ fn is_flat(rgba: &[u8], w: u32) -> bool {
     same * 10 > all * 8
 }
 
-/// The groups that aren't in any other of these, each with the ones inside it.
-fn outermost(groups: &[Group]) -> impl Iterator<Item = (&Group, &[Group])> {
-    let mut left = groups;
-    std::iter::from_fn(move || {
-        let (g, after) = left.split_first()?;
-        let inside = after.iter().take_while(|h| h.from >= g.from && h.to <= g.to).count();
-        let (inner, rest) = after.split_at(inside);
-        left = rest;
-        Some((g, inner))
-    })
-}
-
 /// A group, together with the ones inside it that come right after it.
 fn with<'a>(groups: &'a [Group], g: &Group, inner: &[Group]) -> &'a [Group] {
     &groups[groups.iter().position(|h| std::ptr::eq(h, g)).unwrap_or(0)..][..=inner.len()]
@@ -542,8 +587,31 @@ fn part(picture: &Picture, g: &Group, groups: &[Group]) -> Picture {
     }
 }
 
+/// The same way of blending in SWF, if it has it.
+fn own_blend(b: Blend) -> Option<swf::BlendMode> {
+    Some(match b {
+        Blend::Normal => swf::BlendMode::Normal,
+        Blend::Darken => swf::BlendMode::Darken,
+        Blend::Multiply => swf::BlendMode::Multiply,
+        Blend::Lighten => swf::BlendMode::Lighten,
+        Blend::Screen => swf::BlendMode::Screen,
+        Blend::Add => swf::BlendMode::Add,
+        Blend::Overlay => swf::BlendMode::Overlay,
+        Blend::HardLight => swf::BlendMode::HardLight,
+        Blend::Difference => swf::BlendMode::Difference,
+        Blend::ColorBurn | Blend::ColorDodge | Blend::SoftLight | Blend::Exclusion | Blend::Hue | Blend::Saturation | Blend::Color | Blend::Luminosity => return None,
+    })
+}
+/// Whether something in there is blended with the rest of it. What's around it has to wait for that.
+fn blends(groups: &[Group]) -> bool {
+    groups.iter().any(|g| matches!(g.look, Look::Blend(_)))
+}
+
 /// Whether nothing in a group is on top of anything else in it.
 fn apart(picture: &Picture, (from, to): (usize, usize), groups: &[Group]) -> bool {
+    if blends(groups) {
+        return false;
+    }
     // An effect can reach anywhere, so it has to be alone.
     if let Some(g) = groups.iter().find(|g| !matches!(g.look, Look::Fade(_) | Look::Tone(_) | Look::Masked { .. })) {
         return (g.from, g.to) == (from, to);
@@ -595,7 +663,7 @@ fn squeeze(bytes: &[u8]) -> Vec<u8> {
 
 fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'static> {
     PlaceObject {
-        version: 2,
+        version: if t.blend == Blend::Normal { 2 } else { 3 },
         action,
         depth,
         matrix: Some(t.at),
@@ -615,7 +683,7 @@ fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'stati
         class_name: None,
         filters: None,
         background_color: None,
-        blend_mode: None,
+        blend_mode: own_blend(t.blend).filter(|b| *b != swf::BlendMode::Normal),
         clip_actions: None,
         has_image: false,
         is_bitmap_cached: None,

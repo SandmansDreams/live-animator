@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::convert::Converting;
 use crate::exporting::Sheet;
 use crate::icons;
-use crate::parts::{heading, modal, primary, width_field};
+use crate::parts::{heading, modal, primary, reset, width_field};
 use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
@@ -34,8 +34,10 @@ pub enum Dialog {
     Problem(String),
     /// Reading another program's file.
     Converting(Converting),
-    /// What's different in a file that was just converted.
-    Converted { name: String, notes: Vec<String> },
+    /// What's different in a file that was just converted, or in brushes from another app.
+    Notes { heading: String, about: String, notes: Vec<String> },
+    /// Whether to delete these brushes.
+    DeleteBrushes { what: String, ids: Vec<String> },
     /// A video that was just placed has another frame rate than the project.
     Rates { name: String, rate: Rate },
     /// What a new frame rate does to everything that's already there: keep its frames instead of
@@ -78,11 +80,25 @@ impl App {
                 }
             }
             Dialog::Converting(converting) => self.converting_ui(converting, ctx),
-            Dialog::Converted { name, notes } => {
+            Dialog::DeleteBrushes { what, ids } => {
+                let r = modal(ctx, id).show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.heading(format!("Delete {what}?"));
+                    ui.label("This can't be undone. Anything painted with it stays as it is.");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| (primary(ui, true, "Delete").clicked(), ui.button("Cancel").clicked())).inner
+                });
+                match r.inner {
+                    (true, _) => self.delete_brushes(&ids),
+                    (_, false) if !r.should_close() => self.dialog = Some(Dialog::DeleteBrushes { what, ids }),
+                    _ => {}
+                }
+            }
+            Dialog::Notes { heading, about, notes } => {
                 let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(460.0);
-                    ui.heading(format!("{name} is now a project"));
-                    ui.label("The original stays as it was. This is what's different here:");
+                    ui.heading(&heading);
+                    ui.label(&about);
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 240.0).show(ui, |ui| {
                         notes.iter().for_each(|n| drop(ui.label(format!("•  {n}"))));
@@ -91,7 +107,7 @@ impl App {
                     primary(ui, true, "OK").clicked()
                 });
                 if !r.inner && !r.should_close() {
-                    self.dialog = Some(Dialog::Converted { name, notes });
+                    self.dialog = Some(Dialog::Notes { heading, about, notes });
                 }
             }
             Dialog::Rates { name, rate } => {
@@ -324,7 +340,7 @@ impl App {
 
     fn settings_list(&mut self, ui: &mut egui::Ui) {
         let mut group = "";
-        for s in settings::ALL {
+        for s in settings::ALL.iter().filter(|s| s.group != settings::PIXEL_BRUSH) {
             if s.group != group {
                 group = s.group;
                 ui.add_space(8.0);
@@ -339,6 +355,11 @@ impl App {
                 let current = self.user.get(s.key).filter(|v| s.accepts(v)).cloned().unwrap_or_else(|| s.default());
                 if let Some(v) = control(ui, s, &current, name, false) {
                     self.set(s.key, v);
+                    theme::apply(ui.ctx(), &self.user);
+                }
+                let usual = s.default();
+                if reset(ui, s.name, (current != usual).then(|| s.words(&usual))) {
+                    self.set(s.key, usual);
                     theme::apply(ui.ctx(), &self.user);
                 }
                 if s.per_project {
@@ -360,6 +381,12 @@ impl App {
             && let Some(v) = ui.push_id("own", |ui| control(ui, s, own, name, false)).inner
         {
             self.run(&Command::SetSetting { key: s.key.into(), value: Some(v) });
+        }
+        let usual = s.default();
+        if let Some(own) = own
+            && ui.push_id("own reset", |ui| reset(ui, &format!("{} in this project", s.name), (*own != usual).then(|| s.words(&usual)))).inner
+        {
+            self.run(&Command::SetSetting { key: s.key.into(), value: Some(usual) });
         }
     }
 }

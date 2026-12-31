@@ -78,6 +78,10 @@ _Avoid_: Matte, clipping layer
 A layer that only shows where the mask layer above it lets it.
 _Avoid_: Clipped layer
 
+**Blend mode**:
+How the colors of a layer mix with everything under it, such as Multiply for shadows and Screen for light. Normal just covers it.
+_Avoid_: Compositing, transfer mode
+
 **Item**:
 Anything placed on a layer: a cel, a frame group, an instance, a clip or a title.
 _Avoid_: Block, element, object
@@ -159,6 +163,29 @@ _Avoid_: Raster, bitmap, image
 
 **Tile**:
 A small square of a pixel drawing, 64 pixels on each side. It's what gets stored and shared between drawings, and nobody sees it in the app.
+
+**Pixel brush**:
+What pixels are painted with: a tip, maybe paper, and settings such as size and spacing. Brushes belong to the person using the app, not to a project.
+_Avoid_: Preset, sub tool
+
+**Tip**:
+The shape a pixel brush leaves when it touches the drawing once, either a circle or a picture.
+_Avoid_: Nib, shape
+
+**Stamp**:
+One mark of a tip. A stroke of a textured brush is many of them in a row, and the spacing is how far apart they are.
+_Avoid_: Dab
+
+**Flow**:
+How much paint each stamp leaves. Stamps on top of each other add up, but never past the brush's opacity.
+
+**Paper**:
+A picture of bumps and dips that a pixel brush brings out. It stays in place under the drawing, and repeats.
+_Avoid_: Grain, texture
+
+**Brush set**:
+Brushes that are listed together, such as all the ones from one file.
+_Avoid_: Pack, library
 
 **Shape**:
 A filled or outlined area in a vector drawing. Shapes in the same drawing merge with and cut into each other.

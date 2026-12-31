@@ -9,7 +9,7 @@ use crate::parts::icon_font;
 use crate::theme::{Colors, colors};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use engine::settings::SNAP;
-use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Level, Masking, Media, Motion, Onto, Project, Rate, Tick, Timeline};
+use engine::{Blend, Command, Edge, Id, Instance, Item, Kind, Layer, Level, Masking, Media, Motion, Onto, Project, Rate, Tick, Timeline};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -393,7 +393,7 @@ impl App {
         }
         let color = if layer.hidden { c.faint_text } else { c.text };
         let mut free = text;
-        for (mark, _) in [("fx", layer.effects.iter().any(|e| !e.off)), ("guide", layer.guide), ("mask", layer.masking == Masking::Mask)].iter().filter(|m| m.1) {
+        for (mark, _) in [("fx", layer.effects.iter().any(|e| !e.off)), ("guide", layer.guide), ("mask", layer.masking == Masking::Mask), ("blend", layer.blend != Blend::Normal && layer.masking != Masking::Mask)].iter().filter(|m| m.1) {
             let drawn = ui.painter().text(free.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, *mark, FontId::proportional(10.0), c.faint_text);
             free.max.x = drawn.left() - 4.0;
         }
@@ -423,6 +423,9 @@ impl App {
             self.menu_actions(ui, &[Action::MaskLayer]);
             if self.can(Action::MaskedLayer) {
                 self.menu_actions(ui, &[Action::MaskedLayer]);
+            }
+            if layer.masking != Masking::Mask {
+                ui.menu_button("Blend Mode", |ui| self.blend_modes(ui, layer.id, layer.blend)).response.on_hover_text(crate::effects::BLEND);
             }
             ui.separator();
             self.new_layer_buttons(ui, layer.id, false);

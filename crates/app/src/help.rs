@@ -12,6 +12,7 @@ use eframe::egui::{self, RichText, Ui};
 pub fn about(action: Action) -> &'static str {
     match action {
         Action::Import => "Add videos, audio and images. You can also drop files on the window.",
+        Action::ImportBrushes => "Add brushes from Photoshop (.abr), Procreate (.brushset, .brush) or Clip Studio Paint (.sut), or use a picture as a brush. Its dark parts paint, or if some of it is see-through, everything that isn't.",
         Action::Export => "Make a video, picture or SWF file from the project.",
         Action::MakeScene => "Turn this into a scene you can reuse. Changing the scene changes it everywhere.",
         Action::LinesToFills => "Turn lines into shapes of the same size, so their edges can be pulled and reshaped.",

@@ -10,9 +10,9 @@ use crate::{Notes, art, masks};
 use anicraft_doc as ani;
 use ani::{ElementKind, LayerKind, LoopMode, SymbolId, SymbolKind};
 use engine::effects::Dial;
-use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Masking, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
+use engine::{Blend, Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Masking, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
 use geom::{Affine, Vec2};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -189,6 +189,7 @@ struct Piece {
     pivot: Vec2,
     time: Time,
     filters: Vec<ani::FilterEntry>,
+    blend: Blend,
     kind: Kind,
 }
 
@@ -204,6 +205,12 @@ impl Thing {
             Thing::Art(_) => Same::Art,
             Thing::Piece(p) => p.same.clone(),
         }
+    }
+    fn blended(mut self, blend: Blend) -> Thing {
+        if let Thing::Piece(p) = &mut self {
+            p.blend = blend;
+        }
+        self
     }
 }
 
@@ -231,7 +238,8 @@ struct Open {
 /// One of the layers that a layer turns into.
 #[derive(Default)]
 struct Slot {
-    items: Vec<Item>,
+    /// With how each was blended, which is up to the layer here.
+    items: Vec<(Blend, Item)>,
     open: Option<Open>,
     last: Option<Same>,
     end: i64,
@@ -300,7 +308,7 @@ impl Maker<'_> {
             if solid < 0.996 {
                 effects.push(with(What::Opacity, &[("amount", solid * 100.0)]));
             }
-            if !l.effects.filters.is_empty() || !l.effects.blend.is_normal() {
+            if !l.effects.filters.is_empty() {
                 self.notes.count("effects on whole layers (left out)");
             }
             for (k, mut layer) in self.layer(l, guide).into_iter().enumerate() {
@@ -380,17 +388,34 @@ impl Maker<'_> {
                         self.notes.count("missing symbols (left out)");
                         continue;
                     };
-                    if !blend.is_normal() {
-                        self.notes.count("blend modes (now normal)");
-                    }
+                    let blend = self.blend(*blend);
                     let pivot = e.pivot().map_or(Vec2::ZERO, art::vec);
                     let instance = Instance { offset: self.rate.frames(time.offset), looping: time.looping, ..Instance::new(scene, pivot, pivot) };
-                    things.push(self.piece(e, Same::Scene(scene), art::affine(&e.transform), pivot, time, filters, Kind::Instance(instance)));
+                    things.push(self.piece(e, Same::Scene(scene), art::affine(&e.transform), pivot, time, filters, Kind::Instance(instance)).blended(blend));
                 }
                 ElementKind::Camera | ElementKind::Group { .. } => {}
             }
         }
         things
+    }
+
+    fn blend(&mut self, mode: ani::BlendMode) -> Blend {
+        match mode {
+            // Layer only puts something together before it goes on, which happens here anyway.
+            ani::BlendMode::Normal | ani::BlendMode::Layer => Blend::Normal,
+            ani::BlendMode::Darken => Blend::Darken,
+            ani::BlendMode::Multiply => Blend::Multiply,
+            ani::BlendMode::Lighten => Blend::Lighten,
+            ani::BlendMode::Screen => Blend::Screen,
+            ani::BlendMode::Overlay => Blend::Overlay,
+            ani::BlendMode::HardLight => Blend::HardLight,
+            ani::BlendMode::Add => Blend::Add,
+            ani::BlendMode::Difference => Blend::Difference,
+            ani::BlendMode::Subtract | ani::BlendMode::Invert | ani::BlendMode::Alpha | ani::BlendMode::Erase => {
+                self.notes.count("Subtract, Invert, Alpha and Erase blend modes (now normal)");
+                Blend::Normal
+            }
+        }
     }
 
     fn group_of(&mut self, id: ani::ElementId) -> Id {
@@ -416,7 +441,7 @@ impl Maker<'_> {
     #[allow(clippy::too_many_arguments)]
     fn piece(&mut self, e: &ani::Element, same: Same, m: Affine, pivot: Vec2, time: Time, filters: &[ani::FilterEntry], kind: Kind) -> Thing {
         let m = if m.is_finite() { m } else { Affine::IDENTITY };
-        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), tone: art::tone(&e.color.transform()), pivot, time, filters: filters.iter().filter(|f| f.enabled).cloned().collect(), kind }))
+        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), tone: art::tone(&e.color.transform()), pivot, time, filters: filters.iter().filter(|f| f.enabled).cloned().collect(), blend: Blend::Normal, kind }))
     }
 
     /// The scene that an instance of a symbol shows, and what part of it.
@@ -499,14 +524,24 @@ impl Maker<'_> {
         let mut layers = Vec::new();
         for mut s in slots.into_iter().rev() {
             self.close(&mut s);
-            layers.push(Layer { items: s.items, ..Layer::new("") });
+            // They're never there at the same time, so it doesn't matter which layer is on top.
+            let blends: BTreeSet<Blend> = s.items.iter().map(|(b, _)| *b).collect();
+            for blend in blends.iter().copied().filter(|_| l.kind != LayerKind::Mask) {
+                layers.push(Layer { blend, items: s.items.iter().filter(|(b, _)| *b == blend).map(|(_, i)| i.clone()).collect(), ..Layer::new("") });
+            }
+            if blends.is_empty() || l.kind == LayerKind::Mask {
+                layers.push(Layer { items: s.items.into_iter().map(|(_, i)| i).collect(), ..Layer::new("") });
+            }
         }
         // A mask is always a single layer, even with nothing on it.
         let most = if l.kind == LayerKind::Mask { 1 } else { MOST_LAYERS };
         if layers.is_empty() && l.kind == LayerKind::Mask {
             layers.push(Layer::new(""));
         }
-        if layers.len() > most {
+        // The whole of it is blended at once, so it has to be one layer then.
+        let blend = if l.kind == LayerKind::Mask { Blend::Normal } else { self.blend(l.effects.blend) };
+        let apart = layers.len() > 1 || layers.iter().any(|l| l.blend != Blend::Normal);
+        if layers.len() > most || (apart && blend != Blend::Normal) {
             let count = layers.len();
             for (n, l) in layers.iter_mut().enumerate() {
                 l.name = format!("Layer {}", count - n);
@@ -515,7 +550,10 @@ impl Maker<'_> {
             let instance = Instance { looping: false, ..Instance::new(scene.id, Vec2::ZERO, Vec2::ZERO) };
             let item = Item::new(Tick::ZERO, scene.timeline.end(), Kind::Instance(instance));
             self.extra.push(Arc::new(scene));
-            return vec![Layer { items: vec![item], ..Layer::new("") }];
+            return vec![Layer { blend, items: vec![item], ..Layer::new("") }];
+        }
+        if blend != Blend::Normal {
+            layers.iter_mut().for_each(|l| l.blend = blend);
         }
         layers
     }
@@ -527,13 +565,13 @@ impl Maker<'_> {
                 self.close(slot);
                 let art = |t: &&Thing| if let Thing::Art(e) = t { e.clone() } else { Vec::new() };
                 let steps: Vec<Vec<Drawn>> = steps.iter().map(art).collect();
-                slot.items.extend(self.drawing(span, &steps, end.map(|e| art(&e))));
+                slot.items.extend(self.drawing(span, &steps, end.map(|e| art(&e))).map(|i| (Blend::Normal, i)));
                 return;
             }
             Thing::Piece(p) => p,
         };
         let same = |o: &Open| {
-            o.end == span.start && o.piece.same == first.same && o.piece.filters == first.filters && o.piece.time.goes_on(&first.time, span.start - o.start)
+            o.end == span.start && o.piece.same == first.same && o.piece.filters == first.filters && o.piece.blend == first.blend && o.piece.time.goes_on(&first.time, span.start - o.start)
         };
         if !slot.open.as_ref().is_some_and(same) {
             self.close(slot);
@@ -568,7 +606,7 @@ impl Maker<'_> {
         item.effects = self.filters(&piece.filters);
         item.effects.extend(moves::tone(&samples, self.rate));
         item.effects.extend(moves::opacity(&samples, self.rate));
-        slot.items.push(item);
+        slot.items.push((piece.blend, item));
     }
 
     fn filters(&mut self, filters: &[ani::FilterEntry]) -> Vec<Effect> {

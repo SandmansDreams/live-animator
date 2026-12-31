@@ -132,6 +132,17 @@ pub fn icon_button(ui: &mut Ui, icon: impl Into<RichText>, name: &str, enabled: 
     r
 }
 
+/// A small button that puts a value back. It only shows when there's something to put back, but it
+/// always takes up the same room, so nothing jumps.
+pub fn reset(ui: &mut Ui, name: &str, back_to: Option<String>) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(18.0, 18.0), if back_to.is_some() { Sense::click() } else { Sense::hover() });
+    let Some(to) = back_to else { return false };
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Reset {name}")));
+    let c = colors(ui);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::RESET, icon_font(13.0), if r.hovered() || r.has_focus() { c.accent } else { c.faint_text });
+    r.on_hover_text(format!("Back to {to}")).clicked()
+}
+
 /// The heading of a part of a panel, which opens and closes it.
 pub fn section<R>(ui: &mut Ui, icon: &str, name: &str, open: bool, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let c = colors(ui);

@@ -19,7 +19,7 @@ fn paint(base: &Pixels, tip: PixelTip, color: Color, points: &[(f32, f32)]) -> P
     p.shown().clone()
 }
 fn tip(size: f32) -> PixelTip {
-    PixelTip { size, softness: 0.0, opacity: 1.0, crisp: false, press_size: false, press_opacity: false, smoothing: 0.0 }
+    PixelTip { size, softness: 0.0, opacity: 1.0, crisp: false, press_size: false, press_opacity: false, smoothing: 0.0, ..Default::default() }
 }
 fn placed(p: &Pixels, at: Affine) -> Placed {
     Placed::new(Arc::new(Drawing::of_pixels(p.clone())), at, Id(1))
@@ -137,5 +137,33 @@ fn more_large_drawings_than_fit_get_softer_instead_of_going_missing() {
     let shown = gpu.show(&picture, &View::whole(size, size), None);
     for n in 0..9 {
         assert!(near(&shown[(1000 * 3840 + 200 + n * 400) as usize], &RED.0, 2), "drawing {n} is missing");
+    }
+}
+
+#[test]
+fn paint_far_off_the_stage_still_shows_however_far_out_the_view_is() {
+    let mut gpu = Gpu::new();
+    // What a big brush that throws its tips around leaves: much wider than a texture can be.
+    let yellow = Color([255, 230, 60, 255]);
+    let far = [(-9000.0, -700.0), (150.0, 100.0), (14000.0, 900.0), (30000.0, 100.0)];
+    let p = far.iter().fold(Pixels::default(), |p, at| paint(&p, tip(400.0), yellow, &[*at]));
+    let size = (1400, 300);
+    for zoom in [0.3f32, 0.12, 0.09, 0.05, 0.03, 0.02] {
+        let to_pixels = Affine::translate(500.0, 150.0).mul(&Affine::scale(zoom, zoom));
+        let view = View { size, to_pixels, around: Some(Color::WHITE) };
+        let shown = gpu.show(&picture(vec![placed(&p, Affine::IDENTITY)], vec![]), &view, None);
+        let seen = far.iter().map(|at| to_pixels.apply(Vec2::new(at.0, at.1))).filter(|v| (0.0..size.0 as f32).contains(&v.x));
+        let mut count = 0;
+        for at in seen {
+            count += 1;
+            let c = shown[(at.y as u32 * size.0 + at.x as u32) as usize];
+            assert!(near(&c, &yellow.0, 3), "{zoom}: {c:?} at {at:?}");
+        }
+        assert!(count > 0);
+        // Each is as big as it should be, in the color it should be.
+        let paint = shown.iter().filter(|c| c[2] < 158).count() as f32;
+        let radius = (paint / count as f32 / std::f32::consts::PI).sqrt();
+        assert!((radius - 200.0 * zoom).abs() < 0.6, "{zoom}: {radius} pixels");
+        assert!(shown.iter().all(|c| c[0] > 250 && c[1] > 226), "{zoom}: dark edges");
     }
 }

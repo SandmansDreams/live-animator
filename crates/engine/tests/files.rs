@@ -177,6 +177,10 @@ fn every_older_version_still_opens() {
     assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
     let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
     assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
+    // From before blend modes.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-13.live"))).unwrap();
+    let pixels = p.drawings().next().unwrap().pixels().unwrap();
+    assert_eq!((pixels.color_at(geom::Vec2::new(150.0, 100.0)), p.main.layers[0].blend), (Some(Color([220, 40, 20, 255])), engine::Blend::Normal));
     // From before pixels.
     let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-12.live"))).unwrap();
     assert!(p.drawings().count() == 2 && p.drawings().all(|d| d.shapes().len() == 1 && d.pixels().is_none()));

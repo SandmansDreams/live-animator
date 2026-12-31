@@ -528,12 +528,13 @@ fn random_editing_never_breaks_the_timeline() {
                 43 => Command::AddMask { over: l },
                 45 | 46 => {
                     let how = [Brushed::Painted, Brushed::Erased, Brushed::Filled, Brushed::Moved][r.usize(..4)];
-                    let mut stroke = Painting::new(Pixels::default(), PixelTip { size: 9.0, softness: 0.5, opacity: 1.0, crisp: false, press_size: false, press_opacity: false, smoothing: 0.0 }, Ink::Color(Color::WHITE));
+                    let mut stroke = Painting::new(Pixels::default(), PixelTip { size: 9.0, softness: 0.5, opacity: 1.0, crisp: false, press_size: false, press_opacity: false, smoothing: 0.0, ..Default::default() }, Ink::Color(Color::WHITE));
                     stroke.go(&geom::brush::Sample::new(place.at, 1.0));
                     let pixels = if r.u8(..4) == 0 { Pixels::default() } else { stroke.shown().clone() };
                     Command::Paint { layer: l, frame, hold: r.i64(1..4), pixels, how }
                 }
                 44 => Command::SetMasking { layer: l, masking: [Masking::Mask, Masking::Masked, Masking::None][r.usize(..3)] },
+                47 => Command::SetBlend { layer: l, blend: [Blend::Multiply, Blend::Add, Blend::Normal][r.usize(..3)] },
                 37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };

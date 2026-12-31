@@ -57,6 +57,19 @@ pub const PIXEL_OPACITY: &str = "pixels.opacity";
 pub const PIXEL_CRISP: &str = "pixels.crisp";
 pub const PIXEL_PRESS: &str = "pixels.press";
 pub const PIXEL_RANGE: &str = "pixels.range";
+pub const PIXEL_PRESS_SIZE: &str = "pixels.press size";
+pub const PIXEL_FLOW: &str = "pixels.flow";
+pub const PIXEL_SPACING: &str = "pixels.spacing";
+pub const PIXEL_SCATTER: &str = "pixels.scatter";
+pub const PIXEL_COUNT: &str = "pixels.count";
+pub const PIXEL_ANGLE: &str = "pixels.angle";
+pub const PIXEL_ROUND: &str = "pixels.roundness";
+pub const PIXEL_FOLLOW: &str = "pixels.follow";
+pub const PIXEL_TURNS: &str = "pixels.random turn";
+pub const PIXEL_SIZES: &str = "pixels.random size";
+pub const PIXEL_OPACITIES: &str = "pixels.random opacity";
+pub const PIXEL_PAPER: &str = "pixels.paper";
+pub const PIXEL_PAPER_SIZE: &str = "pixels.paper size";
 pub const SNAP_POINTS: &str = "draw.snap";
 pub const ONION: &str = "onion.show";
 pub const ONION_BEFORE: &str = "onion.before";
@@ -65,6 +78,16 @@ pub const EXPORT_HIDDEN: &str = "export.hidden";
 pub const NEW_RATE: &str = "new.rate";
 pub const NEW_WIDTH: &str = "new.width";
 pub const NEW_HEIGHT: &str = "new.height";
+
+/// The group for what only a pixel brush has. It's in the panel of the tool, and not in the window with
+/// all the settings.
+pub const PIXEL_BRUSH: &str = "Pixel brush";
+
+/// Everything that's different from one pixel brush to another. Choosing a brush sets all of these.
+pub const OF_A_BRUSH: &[&str] = &[
+    PIXEL_SIZE, PIXEL_SOFT, PIXEL_OPACITY, PIXEL_CRISP, PIXEL_PRESS, PIXEL_PRESS_SIZE, PIXEL_FLOW, PIXEL_SPACING, PIXEL_SCATTER, PIXEL_COUNT,
+    PIXEL_ANGLE, PIXEL_ROUND, PIXEL_FOLLOW, PIXEL_TURNS, PIXEL_SIZES, PIXEL_OPACITIES, PIXEL_PAPER, PIXEL_PAPER_SIZE,
+];
 
 pub const ALL: &[Setting] = &[
     Setting {
@@ -212,6 +235,110 @@ pub const ALL: &[Setting] = &[
         per_project: false,
     },
     Setting {
+        key: PIXEL_PRESS_SIZE,
+        group: PIXEL_BRUSH,
+        name: "Pressure for size",
+        help: "Press harder with a pen for a thicker stroke.",
+        control: Control::Toggle(true),
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_FLOW,
+        group: PIXEL_BRUSH,
+        name: "Flow",
+        help: "How much paint each stamp of the brush leaves. Going over a place again adds more, up to the opacity.",
+        control: Control::Number { default: 100, min: 1, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_SPACING,
+        group: PIXEL_BRUSH,
+        name: "Spacing",
+        help: "How far apart the stamps are, for the size of the brush. At 0 there are no gaps.",
+        control: Control::Number { default: 0, min: 0, max: 1000, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_SCATTER,
+        group: PIXEL_BRUSH,
+        name: "Scatter",
+        help: "How far stamps land from the stroke, for the size of the brush.",
+        control: Control::Number { default: 0, min: 0, max: 1000, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_COUNT,
+        group: PIXEL_BRUSH,
+        name: "Stamps at once",
+        help: "How many stamps there are in each place. It shows with scatter.",
+        control: Control::Number { default: 1, min: 1, max: 16, unit: "" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_ANGLE,
+        group: PIXEL_BRUSH,
+        name: "Angle",
+        help: "How far the tip is turned.",
+        control: Control::Number { default: 0, min: -180, max: 180, unit: "°" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_ROUND,
+        group: PIXEL_BRUSH,
+        name: "Roundness",
+        help: "How high the tip is for its width.",
+        control: Control::Number { default: 100, min: 1, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_FOLLOW,
+        group: PIXEL_BRUSH,
+        name: "Turn with the stroke",
+        help: "Point the tip the way the stroke goes.",
+        control: Control::Toggle(false),
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_TURNS,
+        group: PIXEL_BRUSH,
+        name: "Random turning",
+        help: "How much each stamp is turned by chance.",
+        control: Control::Number { default: 0, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_SIZES,
+        group: PIXEL_BRUSH,
+        name: "Random size",
+        help: "How much smaller some stamps are.",
+        control: Control::Number { default: 0, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_OPACITIES,
+        group: PIXEL_BRUSH,
+        name: "Random opacity",
+        help: "How much fainter some stamps are.",
+        control: Control::Number { default: 0, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_PAPER,
+        group: PIXEL_BRUSH,
+        name: "Paper grain",
+        help: "How much of the paper stays bare, as with chalk. The grain stays in place under the brush.",
+        control: Control::Number { default: 0, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_PAPER_SIZE,
+        group: PIXEL_BRUSH,
+        name: "Grain size",
+        help: "How big the grain of the paper is.",
+        control: Control::Number { default: 100, min: 10, max: 1000, unit: "%" },
+        per_project: false,
+    },
+    Setting {
         key: SNAP_POINTS,
         group: "Drawing",
         name: "Snap points",
@@ -287,6 +414,18 @@ impl Setting {
             Control::Toggle(on) => Value::Toggle(*on),
             Control::Number { default, .. } | Control::Width { default, .. } => Value::Number(*default),
             Control::Choice(all) => Value::Text(all[0].0.to_owned()),
+        }
+    }
+    /// A value as it's shown, such as "20 px".
+    pub fn words(&self, v: &Value) -> String {
+        match (&self.control, v) {
+            (_, Value::Toggle(on)) => if *on { "on" } else { "off" }.into(),
+            (Control::Number { unit, .. }, Value::Number(1)) => format!("1 {}", unit.strip_suffix('s').filter(|u| *u != "fp").unwrap_or(unit)),
+            (Control::Number { unit, .. }, Value::Number(n)) => format!("{n} {unit}"),
+            (_, Value::Number(n)) => format!("{n} px"),
+            (_, Value::Decimal(n)) => format!("{n} px"),
+            (Control::Choice(all), Value::Text(t)) => all.iter().find(|(k, _)| k == t).map_or("", |(_, l)| l).into(),
+            (_, Value::Text(t)) => t.clone(),
         }
     }
     pub fn accepts(&self, v: &Value) -> bool {

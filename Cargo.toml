@@ -9,6 +9,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+brushes = { path = "crates/brushes" }
 engine = { path = "crates/engine" }
 export = { path = "crates/export" }
 fla = { path = "crates/fla" }

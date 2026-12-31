@@ -6,6 +6,7 @@
 use crate::clip::{Clip, Media, Part, Still};
 use crate::effects::{Effect, Transition};
 use crate::gradient::Gradient;
+use crate::blend::Blend;
 use crate::masks::Masking;
 use crate::palette::{Swatch, starters};
 use crate::pixels::Pixels;
@@ -77,6 +78,9 @@ pub struct Layer {
     pub guide: bool,
     #[serde(default, skip_serializing_if = "Masking::is_none")]
     pub masking: Masking,
+    /// How it mixes with what's under it. A mask has no use for it.
+    #[serde(default, skip_serializing_if = "Blend::is_normal")]
+    pub blend: Blend,
     /// In order, and never overlapping.
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -425,7 +429,7 @@ impl Item {
 
 impl Layer {
     pub fn new(name: impl Into<String>) -> Layer {
-        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, masking: Masking::None, items: Vec::new(), effects: Vec::new() }
+        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, masking: Masking::None, blend: Blend::Normal, items: Vec::new(), effects: Vec::new() }
     }
     /// Whether it's seen and heard. Guides only are on the timeline that's being worked on.
     pub fn shows(&self, guides: bool) -> bool {

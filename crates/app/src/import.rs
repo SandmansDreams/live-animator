@@ -76,6 +76,9 @@ impl App {
 
     /// What to say while files are being read.
     pub(crate) fn import_status(&self) -> Option<String> {
+        if self.picker.is_reading() {
+            return Some("Importing brushes…".into());
+        }
         let n: usize = self.imports.iter().map(|i| i.count).sum();
         (n > 0).then(|| format!("Importing {n} {}…", if n == 1 { "file" } else { "files" }))
     }
@@ -192,6 +195,13 @@ impl App {
         }
         let paths: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).filter(|p| p.is_absolute()).collect();
         if paths.is_empty() || self.dialog.is_some() {
+            return;
+        }
+        let (brushes, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.extension().is_some_and(|e| brushes::FILES.iter().any(|a| e.eq_ignore_ascii_case(a))));
+        if !brushes.is_empty() {
+            self.import_brushes(brushes);
+        }
+        if paths.is_empty() {
             return;
         }
         if let Some(project) = paths.iter().find(|p| p.extension().is_some_and(|e| e == engine::file::EXTENSION) || fla::is_fla(p)) {

@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+brushes.workspace = true
 engine.workspace = true
 export.workspace = true
 fla.workspace = true
@@ -13,6 +14,7 @@ render.workspace = true
 media.workspace = true
 geom.workspace = true
 serde_json.workspace = true
+fastrand = "2"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "system_fonts", "accesskit", "wayland", "x11"] }
 # Icons, as a font.
 egui-phosphor = { version = "0.15", default-features = false, features = ["regular", "fill"] }
@@ -30,7 +32,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-fastrand = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
 tempfile = "3"

@@ -12,8 +12,8 @@ use eframe::wgpu;
 use engine::art::Grab;
 use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
-use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PIXEL_SIZE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Pixels, Place, Shape, Tick, evaluate_in, evaluate_layer, evaluate_open, groups};
+use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PIXEL_SIZE, SMOOTH, SNAP_POINTS};
+use engine::{Bend, Blend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Masking, Motion, Paint, Picture, Pixels, Place, Shape, Tick, evaluate_in, evaluate_layer, evaluate_open, groups};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
@@ -128,6 +128,13 @@ struct Way {
     key: usize,
     grab: f32,
     at: Vec2,
+}
+
+/// Adds a group to a picture, in its place among the others.
+fn add_group(picture: &mut Picture, g: Group) {
+    picture.groups.push(g);
+    // Outer ones come first.
+    picture.groups.sort_by_key(|g| (!g.background, g.from, std::cmp::Reverse(g.to)));
 }
 
 fn nearly_straight(c: &raw::Cubic, reach: f32) -> bool {
@@ -345,7 +352,8 @@ impl App {
             let timeline = self.timeline();
             let n = timeline.layers.iter().position(|l| l.id == self.layer).unwrap_or(0);
             let on = |p: &Placed| timeline.item(p.item).map(|(m, _)| m);
-            let at = picture.drawings.iter().position(|p| on(p).is_some_and(|m| m < n)).unwrap_or(picture.drawings.len());
+            // A mask can be in there more than once, before some of what it masks.
+            let at = picture.drawings.iter().rposition(|p| on(p).is_some_and(|m| m >= n)).map_or(0, |k| k + 1);
             // It gets the effects of the drawing it's going into.
             let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
             let (at, joins) = under_groups.map_or((at, joins), |at| (at, true));
@@ -353,10 +361,14 @@ impl App {
             let lies = if drawing.pixels().is_some() { self.drawing_lies(self.layer) } else { Affine::IDENTITY };
             picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), lies, self.layer) }], joins);
             if timeline.mask_of(n).is_some()
-                && let Some(g) = picture.groups.iter_mut().find(|g| g.from == at + 1 && matches!(g.look, Look::Masked { .. }))
+                && let Some(g) = picture.groups.iter_mut().find(|g| g.from == at + 1 && matches!(g.look, Look::Masked { .. } | Look::Blend(_)))
+                && matches!(g.look, Look::Masked { .. })
             {
                 // The first thing on the lowest masked layer. It's masked as well.
                 g.from = at;
+            }
+            if let Some(l) = timeline.layers.get(n).filter(|l| !joins && l.blend != Blend::Normal && l.masking != Masking::Mask) {
+                add_group(&mut picture, Group { from: at, to: at + 1, look: Look::Blend(l.blend), background: false });
             }
         }
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
@@ -443,7 +455,8 @@ impl App {
             let near = self.around(layer, back, self.setting(most) as usize);
             all.extend(near.into_iter().enumerate().map(|(k, drawings)| (0.38 / (1.0 + 0.7 * k as f32), Color(tint), drawings)));
         }
-        let at = picture.drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m <= n)).unwrap_or(picture.drawings.len());
+        let on = |p: &Placed| timeline.item(p.item).map(|(m, _)| m);
+        let at = picture.drawings.iter().rposition(|p| on(p).is_some_and(|m| m > n)).map_or(0, |k| k + 1);
         // Each goes in under the ones before it, so the nearest end up on top.
         for (alpha, tint, drawings) in all {
             let count = drawings.len();
@@ -451,8 +464,7 @@ impl App {
             let alone = if count == 1 { alpha } else { 1.0 };
             picture.insert(at, drawings.into_iter().map(|p| Placed { alpha: alone, tint: Some(tint), ..p }).collect(), false);
             if count > 1 {
-                picture.groups.push(Group { from: at, to: at + count, look: Look::Fade(alpha), background: false });
-                picture.groups.sort_by_key(|g| (!g.background, g.from, std::cmp::Reverse(g.to)));
+                add_group(picture, Group { from: at, to: at + count, look: Look::Fade(alpha), background: false });
             }
         }
     }
@@ -548,7 +560,7 @@ impl App {
         let scale = to_screen.mean_scale().max(1e-3);
         let (events, at, keys) = ui.input(|i| (i.events.clone(), i.pointer.interact_pos(), i.modifiers));
         let pressures = self.pen.take();
-        let pressures = if self.is_on(PRESSURE) || self.presses_for_opacity() { pressures } else { Vec::new() };
+        let pressures = if self.feels_pressure() { pressures } else { Vec::new() };
         let over = response.contains_pointer();
 
         for e in &events {

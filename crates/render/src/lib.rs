@@ -7,7 +7,7 @@ mod video;
 
 use engine::palette::color_of;
 use effects::{Effects, needs_pixels, reach};
-use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Pixels, Placed, Still, Swatch, Tick, Tone};
+use engine::{Blend, Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Pixels, Placed, Still, Swatch, Tick, Tone};
 pub use filmcraft_frame::VideoFrame;
 use geom::PathCmd;
 use std::collections::HashMap;
@@ -219,12 +219,13 @@ impl Painter {
                 scene.pop_layer();
                 continue;
             }
-            let (blend, alpha) = match g.look {
+            let (how, alpha) = match g.look {
                 Look::Fade(alpha) => (BlendMode::default(), alpha),
                 Look::Arrive(alpha) => (BlendMode::new(Mix::Normal, Compose::Plus), alpha),
+                Look::Blend(b) => (blend(b), 1.0),
                 _ => (BlendMode::default(), 1.0),
             };
-            scene.push_layer(Fill::NonZero, blend, alpha, Affine::IDENTITY, &on.everything());
+            scene.push_layer(Fill::NonZero, how, alpha, Affine::IDENTITY, &on.everything());
             self.run(scene, on, span, inner)?;
             scene.pop_layer();
         }
@@ -399,6 +400,29 @@ fn gradient(g: &Gradient) -> peniko::Brush {
     };
     // Mixed the way Flash does, so a color that fades out doesn't go gray on the way.
     kind.with_extend(past).with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied).with_stops(stops.as_slice()).into()
+}
+
+fn blend(b: Blend) -> BlendMode {
+    let mix = match b {
+        Blend::Normal => Mix::Normal,
+        Blend::Add => return BlendMode::new(Mix::Normal, Compose::Plus),
+        Blend::Darken => Mix::Darken,
+        Blend::Multiply => Mix::Multiply,
+        Blend::ColorBurn => Mix::ColorBurn,
+        Blend::Lighten => Mix::Lighten,
+        Blend::Screen => Mix::Screen,
+        Blend::ColorDodge => Mix::ColorDodge,
+        Blend::Overlay => Mix::Overlay,
+        Blend::SoftLight => Mix::SoftLight,
+        Blend::HardLight => Mix::HardLight,
+        Blend::Difference => Mix::Difference,
+        Blend::Exclusion => Mix::Exclusion,
+        Blend::Hue => Mix::Hue,
+        Blend::Saturation => Mix::Saturation,
+        Blend::Color => Mix::Color,
+        Blend::Luminosity => Mix::Luminosity,
+    };
+    BlendMode::new(mix, Compose::SrcOver)
 }
 
 fn affine(a: &geom::Affine) -> Affine {

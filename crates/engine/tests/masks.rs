@@ -230,3 +230,56 @@ fn a_scene_made_of_a_mask_and_what_it_masks_works_the_same() {
     assert_eq!(t.0.project().scenes[1].timeline.layers[0].masking, Plain);
     assert_eq!(t.layers(), "a B .c .d e");
 }
+
+#[test]
+fn a_blended_layer_mixes_with_everything_under_the_mask_too() {
+    let mut t = masked();
+    let layer = t.id(2);
+    t.run(Command::SetBlend { layer, blend: Blend::Multiply });
+    // The mask is there once for each: c by itself, and then b, which is blended.
+    let p = t.picture();
+    let names: Vec<f32> = p.drawings.iter().map(|d| d.drawing.shapes()[0].bounds().min.x / 100.0).collect();
+    assert_eq!(names, [4.0, 3.0, 1.0, 2.0, 1.0, 0.0]);
+    let group = |from, to, look| Group { from, to, look, background: false };
+    let (mask, blend) = (Look::Masked { by: 1 }, Look::Blend(Blend::Multiply));
+    assert_eq!(p.groups, [group(1, 3, mask), group(3, 5, blend), group(3, 5, mask)]);
+    let at = |x: f32| Vec2::new(x, 25.0);
+    assert!(p.is_masked(3, at(225.0)) && !p.is_masked(3, at(125.0)) && p.is_masked(2, at(125.0)));
+    // The same goes for one in a scene that's masked.
+    let item = t.main().layers[2].items[0].id;
+    t.run(Command::AddLayer { beside: Some(layer), below: false, guide: false });
+    let extra = t.id(2);
+    let shape = Shape::fill(Path::rect(500.0, 0.0, 50.0, 50.0), Paint::Color(Color([0, 200, 0, 255])));
+    t.run(Command::Draw { layer: extra, frame: 0, hold: 1, shapes: vec![shape] });
+    let other = t.main().layers[2].items[0].id;
+    t.run(Command::MakeScene(vec![item, other]));
+    let scene = &t.0.project().scenes[0].timeline;
+    assert_eq!(scene.layers.iter().map(|l| l.blend).collect::<Vec<_>>(), [Blend::Normal, Blend::Multiply]);
+    let looks: Vec<Look> = t.picture().groups.iter().map(|g| g.look).collect();
+    assert_eq!(looks, [mask, blend, mask, mask]);
+}
+
+#[test]
+fn a_scene_goes_where_it_is_not_blended_twice() {
+    let mut t = T::new(3);
+    let (a, b) = (t.id(0), t.id(1));
+    for layer in [a, b] {
+        t.run(Command::SetBlend { layer, blend: Blend::Screen });
+    }
+    let item = |t: &T, n: usize| t.main().layers[n].items[0].id;
+    // One item: its layer is still the one that's blended.
+    let one = item(&t, 1);
+    t.run(Command::MakeScene(vec![one]));
+    assert_eq!((t.main().layers.len(), t.main().layers[1].blend, t.0.project().scenes[0].timeline.layers[0].blend), (3, Blend::Screen, Blend::Normal));
+    // Two: they're blended in the scene, which goes on a normal layer.
+    let both = vec![item(&t, 0), item(&t, 1)];
+    t.run(Command::MakeScene(both));
+    let home = t.main().layers.iter().find(|l| !l.items.is_empty()).unwrap();
+    assert_eq!((home.blend, t.0.project().scenes[1].timeline.layers.iter().filter(|l| l.blend == Blend::Screen).count()), (Blend::Normal, 2));
+    assert_eq!(t.picture().groups.iter().filter(|g| g.look == Look::Blend(Blend::Screen)).count(), 2);
+    // A mask itself is never blended, as nobody sees it.
+    let mut t = masked();
+    let layer = t.id(1);
+    t.run(Command::SetBlend { layer, blend: Blend::Screen });
+    assert_eq!(t.picture().groups.len(), 1);
+}

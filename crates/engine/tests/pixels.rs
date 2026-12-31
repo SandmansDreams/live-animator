@@ -1,5 +1,6 @@
 //! Painting with pixels, without a window.
 
+use engine::pixels::Area;
 use engine::project::Paint;
 use engine::settings::Values;
 use engine::*;
@@ -11,7 +12,7 @@ const BLUE: Color = Color([30, 60, 220, 255]);
 const STAGE: Rect = Rect { min: Vec2 { x: 0.0, y: 0.0 }, max: Vec2 { x: 640.0, y: 360.0 } };
 
 fn tip(size: f32) -> PixelTip {
-    PixelTip { size, softness: 0.0, opacity: 1.0, crisp: false, press_size: true, press_opacity: false, smoothing: 0.0 }
+    PixelTip { size, softness: 0.0, opacity: 1.0, crisp: false, press_size: true, press_opacity: false, smoothing: 0.0, ..Default::default() }
 }
 fn paint(base: &Pixels, tip: PixelTip, ink: Ink, points: &[(f32, f32)]) -> Pixels {
     let mut p = Painting::new(base.clone(), tip, ink);
@@ -58,7 +59,7 @@ fn a_soft_brush_fades_and_a_crisp_one_never_does() {
     assert!(out.windows(2).all(|w| w[0] > w[1]) && out[0] > 250 && out[4] < 10 && (110..145).contains(&out[2]), "{out:?}");
     let crisp = PixelTip { crisp: true, softness: 1.0, ..tip(1.0) };
     for size in [1.0, 2.0, 3.0, 7.0, 40.0] {
-        let p = paint(&Pixels::default(), PixelTip { size, ..crisp }, Ink::Color(RED), &[(20.2, 30.9), (90.7, 60.1), (120.0, 200.0)]);
+        let p = paint(&Pixels::default(), PixelTip { size, ..crisp.clone() }, Ink::Color(RED), &[(20.2, 30.9), (90.7, 60.1), (120.0, 200.0)]);
         let all = p.copy(&p.area().unwrap());
         assert!(all.iter().all(|c| c[3] == 0 || c[3] == 255), "size {size} has in-between pixels");
         assert!(p.crisp && !soft.crisp);
@@ -77,10 +78,10 @@ fn a_soft_brush_fades_and_a_crisp_one_never_does() {
 fn going_over_the_same_place_in_one_stroke_does_not_make_it_darker() {
     let see_through = PixelTip { opacity: 0.5, ..tip(20.0) };
     let there_and_back = [(50.0, 50.0), (150.0, 50.0), (50.0, 50.0), (150.0, 50.0)];
-    let once = paint(&Pixels::default(), see_through, Ink::Color(RED), &there_and_back);
+    let once = paint(&Pixels::default(), see_through.clone(), Ink::Color(RED), &there_and_back);
     assert_eq!(at(&once, 100.0, 50.0), [220, 40, 20, 128]);
     // A second stroke does.
-    let twice = paint(&once, see_through, Ink::Color(RED), &there_and_back);
+    let twice = paint(&once, see_through.clone(), Ink::Color(RED), &there_and_back);
     assert_eq!(at(&twice, 100.0, 50.0), [220, 40, 20, 192]);
     // And colors mix the way they do anywhere else.
     let over = paint(&line(&there_and_back, 20.0), see_through, Ink::Color(BLUE), &there_and_back);
@@ -284,5 +285,157 @@ fn autosave_keeps_only_the_tiles_in_use() {
 fn every_new_setting_has_a_sensible_default() {
     for key in [settings::PIXEL_SIZE, settings::PIXEL_SOFT, settings::PIXEL_OPACITY, settings::PIXEL_RANGE] {
         assert!(settings::number(key, &Values::new(), &Values::new()) > 0, "{key}");
+    }
+}
+
+/// How solid the paint is at a place, from 0 to 255.
+fn solid(p: &Pixels, x: f32, y: f32) -> u8 {
+    p.color_at(geom::Vec2::new(x, y)).map_or(0, |c| c.0[3])
+}
+
+/// A tip whose left half paints, twice as wide as it's high.
+fn half_tip() -> PixelTip {
+    let paint = (0..40 * 20).map(|n| if n % 40 < 20 { 1.0 } else { 0.0 }).collect();
+    PixelTip { picture: engine::Grain::new((40, 20), paint).map(std::sync::Arc::new), press_size: false, ..tip(80.0) }
+}
+
+#[test]
+fn a_picture_is_stamped_at_its_own_shape() {
+    let p = paint(&Pixels::default(), half_tip(), Ink::Color(RED), &[(100.0, 100.0)]);
+    // 80 wide and 40 high, and only the left of it is painted.
+    assert_eq!([solid(&p, 62.5, 100.5), solid(&p, 98.0, 82.5), solid(&p, 103.5, 100.5), solid(&p, 80.5, 78.0), solid(&p, 58.0, 100.5)], [255, 255, 0, 0, 0]);
+    // Turned a quarter, left is up.
+    let p = paint(&Pixels::default(), PixelTip { angle: 90.0, ..half_tip() }, Ink::Color(RED), &[(100.0, 100.0)]);
+    assert_eq!([solid(&p, 100.5, 62.5), solid(&p, 100.5, 103.5), solid(&p, 78.0, 80.5)], [255, 0, 0]);
+    // Half as high.
+    let p = paint(&Pixels::default(), PixelTip { roundness: 0.5, ..half_tip() }, Ink::Color(RED), &[(100.0, 100.0)]);
+    assert_eq!([solid(&p, 80.5, 107.5), solid(&p, 80.5, 112.5)], [255, 0]);
+    // Just as smooth when it's much smaller than its picture.
+    let p = paint(&Pixels::default(), PixelTip { size: 4.0, ..half_tip() }, Ink::Color(RED), &[(100.0, 100.0)]);
+    assert!(solid(&p, 98.5, 100.5) > 200 && solid(&p, 102.5, 100.5) < 40, "{} {}", solid(&p, 98.5, 100.5), solid(&p, 102.5, 100.5));
+}
+
+#[test]
+fn spacing_leaves_gaps_and_turning_follows_the_stroke() {
+    let dots = PixelTip { spacing: 2.0, press_size: false, ..tip(20.0) };
+    let line = [(50.0, 50.0), (120.0, 50.0), (250.0, 50.0)];
+    let p = paint(&Pixels::default(), dots, Ink::Color(RED), &line);
+    let row = [50.5, 70.5, 90.5, 110.5, 130.5, 150.5].map(|x| solid(&p, x, 50.5));
+    assert_eq!(row, [255, 0, 255, 0, 255, 0]);
+    // The front of the tip is empty, whichever way it goes.
+    let leads = PixelTip { follow: true, spacing: 5.0, ..half_tip() };
+    let down = paint(&Pixels::default(), leads.clone(), Ink::Color(RED), &[(100.0, 100.0), (100.0, 150.0)]);
+    assert_eq!([solid(&down, 100.5, 70.5), solid(&down, 100.5, 130.5), solid(&down, 70.5, 100.5)], [255, 0, 0]);
+    // A click still leaves one.
+    let click = paint(&Pixels::default(), leads, Ink::Color(RED), &[(100.0, 100.0)]);
+    assert_eq!(solid(&click, 70.5, 100.5), 255);
+}
+
+#[test]
+fn flow_builds_up_to_the_opacity_and_no_further() {
+    let slow = PixelTip { flow: 0.2, opacity: 0.6, spacing: 0.1, press_size: false, ..tip(40.0) };
+    let once = paint(&Pixels::default(), slow.clone(), Ink::Color(RED), &[(100.0, 100.0)]);
+    assert_eq!(solid(&once, 100.5, 100.5), 31);
+    let back_and_forth: Vec<(f32, f32)> = (0..20).map(|n| (if n % 2 == 0 { 60.0 } else { 140.0 }, 100.0)).collect();
+    let full = paint(&Pixels::default(), slow, Ink::Color(RED), &back_and_forth);
+    assert_eq!(solid(&full, 100.5, 100.5), 153);
+}
+
+#[test]
+fn random_brushes_repeat_themselves_only_with_the_same_seed() {
+    let spray = |seed| PixelTip { scatter: 1.5, count: 3, random_size: 0.8, random_turn: 1.0, random_opacity: 0.5, spacing: 0.5, seed, press_size: false, ..tip(20.0) };
+    let line = [(100.0, 100.0), (300.0, 100.0)];
+    let p = paint(&Pixels::default(), spray(1), Ink::Color(RED), &line);
+    let looks = |p: &Pixels| p.copy(&engine::pixels::Area::around(&Rect::new(0.0, 0.0, 400.0, 200.0)));
+    assert!(looks(&p) == looks(&paint(&Pixels::default(), spray(1), Ink::Color(RED), &line)));
+    assert!(looks(&p) != looks(&paint(&Pixels::default(), spray(2), Ink::Color(RED), &line)));
+    // It lands well away from the line, but not further than it's thrown.
+    let b = p.bounds();
+    assert!(b.min.y < 90.0 && b.max.y > 110.0 && b.min.y > 58.0 && b.max.y < 142.0, "{b:?}");
+}
+
+#[test]
+fn paper_stays_in_place_under_the_brush() {
+    // Rows of bumps and dips, 4 pixels each.
+    let rows = (0..8 * 8).map(|n| if n / 8 < 4 { 1.0 } else { 0.0 }).collect();
+    let paper = Some(engine::Paper { picture: std::sync::Arc::new(engine::Grain::new((8, 8), rows).unwrap()), scale: 1.0, depth: 1.0 });
+    for start in [100.0, 103.0] {
+        let p = paint(&Pixels::default(), PixelTip { paper: paper.clone(), press_size: false, ..tip(60.0) }, Ink::Color(RED), &[(start, start), (200.0, start)]);
+        assert_eq!([solid(&p, 120.5, 90.5), solid(&p, 120.5, 94.5), solid(&p, 120.5, 98.5)], [255, 0, 255], "{start}");
+    }
+    // Whole pixels or nothing, with hard pixels on.
+    let hard = paint(&Pixels::default(), PixelTip { crisp: true, paper, press_size: false, ..tip(60.0) }, Ink::Color(RED), &[(100.0, 100.0)]);
+    let area = hard.area().unwrap();
+    assert!(hard.copy(&area).iter().all(|c| c[3] == 0 || c[3] == 255) && hard.crisp);
+}
+
+#[test]
+fn odd_pictures_do_no_harm() {
+    assert!(engine::Grain::new((0, 5), vec![]).is_none());
+    assert!(engine::Grain::new((3, 3), vec![0.0; 8]).is_none());
+    let one = std::sync::Arc::new(engine::Grain::new((1, 1), vec![f32::NAN]).unwrap());
+    let odd = PixelTip { picture: Some(one), size: 0.0, roundness: 0.0, scatter: f32::MAX, spacing: f32::NAN, count: 0, ..tip(1.0) };
+    paint(&Pixels::default(), odd, Ink::Color(RED), &[(0.0, 0.0), (50.0, 10.0)]);
+    // Empty edges are cut off, and one with nothing in it isn't a tip at all.
+    let mut dot = vec![0.0; 100];
+    dot[34] = 1.0;
+    assert_eq!(engine::Grain::new((10, 10), dot).unwrap().trimmed().unwrap().size(), (1, 1));
+    assert!(engine::Grain::new((10, 10), vec![0.0; 100]).unwrap().trimmed().is_none());
+}
+
+/// How much paint there is in all, in whole pixels.
+fn total(p: &Pixels) -> f32 {
+    let Some(area) = p.area() else { return 0.0 };
+    p.copy(&area).iter().map(|c| f32::from(c[3]) / 255.0).sum()
+}
+
+#[test]
+fn a_stamp_leaves_the_same_paint_wherever_and_however_it_lands() {
+    // Skipping what a stamp can't reach must never cut into it.
+    let bar = std::sync::Arc::new(Grain::new((60, 20), vec![1.0; 1200]).unwrap());
+    for n in 0..60 {
+        let at = (200.0 + n as f32 * 1.37, 150.0 + n as f32 * 0.71);
+        let angle = n as f32 * 7.3 - 180.0;
+        let barred = PixelTip { picture: Some(bar.clone()), spacing: 0.5, angle, ..tip(90.0) };
+        let ink = total(&paint(&Pixels::default(), barred, Ink::Color(RED), &[at]));
+        assert!((ink - 90.0 * 30.0).abs() < 30.0, "{angle}: {ink}");
+        let flat = PixelTip { roundness: 0.25, angle, ..tip(120.0) };
+        let ink = total(&paint(&Pixels::default(), flat, Ink::Color(RED), &[at]));
+        let expected = std::f32::consts::PI * 60.0 * 15.0;
+        assert!((ink - expected).abs() < expected * 0.02, "{angle}: {ink}");
+    }
+}
+
+#[test]
+fn showing_a_stroke_more_often_does_not_change_it() {
+    let speckled = std::sync::Arc::new(Grain::new((16, 16), (0..256).map(|n| (n * 7 % 11) as f32 / 10.0).collect()).unwrap());
+    let paper = Paper { picture: speckled.clone(), scale: 2.0, depth: 0.5 };
+    let base = line(&[(0.0, 150.0), (600.0, 150.0)], 90.0);
+    let messy = PixelTip { picture: Some(speckled), spacing: 0.1, scatter: 0.8, count: 3, flow: 0.7, random_turn: 1.0, random_size: 0.5, paper: Some(paper), seed: 7, ..tip(130.0) };
+    for (tip, ink) in [(messy.clone(), Ink::Color(BLUE)), (messy, Ink::Eraser), (PixelTip { softness: 0.6, ..tip(90.0) }, Ink::Color(BLUE))] {
+        let path: Vec<Sample> = (0..60).map(|n| Sample::new(Vec2::new(60.0 + n as f32 * 8.0, 150.0 + (n as f32 * 0.4).sin() * 60.0), 1.0)).collect();
+        let strokes = [1, 7, 1000].map(|every| {
+            let mut p = Painting::new(base.clone(), tip.clone(), ink);
+            for (n, s) in path.iter().enumerate() {
+                p.go(s);
+                if n % every == 0 {
+                    p.shown();
+                }
+            }
+            p.end(None);
+            p.shown().clone()
+        });
+        let area = Area { left: -200, top: -100, right: 800, bottom: 500 };
+        let first = strokes[0].copy(&area);
+        for other in &strokes[1..] {
+            let off = first.iter().zip(other.copy(&area)).map(|(a, b)| (0..4).map(|n| a[n].abs_diff(b[n])).max().unwrap()).max().unwrap();
+            assert!(off <= 1, "{off}");
+        }
+        // Tiles that look as they did before are still the same ones, so they aren't saved again.
+        let blank = Painting::new(strokes[0].clone(), PixelTip { opacity: 0.0, ..tip }, ink);
+        let mut blank = blank;
+        path.iter().for_each(|s| blank.go(s));
+        blank.end(None);
+        assert_eq!(*blank.shown(), strokes[0]);
     }
 }

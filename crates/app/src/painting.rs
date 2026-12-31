@@ -2,7 +2,7 @@
 
 use crate::app::{App, Tool};
 use engine::palette::color_of;
-use engine::settings::{ERASER, GAP, HOLD, PIXEL_CRISP, PIXEL_OPACITY, PIXEL_PRESS, PIXEL_RANGE, PIXEL_SIZE, PIXEL_SOFT, PRESSURE, SMOOTH};
+use engine::settings::{ERASER, GAP, HOLD, PIXEL_CRISP, PIXEL_OPACITY, PIXEL_PRESS, PIXEL_PRESS_SIZE, PIXEL_RANGE, PIXEL_SIZE, PIXEL_SOFT, PRESSURE, SMOOTH};
 use engine::{Brushed, Command, Drawing, Id, Ink, Item, Paint, Painting, PixelTip, Pixels, Reach};
 use geom::brush::Sample;
 use geom::{Affine, Rect, Vec2};
@@ -44,10 +44,13 @@ impl App {
         self.drawing_on(self.layer).filter(|d| d.pixels().is_some())
     }
 
-    /// Whether the current tool would change pixels here, and how hard a pen is pressed changes how
-    /// solid the paint is.
-    pub(crate) fn presses_for_opacity(&self) -> bool {
-        self.is_on(PIXEL_PRESS) && (self.tool == Tool::PixelBrush || (self.tool == Tool::Eraser && self.pixels_here().is_some()))
+    /// Whether how hard a pen is pressed changes anything about what the current tool does.
+    pub(crate) fn feels_pressure(&self) -> bool {
+        match self.tool {
+            Tool::PixelBrush => self.is_on(PIXEL_PRESS_SIZE) || self.is_on(PIXEL_PRESS),
+            Tool::Eraser if self.pixels_here().is_some() => self.is_on(PRESSURE) || self.is_on(PIXEL_PRESS),
+            _ => self.is_on(PRESSURE),
+        }
     }
 
     /// Starts a stroke, or says why there can't be one.
@@ -63,15 +66,26 @@ impl App {
             return None;
         }
         let onto = base.place.inverse()?.mul(&self.drawing_from(layer));
+        let scale = onto.mean_scale();
         let share = |key| self.setting(key) as f32 / 100.0;
-        let tip = PixelTip {
-            size: self.setting(if erase { ERASER } else { PIXEL_SIZE }) as f32 * onto.mean_scale(),
-            softness: share(PIXEL_SOFT),
-            opacity: if erase { 1.0 } else { share(PIXEL_OPACITY) },
-            crisp: self.is_on(PIXEL_CRISP),
-            press_size: self.is_on(PRESSURE),
-            press_opacity: self.is_on(PIXEL_PRESS),
-            smoothing: share(SMOOTH),
+        let smoothing = share(SMOOTH);
+        let tip = if erase {
+            PixelTip {
+                size: self.setting(ERASER) as f32 * scale,
+                softness: share(PIXEL_SOFT),
+                crisp: self.is_on(PIXEL_CRISP),
+                press_size: self.is_on(PRESSURE),
+                press_opacity: self.is_on(PIXEL_PRESS),
+                smoothing,
+                ..Default::default()
+            }
+        } else {
+            let mut tip = self.brush_now();
+            tip.size *= scale;
+            if let Some(paper) = &mut tip.paper {
+                paper.scale *= scale;
+            }
+            PixelTip { smoothing, seed: fastrand::u64(..), ..tip }
         };
         let ink = if erase { Ink::Eraser } else { Ink::Color(self.one_color()) };
         let mut stroke = PixelStroke { work: Painting::new(base, tip, ink), onto, layer, frame, from: from.map(|d| d.id), how, last: s };
@@ -134,7 +148,7 @@ impl App {
     /// The settings of a tool, as far as they do something to what's on the current layer.
     pub(crate) fn pixel_options(&self) -> Option<&'static [&'static str]> {
         match self.tool {
-            Tool::PixelBrush => Some(&[PIXEL_SIZE, PIXEL_SOFT, PIXEL_OPACITY, PIXEL_CRISP, SMOOTH, PRESSURE, PIXEL_PRESS]),
+            Tool::PixelBrush => Some(&[PIXEL_SIZE, PIXEL_SOFT, PIXEL_OPACITY, PIXEL_CRISP, SMOOTH, PIXEL_PRESS_SIZE, PIXEL_PRESS]),
             Tool::Eraser if self.pixels_here().is_some() => Some(&[ERASER, PIXEL_SOFT, PIXEL_CRISP, SMOOTH, PRESSURE, PIXEL_PRESS]),
             Tool::Bucket if self.pixels_here().is_some() => Some(&[GAP, PIXEL_RANGE]),
             _ => None,

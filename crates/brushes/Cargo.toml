@@ -1,0 +1,24 @@
+[package]
+name = "brushes"
+description = "The pixel brushes to choose from: the ones that come with the app, saved ones, and ones from other apps"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+geom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fastrand = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Reading Photoshop's brush files. From craft-libs, locked to the commit that `export` uses; see THIRD_PARTY.md.
+craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
+# The settings of Procreate's brushes, from the same place.
+craft-plist = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
+flate2 = "1"
+# Clip Studio Paint's brush files are databases. `serialize` reads one without opening the file itself.
+rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
+
+[dev-dependencies]
+tempfile = "3"

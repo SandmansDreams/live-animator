@@ -4,6 +4,7 @@
 
 use crate::project::{Color, Id};
 use geom::{Affine, Rect, Vec2};
+use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,6 +49,25 @@ const HEAD: usize = 4;
 impl Tile {
     /// `None` if there's nothing on it.
     pub fn new(block: &Block) -> Option<Tile> {
+        Tile::with(block, pack)
+    }
+    /// The same, but quicker and bigger, for while it's being painted. See `packed`.
+    pub(crate) fn loose(block: &Block) -> Option<Tile> {
+        Tile::with(block, |block, out| {
+            for n in 0..4 {
+                for some in block.chunks(usize::from(SHORT)) {
+                    out.push((some.len() - 1) as u8);
+                    out.extend(some.iter().map(|p| p[n]));
+                }
+            }
+        })
+    }
+    /// The same tile, as small as it gets.
+    pub(crate) fn packed(&self) -> Tile {
+        Tile { id: self.id, bytes: Tile::new(&self.block()).map_or_else(|| self.bytes.clone(), |t| t.bytes) }
+    }
+
+    fn with(block: &Block, pack: impl Fn(&Block, &mut Vec<u8>)) -> Option<Tile> {
         let (mut left, mut top, mut right, mut bottom) = (SIDE, SIDE, 0, 0);
         for (y, row) in block.as_chunks::<SIDE>().0.iter().enumerate() {
             let Some(first) = row.iter().position(|p| p[3] > 0) else { continue };
@@ -58,7 +78,7 @@ impl Tile {
         if left == SIDE {
             return None;
         }
-        let mut bytes = Vec::with_capacity(COUNT);
+        let mut bytes = Vec::with_capacity(COUNT * 4 + 256);
         bytes.extend([left as u8, top as u8, right as u8, bottom as u8]);
         pack(block, &mut bytes);
         Some(Tile { id: Id::new(), bytes: bytes.into() })
@@ -249,10 +269,19 @@ impl Pixels {
         self.tiles.get(&spot)
     }
     pub(crate) fn put(&mut self, spot: Spot, block: &Block) {
-        match Tile::new(block) {
-            Some(t) => self.tiles.insert(spot, Arc::new(t)),
-            None => self.tiles.remove(&spot),
-        };
+        self.put_tile(spot, Tile::new(block));
+    }
+    /// One that looks just like the one that's there isn't put in, so it doesn't count as a change.
+    pub(crate) fn put_tile(&mut self, spot: Spot, tile: Option<Tile>) {
+        match tile {
+            Some(t) if self.tile(spot).is_some_and(|was| was.bytes == t.bytes) => {}
+            Some(t) => {
+                self.tiles.insert(spot, Arc::new(t));
+            }
+            None => {
+                self.tiles.remove(&spot);
+            }
+        }
     }
 
     /// The part of the pixels that's painted. `None` if nothing is.
@@ -284,11 +313,24 @@ impl Pixels {
     pub fn copy(&self, area: &Area) -> Vec<[u8; 4]> {
         let (w, h) = area.size();
         let mut out = vec![[0; 4]; w as usize * h as usize];
-        for spot in area.spots() {
-            let Some(tile) = self.tile(spot) else { continue };
-            let block = tile.block();
-            for_rows(spot, area, |from, to, len| out[to..to + len].copy_from_slice(&block[from..from + len]));
+        // Each row of tiles is its own part of the picture, so the processor's cores can share them out.
+        let side = SIDE as i32;
+        let mut bands = Vec::new();
+        let (mut rest, mut top) = (out.as_mut_slice(), area.top);
+        while top < area.bottom && w > 0 {
+            let bottom = (top.div_euclid(side) + 1) * side;
+            let band = Area { top, bottom: bottom.min(area.bottom), ..*area };
+            let (here, after) = rest.split_at_mut(band.size().1 as usize * w as usize);
+            bands.push((band, here));
+            (rest, top) = (after, band.bottom);
         }
+        bands.into_par_iter().for_each(|(band, here)| {
+            for spot in band.spots() {
+                let Some(tile) = self.tile(spot) else { continue };
+                let block = tile.block();
+                for_rows(spot, &band, |from, to, len| here[to..to + len].copy_from_slice(&block[from..from + len]));
+            }
+        });
         out
     }
 }
