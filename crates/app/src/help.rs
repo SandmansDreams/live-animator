@@ -57,6 +57,7 @@ pub fn about(action: Action) -> &'static str {
             Tool::Rectangle => "Draw a rectangle or a square.",
             Tool::Oval => "Draw an oval or a circle.",
             Tool::Bucket => "Fill a closed area with the fill color.",
+            Tool::Gradient => "Lay a gradient on a shape, or move the one it has.",
             Tool::Dropper => "Pick up a color from the stage.",
             Tool::Text => "Add a title.",
         },
@@ -97,6 +98,8 @@ impl App {
             Tool::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",
             Tool::Oval => "Drag to draw an oval. Hold Shift for a circle.",
             Tool::Bucket => "Click inside a closed area to fill it.",
+            Tool::Gradient if self.picked.is_some() => "Drag across the shape to lay the gradient, or drag its ends. Shift keeps it straight.",
+            Tool::Gradient => "Drag across a shape to lay a gradient on it, or click one to adjust the gradient it has.",
             Tool::Dropper => "Click artwork to use its color.",
             Tool::Text => "Click the stage to add a title, or click a title to change it.",
         };

@@ -108,6 +108,10 @@ _Avoid_: Group, clip, nested clip
 A value set at a moment in time, such as a position, a volume or an effect's strength. It is never a drawing.
 _Avoid_: Key, cel
 
+**Gradient**:
+Colors that run into each other across a fill or along a line. A linear one goes from one side to the other, and a radial one from the middle outwards.
+_Avoid_: Ramp, blend
+
 **Path**:
 The way something moves from one keyframe to the next. It's straight until it's bent.
 _Avoid_: Motion guide, trajectory

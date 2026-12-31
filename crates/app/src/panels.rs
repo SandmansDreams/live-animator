@@ -3,6 +3,7 @@
 
 use crate::actions::{ALL, Action, MENUS};
 use crate::app::{App, Tool};
+use crate::gradients::ramp;
 use crate::icons;
 use crate::menus::tweened;
 use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, primary, section, tip};
@@ -19,8 +20,8 @@ use std::time::Duration;
 /// Below this width, the buttons over the timeline are only icons.
 const NARROW: f32 = 1040.0;
 /// How big each tool's button is, and how much room they all need in one column.
-const TOOL: egui::Vec2 = egui::vec2(82.0, 41.0);
-const TOOLS_TALL: f32 = 462.0;
+const TOOL: egui::Vec2 = egui::vec2(82.0, 38.0);
+const TOOLS_TALL: f32 = 475.0;
 
 const MESSAGE_LASTS: Duration = Duration::from_secs(5);
 
@@ -185,7 +186,11 @@ impl App {
     }
 
     fn colors(&mut self, ui: &mut egui::Ui) {
-        section(ui, icons::PALETTE, "Colors", true, |ui| self.swatches(ui));
+        section(ui, icons::PALETTE, "Colors", true, |ui| {
+            self.paint_kind(ui);
+            ui.add_space(4.0);
+            self.swatches(ui);
+        });
     }
 
     // ----- tools and colors -----------------------------------------------------------------------
@@ -198,7 +203,7 @@ impl App {
             Tool::Eraser => &[ERASER, SMOOTH, PRESSURE],
             Tool::Line | Tool::Rectangle | Tool::Oval => &[LINE],
             Tool::Bucket => &[GAP],
-            Tool::Dropper | Tool::Text => &[],
+            Tool::Gradient | Tool::Dropper | Tool::Text => &[],
         };
         let e = entry_of(Action::Tool(self.tool));
         heading(ui, icons::of(e.action), e.name);
@@ -229,19 +234,20 @@ impl App {
         });
     }
 
-    /// What the line or fill color is: the selected title's, or else what's drawn with next.
-    fn painting(&self, lines: bool) -> Paint {
-        let title = self.selected_title().filter(|_| !lines).map(|(_, t)| t.words.paint);
-        title.unwrap_or(if lines { self.line } else { self.fill })
-    }
-
     /// The color that's drawn with. Swatches go to whichever was used last.
     fn well(&mut self, ui: &mut egui::Ui, lines: bool) {
         let paint = self.painting(lines);
-        let mut color = color_of(&self.project().palette, paint);
+        let mut color = color_of(&self.project().palette, &paint);
         let c = colors(ui);
         ui.spacing_mut().interact_size = egui::vec2(32.0, 24.0);
-        let r = color_button(ui, &mut color);
+        let r = if let Some(g) = paint.gradient() {
+            let (rect, r) = ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, ""));
+            ramp(ui.painter(), rect.shrink(1.0), g);
+            r
+        } else {
+            color_button(ui, &mut color)
+        };
         let label = ui.selectable_label(self.coloring_lines == lines, if lines { "Line" } else { "Fill" });
         if self.coloring_lines == lines {
             ui.painter().rect_stroke(r.rect.expand(1.5), 5, egui::Stroke::new(1.5, c.accent), egui::StrokeKind::Outside);
@@ -262,9 +268,9 @@ impl App {
 
     /// Sets the fill or line color, and recolors what's selected on the stage. `trying` shows it
     /// without making it a step until the mouse is let go.
-    fn paint_with(&mut self, paint: Paint, trying: bool) {
+    pub(crate) fn paint_with(&mut self, paint: Paint, trying: bool) {
         let lines = self.coloring_lines;
-        *if lines { &mut self.line } else { &mut self.fill } = paint;
+        *if lines { &mut self.line } else { &mut self.fill } = paint.clone();
         if self.picked.is_none() {
             let title = self.selected_title().filter(|_| !lines);
             if let Some((item, words)) = title.map(|(i, t)| (i.id, t.words.clone())) {
@@ -285,13 +291,15 @@ impl App {
         let c = colors(ui);
         let palette = self.project().palette.clone();
         let current = self.painting(self.coloring_lines);
+        let color = self.coloring();
+        let is_on = |s: &Swatch| if current.gradient().is_some() { s.color == color } else { current == s.paint() };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for s in palette.iter() {
                 let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current == s.paint(), &s.name));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_on(s), &s.name));
                 let Color([red, green, blue, _]) = s.color;
-                let edge = if current == s.paint() { egui::Stroke::new(2.0, c.accent) } else { egui::Stroke::new(1.0, c.line) };
+                let edge = if is_on(s) { egui::Stroke::new(2.0, c.accent) } else { egui::Stroke::new(1.0, c.line) };
                 ui.painter().rect(rect, 3, egui::Color32::from_rgb(red, green, blue), edge, egui::StrokeKind::Inside);
                 if s.locked {
                     // A folded corner marks the locked ones.
@@ -301,12 +309,15 @@ impl App {
                 }
                 if r.on_hover_text(if s.locked { format!("{} (locked)", s.name) } else { s.name.clone() }).clicked() {
                     self.swatch = Some(s.id);
-                    self.paint_with(s.paint(), false);
+                    // In a gradient, it's for the color that's chosen.
+                    if !self.color_stop_with(s.color) {
+                        self.paint_with(s.paint(), false);
+                    }
                 }
             }
         });
         if button(ui, icons::PLUS, "Add Swatch").on_hover_text("Keep the current color as a swatch").clicked() {
-            let new = Swatch::new(format!("Color {}", palette.len() + 1), color_of(&palette, current));
+            let new = Swatch::new(format!("Color {}", palette.len() + 1), color);
             let id = new.id;
             self.run(&Command::AddSwatch(new));
             self.swatch = Some(id);

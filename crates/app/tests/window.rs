@@ -289,7 +289,7 @@ fn a_big_project_stays_quick() {
         let mut layer = engine::Layer::new(format!("Layer {}", l + 1));
         for f in 0..1000 {
             let path = geom::Path::ellipse((f % 90) as f32 * 20.0, l as f32 * 30.0, 40.0, 25.0);
-            let drawing = engine::Drawing::new(vec![engine::Shape::fill(path, paint)]);
+            let drawing = engine::Drawing::new(vec![engine::Shape::fill(path, paint.clone())]);
             layer.items.push(engine::Item::new(rate.frames(f), rate.frame(), Kind::Cel(drawing.into())));
         }
         main.layers.push(layer.into());

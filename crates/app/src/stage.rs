@@ -2,6 +2,7 @@
 //! selecting and moving.
 
 use crate::app::{App, Tool};
+use crate::gradients::leveled;
 use crate::pen;
 use crate::select::{Frame, Handle, Pull, Under};
 use crate::theme::colors;
@@ -11,7 +12,7 @@ use engine::art::Grab;
 use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Bend, Change, Color, Command, Drawing, Ease, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
+use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
@@ -94,6 +95,10 @@ enum Gesture {
     /// Bending the path of a tween from a keyframe to the next. It was `path` before, and `grab` is
     /// how far along it was grabbed.
     Bend { item: Id, key: usize, path: raw::Cubic, grab: f32, from: Vec2 },
+    /// Laying a gradient on the picked shape.
+    Lay { from: Vec2 },
+    /// Moving a part of a gradient.
+    Grip { grip: Grip, from: Vec2 },
     /// Holds the place that was grabbed.
     Pan { from: Pos2, middle: Vec2 },
 }
@@ -511,7 +516,9 @@ impl App {
         self.on_stage = true;
         let erase = self.tool == Tool::Eraser || (self.tool == Tool::Brush && self.pen.is_eraser());
         if self.tool != Tool::Select {
-            self.picked = None;
+            if self.tool != Tool::Gradient {
+                self.picked = None;
+            }
             self.selection.clear();
         }
         let draws = matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rectangle | Tool::Oval);
@@ -530,8 +537,16 @@ impl App {
             Tool::Bucket => {
                 let into = self.drawing_from(self.layer);
                 let (at, gap) = (into.apply(at), self.setting(GAP) as f32 * into.mean_scale());
-                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill, gap });
+                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill.clone(), gap });
                 None
+            }
+            Tool::Gradient => {
+                self.finish_merging();
+                if let Some(grip) = self.grip_at(on_screen, onto) {
+                    Some(Gesture::Grip { grip, from: at })
+                } else {
+                    (self.on_picked(at, reach) || self.pick_to_shade(at, reach)).then_some(Gesture::Lay { from: at })
+                }
             }
             Tool::Text => {
                 self.finish_merging();
@@ -725,7 +740,7 @@ impl App {
                 }
                 if !*erase {
                     let path = self.sweep(samples, false);
-                    self.stage.live = Some(Arc::new(Drawing::new(vec![Shape::fill(path, self.fill)])));
+                    self.stage.live = Some(Arc::new(Drawing::new(vec![self.filled(path)])));
                 }
             }
             Gesture::Span { from } => {
@@ -769,6 +784,16 @@ impl App {
                     } else {
                         self.try_out(Command::BendPath { item: *item, key: *key, bend });
                     }
+                }
+            }
+            Gesture::Lay { from } => {
+                if self.trying.is_some() || from.distance(at) * scale >= STILL {
+                    self.lay_gradient(*from, if keys.shift { *from + leveled(at - *from) } else { at });
+                }
+            }
+            Gesture::Grip { grip, from } => {
+                if self.trying.is_some() || from.distance(at) * scale >= STILL {
+                    self.pull_grip(*grip, *from, at, keys.shift);
                 }
             }
             Gesture::Reshape { layer, grab, from, .. } => {
@@ -873,17 +898,22 @@ impl App {
         found.into_iter().min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|f| f.2)
     }
 
+    fn filled(&self, path: Path) -> Shape {
+        Shape::fill(path, self.fill.clone()).painted(&self.fill)
+    }
+    fn lined(&self, path: Path, width: f32) -> Shape {
+        Shape::line(path, self.line.clone(), width).painted(&self.line)
+    }
+
     /// The shapes a drag with the line, rectangle or oval tool makes.
     fn span(&self, from: Vec2, to: Vec2, keys: egui::Modifiers) -> Vec<Shape> {
         let mut by = to - from;
         let width = self.setting(LINE) as f32;
         if self.tool == Tool::Line {
             if keys.shift {
-                let step = std::f32::consts::FRAC_PI_4;
-                let angle = (by.y.atan2(by.x) / step).round() * step;
-                by = Vec2::new(angle.cos(), angle.sin()) * by.length();
+                by = leveled(by);
             }
-            return vec![Shape::line(Path::line(from, from + by), self.line, width)];
+            return vec![self.lined(Path::line(from, from + by), width)];
         }
         if keys.shift {
             let side = by.x.abs().max(by.y.abs());
@@ -895,8 +925,8 @@ impl App {
             _ => Path::rect(r.min.x, r.min.y, r.width(), r.height()),
         };
         path.close_explicitly();
-        let fill = self.with_fill.then(|| Shape::fill(path.clone(), self.fill));
-        fill.into_iter().chain(self.with_line.then(|| Shape::line(path.clone(), self.line, width))).collect()
+        let fill = self.with_fill.then(|| self.filled(path.clone()));
+        fill.into_iter().chain(self.with_line.then(|| self.lined(path.clone(), width))).collect()
     }
 
     fn release(&mut self, at: Vec2, scale: f32, ctx: &egui::Context) {
@@ -910,7 +940,7 @@ impl App {
             Some(Gesture::Stroke { samples, erase: false }) => {
                 self.stage.live = None;
                 let path = self.outline(&samples, false);
-                self.draw(vec![Shape::fill(path, self.fill)], ctx);
+                self.draw(vec![self.filled(path)], ctx);
             }
             Some(Gesture::Span { .. }) => {
                 self.stage.snapped = None;
@@ -938,7 +968,7 @@ impl App {
                 Some(_) if unpick => self.unpick(at, REACH / scale),
                 Some(_) => {}
             },
-            Some(Gesture::Move { .. } | Gesture::Handle { .. } | Gesture::Bend { .. }) => self.commit(),
+            Some(Gesture::Move { .. } | Gesture::Handle { .. } | Gesture::Bend { .. } | Gesture::Lay { .. } | Gesture::Grip { .. }) => self.commit(),
             Some(Gesture::Reshape { more, .. }) => {
                 self.stage.snapped = None;
                 // Without a drag, it was a click on the shape.
@@ -959,7 +989,7 @@ impl App {
         let found = picture.drawings.iter().rev().find_map(|p| {
             let local = p.at.inverse()?.apply(at);
             if let Some(s) = engine::art::hit(p.drawing.shapes(), local, reach).and_then(|n| p.drawing.shapes().get(n)) {
-                return Some((s.paint, s.width.is_some()));
+                return Some((s.paint.off(&s.bounds()), s.width.is_some()));
             }
             let still = p.drawing.still()?;
             let within = still.within(local)?;
@@ -998,6 +1028,9 @@ impl App {
             }
         }
         self.motion_path(&paint, c.accent, onto);
+        if self.tool == Tool::Gradient {
+            self.draw_grips(&paint, c.accent, onto);
+        }
         if self.tool == Tool::Select {
             let handles = !matches!(self.stage.gesture, Some(Gesture::Move { .. }));
             if self.selection.len() > 1 {
@@ -1036,6 +1069,7 @@ impl App {
                 if size < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None }
             }
             Tool::Text => CursorIcon::Text,
+            Tool::Gradient => self.grip_cursor(at, onto),
             Tool::Line | Tool::Rectangle | Tool::Oval | Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
             Tool::Select if self.stage.gesture.is_some() => return,
             Tool::Select => match self.selection_frame().and_then(|f| f.handle_at(at, onto)) {

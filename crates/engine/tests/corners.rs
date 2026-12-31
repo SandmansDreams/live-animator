@@ -135,7 +135,7 @@ fn a_line_can_close_on_itself_but_nothing_is_squashed_away() {
     let ring = snap(&d, v(100.0, 0.0), v(4.0, 2.0), 9.0).unwrap();
     assert_eq!(ring, Snap::Point(v(0.0, 0.0)));
     let closed = drag(&d, v(100.0, 0.0), ring.at(), FLOW);
-    assert!(art::fill(&closed, v(0.0, 55.0), RED, 0.0).is_ok(), "{closed:?}");
+    assert!(art::fill(&closed, v(0.0, 55.0), &RED, 0.0).is_ok(), "{closed:?}");
     // A straight line's ends can't land on each other, nor a triangle's corner on its far side.
     assert_eq!(snap(&draw(&[line(v(0.0, 0.0), v(100.0, 0.0), BLUE)]), v(100.0, 0.0), v(3.0, 0.0), 9.0), None);
     let mut p = Path::new();

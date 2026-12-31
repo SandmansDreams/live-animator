@@ -177,6 +177,11 @@ fn every_older_version_still_opens() {
     assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
     let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
     assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
+    // From before gradients.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-8.live"))).unwrap();
+    assert!(p.main.layers[0].items[0].motion().unwrap().keys[0].bend.is_some());
+    let shapes = p.drawings().next().unwrap().shapes();
+    assert_eq!((shapes[0].paint.clone(), shapes[1].paint.clone()), (p.palette.last().unwrap().paint(), engine::Paint::Color(Color([9, 8, 7, 255]))));
 }
 
 #[test]
@@ -188,7 +193,12 @@ fn scenes_swatches_and_keyframes_survive_saving() {
     e.run(&Command::AddSwatch(swatch.clone())).unwrap();
     let layer = e.project().main.layers[0].id;
     let line = Shape::line(geom::Path::line(geom::Vec2::new(0.0, 90.0), geom::Vec2::new(50.0, 90.0)), swatch.paint(), 3.0);
-    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![line] }).unwrap();
+    let gradient = |g: engine::Gradient| engine::Paint::Gradient(std::sync::Arc::new(g));
+    let faded = gradient(engine::Gradient { past: engine::Past::Mirror, ..engine::Gradient::from_color(Color([9, 80, 7, 100]), false) });
+    let faded = Shape::fill(geom::Path::rect(200.0, 0.0, 33.3, 40.1), faded.clone()).painted(&faded);
+    let ball = gradient(engine::Gradient { focus: -0.3, ..engine::Gradient::from_color(Color([200, 80, 7, 255]), true) });
+    let ball = Shape::line(geom::Path::ellipse(400.0, 100.0, 50.0, 20.0), ball.clone(), 7.0).painted(&ball);
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![line, faded, ball] }).unwrap();
     e.run(&Command::ResizeItem { item, edge: Edge::End, by: Rate::whole(24).unwrap().frames(9) }).unwrap();
     let id = e.run(&Command::AddKey { item, frame: 5 }).unwrap().items[0];
     e.run(&Command::SetEase { item: id, frame: 0, ease: Ease::SpeedUp }).unwrap();

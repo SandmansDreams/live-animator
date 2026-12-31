@@ -6,7 +6,7 @@
 use crate::reel::Reel;
 use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
-use engine::{Color, Drawing, Group, Id, Look, MediaKind, Picture, Placed, Project, Shape, Still, Tick, What};
+use engine::{Color, Drawing, Gradient, Group, Id, Look, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use swf::write::write_tag;
 use swf::{
-    AudioCompression, BitmapFormat, ColorTransform, Compression, DefineBitsJpeg3, DefineBitsLossless, FileAttributes, FillStyle, Fixed8, Fixed16, Header, LineStyle, Matrix,
+    AudioCompression, BitmapFormat, ColorTransform, Compression, DefineBitsJpeg3, DefineBitsLossless, FileAttributes, FillStyle, Fixed8, Fixed16, GradientInterpolation, GradientRecord, GradientSpread, Header, LineStyle, Matrix,
     PlaceObject, PlaceObjectAction, Point, PointDelta, Rectangle, RemoveObject, ShapeFlag, ShapeRecord, ShapeStyles, SoundFormat, SoundStreamHead, StyleChangeData, Tag, Twips,
 };
 
@@ -506,16 +506,47 @@ fn color(Color([r, g, b, a]): Color) -> swf::Color {
     swf::Color { r, g, b, a }
 }
 
+/// SWF gradients are drawn on a square that goes this far each way, in twentieths of a pixel.
+const GRADIENT_SQUARE: f32 = 16_384.0;
+
+fn gradient(g: &Gradient, fine: f32) -> FillStyle {
+    let size = fine * 20.0 / GRADIENT_SQUARE;
+    let [a, b, c, d, x, y] = g.place.m;
+    let twips = |v: f32| Twips::from_pixels(f64::from(v * fine));
+    let part = |v: f32| Fixed16::from_f32(v * size);
+    let gradient = swf::Gradient {
+        matrix: Matrix { a: part(a), b: part(b), c: part(c), d: part(d), tx: twips(x), ty: twips(y) },
+        spread: match g.past {
+            Past::Hold => GradientSpread::Pad,
+            Past::Repeat => GradientSpread::Repeat,
+            Past::Mirror => GradientSpread::Reflect,
+        },
+        interpolation: GradientInterpolation::Rgb,
+        records: g.stops.iter().map(|s| GradientRecord { ratio: (s.at * 255.0).round() as u8, color: color(s.color) }).collect(),
+    };
+    match g.focus {
+        _ if !g.round => FillStyle::LinearGradient(gradient),
+        0.0 => FillStyle::RadialGradient(gradient),
+        focus => FillStyle::FocalGradient { gradient, focal_point: Fixed8::from_f32(focus) },
+    }
+}
+
 /// A whole drawing. Every shape gets styles of its own, which keeps them in order.
 fn shape(id: u16, drawing: &Drawing, picture: &Picture, fine: f32) -> Box<swf::Shape> {
     let mut lines = Lines::new(fine);
     let mut area = Rect::EMPTY;
     for s in drawing.shapes() {
         area = area.union(&s.bounds());
-        let paint = color(color_of(&picture.palette, s.paint));
+        let paint = match &s.paint {
+            Paint::Gradient(g) if g.has_room() => {
+                lines.version = 4;
+                gradient(g, fine)
+            }
+            p => FillStyle::Color(color(color_of(&picture.palette, p))),
+        };
         match s.width {
-            Some(w) => lines.style(None, Some(LineStyle::new().with_width(Twips::from_pixels(f64::from(w * fine)).max(Twips::new(1))).with_color(paint))),
-            None => lines.style(Some(FillStyle::Color(paint)), None),
+            Some(w) => lines.style(None, Some(LineStyle::new().with_width(Twips::from_pixels(f64::from(w * fine)).max(Twips::new(1))).with_fill_style(paint))),
+            None => lines.style(Some(paint), None),
         }
         lines.path(s);
     }
@@ -526,6 +557,9 @@ fn shape(id: u16, drawing: &Drawing, picture: &Picture, fine: f32) -> Box<swf::S
 /// a pixel.
 struct Lines {
     fine: f32,
+    /// Which kind of shape SWF needs for it. Only the newest can have gradients along lines, or ones
+    /// with many colors.
+    version: u8,
     records: Vec<ShapeRecord>,
     first: Option<ShapeStyles>,
     now: Point<Twips>,
@@ -536,7 +570,7 @@ const FARTHEST: i32 = 60_000;
 
 impl Lines {
     fn new(fine: f32) -> Lines {
-        Lines { fine, records: Vec::new(), first: None, now: Point::new(Twips::ZERO, Twips::ZERO) }
+        Lines { fine, version: 3, records: Vec::new(), first: None, now: Point::new(Twips::ZERO, Twips::ZERO) }
     }
 
     /// Everything after this is filled or drawn this way, on top of what came before.
@@ -647,7 +681,7 @@ impl Lines {
     fn finish(self, id: u16, area: &Rect) -> Box<swf::Shape> {
         let bounds = rectangle(area, self.fine);
         let styles = self.first.unwrap_or(ShapeStyles { fill_styles: Vec::new(), line_styles: Vec::new() });
-        Box::new(swf::Shape { version: 3, id, shape_bounds: bounds, edge_bounds: bounds, flags: ShapeFlag::empty(), styles, shape: self.records })
+        Box::new(swf::Shape { version: self.version, id, shape_bounds: bounds, edge_bounds: bounds, flags: ShapeFlag::empty(), styles, shape: self.records })
     }
 }
 

@@ -96,6 +96,7 @@ fn effects_go_on_layers_and_on_everything() {
     let layer = w.state().layer;
     // With nothing selected, it's the layer's.
     add(&mut w, "Position");
+    scroll_properties(&mut w, 120.0);
     enter(&mut w, "Across", "300");
     enter(&mut w, "Size", "200");
     assert_eq!(w.state().project().effects(Target::Layer(layer)).unwrap().len(), 1);
@@ -125,6 +126,7 @@ fn a_tween_inside_a_moved_layer_still_follows_the_mouse() {
     let mut w = window(&dir, "dark");
     draw_square(&mut w, 0.0, 0.0);
     add(&mut w, "Position");
+    scroll_properties(&mut w, 120.0);
     enter(&mut w, "Size", "50");
     enter(&mut w, "Rotation", "90");
     right_click_stage(&mut w, 960.0, 540.0);

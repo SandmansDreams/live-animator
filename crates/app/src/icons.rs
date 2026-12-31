@@ -7,7 +7,7 @@ use engine::{Item, Kind, Layer, MediaKind, Part, Project};
 
 pub use p::{
     CARET_DOWN, CARET_RIGHT, EYE, EYE_SLASH, FILM_SLATE, FRAME_CORNERS, GEAR, HOUSE, INFO, LIGHTBULB, PALETTE, PAUSE, PLAY,
-    PLUS, REPEAT, SLIDERS_HORIZONTAL, SPARKLE, STACK, STOP, TIMER, TRASH, WARNING,
+    PLUS, REPEAT, SLIDERS_HORIZONTAL, SPARKLE, STACK, STOP, SWAP, TIMER, TRASH, WARNING,
 };
 
 pub const FIND: &str = p::MAGNIFYING_GLASS;
@@ -87,6 +87,7 @@ pub fn tool_icon(tool: Tool) -> &'static str {
         Tool::Rectangle => p::RECTANGLE,
         Tool::Oval => p::CIRCLE,
         Tool::Bucket => p::PAINT_BUCKET,
+        Tool::Gradient => p::GRADIENT,
         Tool::Dropper => p::EYEDROPPER,
         Tool::Text => p::TEXT_T,
     }

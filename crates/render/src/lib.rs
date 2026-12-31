@@ -6,13 +6,13 @@ mod video;
 
 use engine::palette::color_of;
 use effects::{Effects, needs_pixels, reach};
-use engine::{Color, Drawing, Group, Id, Look, Picture, Placed, Still, Swatch, Tick};
+use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Placed, Still, Swatch, Tick};
 pub use filmcraft_frame::VideoFrame;
 use geom::PathCmd;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
-use vello::peniko::{self, BlendMode, Compose, Fill, ImageBrush, ImageQuality, Mix};
+use vello::peniko::{self, BlendMode, Compose, Extend, Fill, ImageBrush, ImageQuality, InterpolationAlphaSpace, Mix};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
@@ -310,17 +310,32 @@ impl Target {
 fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>, rule: Fill) -> Scene {
     let mut scene = Scene::new();
     for s in drawing.shapes() {
-        let paint = color(tint.unwrap_or_else(|| color_of(palette, s.paint)));
+        let (paint, lies) = match (&s.paint, tint) {
+            (Paint::Gradient(g), None) if g.has_room() => (gradient(g), Some(affine(&g.place))),
+            (p, _) => (color(tint.unwrap_or_else(|| color_of(palette, p))).into(), None),
+        };
         let path = curves(&s.path);
         match s.width {
             Some(w) => {
                 let line = Stroke::new(w.into()).with_caps(Cap::Round).with_join(Join::Round);
-                scene.stroke(&line, Affine::IDENTITY, paint, None, &path);
+                scene.stroke(&line, Affine::IDENTITY, &paint, lies, &path);
             }
-            None => scene.fill(rule, Affine::IDENTITY, paint, None, &path),
+            None => scene.fill(rule, Affine::IDENTITY, &paint, lies, &path),
         }
     }
     scene
+}
+
+fn gradient(g: &Gradient) -> peniko::Brush {
+    let stops: Vec<peniko::ColorStop> = g.stops.iter().map(|s| (s.at, color(s.color)).into()).collect();
+    let kind = if g.round { peniko::Gradient::new_two_point_radial((f64::from(g.focus), 0.0), 0.0, (0.0, 0.0), 1.0) } else { peniko::Gradient::new_linear((-1.0, 0.0), (1.0, 0.0)) };
+    let past = match g.past {
+        Past::Hold => Extend::Pad,
+        Past::Repeat => Extend::Repeat,
+        Past::Mirror => Extend::Reflect,
+    };
+    // Mixed the way Flash does, so a color that fades out doesn't go gray on the way.
+    kind.with_extend(past).with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied).with_stops(stops.as_slice()).into()
 }
 
 fn affine(a: &geom::Affine) -> Affine {

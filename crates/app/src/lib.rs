@@ -10,6 +10,7 @@ mod convert;
 mod dialogs;
 mod effects;
 mod exporting;
+mod gradients;
 mod help;
 mod icons;
 mod import;

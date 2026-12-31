@@ -203,7 +203,7 @@ fn unified(open: &[Open], p: Vec2, one: &Seg) -> Option<Vec<Open>> {
             out.push(Open { shape, subs: vec![Sub { closed: true, ..sub }] });
         }
         (Some((shape, a)), Some((other, b)), None) => {
-            if (shape.paint, shape.width) != (other.paint, other.width) || shape.width.is_none() {
+            if (&shape.paint, shape.width) != (&other.paint, other.width) || shape.width.is_none() {
                 return None;
             }
             let mut segs = if stops(&a) { a } else { backwards(a) }.segs;

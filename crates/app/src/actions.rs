@@ -135,6 +135,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Tool(Tool::Rectangle), "Tools", "Rectangle", &[key(Key::R)], false),
     entry(Action::Tool(Tool::Oval), "Tools", "Oval", &[key(Key::O)], false),
     entry(Action::Tool(Tool::Bucket), "Tools", "Bucket", &[key(Key::G)], false),
+    entry(Action::Tool(Tool::Gradient), "Tools", "Gradient", &[key(Key::U)], false),
     entry(Action::Tool(Tool::Dropper), "Tools", "Eyedropper", &[key(Key::I)], false),
     entry(Action::Tool(Tool::Text), "Tools", "Text", &[key(Key::T)], false),
     entry(Action::Smaller, "Tools", "Smaller Brush", &[key(Key::OpenBracket)], true),

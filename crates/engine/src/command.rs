@@ -9,6 +9,7 @@ use crate::corners::Curves;
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
+use crate::gradient::Gradient;
 use crate::project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
 use crate::scene::{Bend, Ease, Instance, Key, Motion, Place, Scene};
 use crate::settings::{self, Value};
@@ -170,7 +171,10 @@ pub enum Onto {
 pub enum Change {
     Move(Affine),
     /// Recolors the lines, or else the fills.
+    /// A gradient is laid over each shape, unless there's already one there to take the place of.
     Paint { paint: Paint, lines: bool },
+    /// Lays a gradient exactly where it's told to, on the shapes that have a certain color now.
+    Regrade { from: Paint, to: Arc<Gradient>, lines: bool },
     Width(f32),
     Delete,
 }
@@ -260,6 +264,7 @@ impl Command {
             Command::ChangeShapes { change, .. } => match change {
                 Change::Move(_) => "Move",
                 Change::Paint { .. } => "Change Color",
+                Change::Regrade { .. } => "Place Gradient",
                 Change::Width(_) => "Change Line Width",
                 Change::Delete => "Delete",
             },
@@ -641,7 +646,7 @@ impl Command {
                     return Err(EMPTY);
                 }
                 let d = drawing_mut(layer, rate, *frame)?;
-                *d = Arc::new(d.with(art::fill(d.shapes(), *at, *paint, *gap)?));
+                *d = Arc::new(d.with(art::fill(d.shapes(), *at, paint, *gap)?));
             }
             Command::ChangeShapes { layer, frame, from, shapes, change } => {
                 let layer = layer_mut(t, *layer)?;
@@ -654,7 +659,17 @@ impl Command {
                     Change::Move(by) if !by.is_finite() || by.determinant().abs() < 1e-6 => return Err(Refused("That would leave nothing to see.")),
                     Change::Move(by) => picked.map(|s| s.transformed(by)).collect(),
                     Change::Paint { paint, lines } => {
-                        picked.map(|s| if s.width.is_some() == *lines { Shape { paint: *paint, ..s } } else { s }).collect()
+                        let changed = |s: Shape| match (paint, &s.paint) {
+                            _ if s.width.is_some() != *lines => s,
+                            // One gradient takes the place of another.
+                            (Paint::Gradient(new), Paint::Gradient(old)) => Shape { paint: Paint::Gradient(Arc::new(new.placed(old.place))), ..s },
+                            _ => s.painted(paint),
+                        };
+                        picked.map(changed).collect()
+                    }
+                    Change::Regrade { to, .. } if !to.has_room() => return Err(Refused("That would leave no room between the colors.")),
+                    Change::Regrade { from, to, lines } => {
+                        picked.map(|s| if s.width.is_some() == *lines && s.paint == *from { Shape { paint: Paint::Gradient(to.clone()), ..s } } else { s }).collect()
                     }
                     Change::Width(w) => picked.map(|s| Shape { width: s.width.map(|_| w.max(0.1)), ..s }).collect(),
                 };

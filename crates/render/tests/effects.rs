@@ -159,3 +159,42 @@ fn effects_inside_effects() {
     assert!(grays.iter().all(|c| c[0].abs_diff(c[1]) <= 1 && c[0] < 100), "{grays:?}");
     assert!(near(at(&p, 50, 90), [255, 255, 255], 0));
 }
+
+#[test]
+fn gradients_show_where_they_lie() {
+    let mut gpu = Gpu::new();
+    let stops = |a: [u8; 4], b: [u8; 4]| vec![Stop { at: 0.0, color: Color(a) }, Stop { at: 1.0, color: Color(b) }];
+    let mut draw = |g: Gradient, width: Option<f32>| {
+        let paint = Paint::Gradient(Arc::new(g));
+        let path = if width.is_some() { geom::Path::line(geom::Vec2::new(14.0, 48.0), geom::Vec2::new(114.0, 48.0)) } else { geom::Path::rect(14.0, 8.0, 100.0, 80.0) };
+        let shape = Shape { path, paint, width };
+        gpu.draw(&picture(vec![Placed::new(Arc::new(Drawing::new(vec![shape])), geom::Affine::IDENTITY, Id(1))], vec![]), SIZE, None)
+    };
+    let flat = |a, b| Gradient { stops: stops(a, b), ..Gradient::from_color(Color(a), false) }.along(geom::Vec2::new(14.0, 48.0), geom::Vec2::new(114.0, 48.0));
+    for width in [None, Some(20.0)] {
+        let p = draw(flat(RED, BLUE), width);
+        assert!(near(at(&p, 15, 48), [252, 0, 3], 4) && near(at(&p, 64, 48), [127, 0, 128], 4) && near(at(&p, 112, 48), [3, 0, 252], 4), "{width:?}: {:?}", at(&p, 64, 48));
+    }
+    // Fading out never goes through gray, as mixing it the other way would.
+    let p = draw(flat(RED, [255, 0, 0, 0]), None);
+    assert!(near(at(&p, 64, 48), [255, 128, 128], 4), "{:?}", at(&p, 64, 48));
+    let p = draw(flat(RED, [0, 0, 255, 0]), None);
+    assert!(near(at(&p, 64, 48), [191, 128, 191], 5), "{:?}", at(&p, 64, 48));
+
+    let round = Gradient { round: true, stops: stops(RED, BLUE), ..Gradient::from_color(Color(RED), true) }.over(&geom::Rect::new(24.0, 28.0, 104.0, 68.0));
+    let p = draw(round.clone(), None);
+    // Half as tall as it's wide, and blue all around it.
+    assert!(near(at(&p, 64, 48), [252, 0, 3], 6) && near(at(&p, 84, 48), [126, 0, 129], 6) && near(at(&p, 64, 58), [124, 0, 131], 8), "{:?} {:?}", at(&p, 84, 48), at(&p, 64, 58));
+    assert!(near(at(&p, 16, 10), [0, 0, 255], 1));
+    let p = draw(Gradient { focus: 0.5, ..round.clone() }, None);
+    assert!(near(at(&p, 84, 48), [252, 0, 3], 8) && at(&p, 64, 48)[2] > 60, "the highlight didn't move: {:?}", at(&p, 84, 48));
+    let half = Gradient { stops: stops(RED, BLUE), ..Gradient::from_color(Color(RED), false) }.along(geom::Vec2::new(14.0, 48.0), geom::Vec2::new(64.0, 48.0));
+    for (past, there) in [(Past::Hold, [0, 0, 255]), (Past::Repeat, [127, 0, 128]), (Past::Mirror, [127, 0, 128])] {
+        assert!(near(at(&draw(Gradient { past, ..half.clone() }, None), 89, 48), there, 5), "{past:?}");
+    }
+    let mut near_end = |past| at(&draw(Gradient { past, ..half.clone() }, None), 70, 48);
+    assert!(near_end(Past::Repeat)[0] > 200 && near_end(Past::Mirror)[2] > 200);
+    // Squashed flat, it's all the last color.
+    let p = draw(round.placed(geom::Affine::scale(0.0, 1.0)), None);
+    assert!(near(at(&p, 64, 48), [0, 0, 255], 1));
+}

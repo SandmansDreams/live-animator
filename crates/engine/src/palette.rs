@@ -46,11 +46,13 @@ pub fn starters() -> Vec<Swatch> {
     STARTERS.iter().map(|(name, c)| Swatch::new(*name, Color([(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255]))).collect()
 }
 
-/// The color a paint shows. Black if its swatch is missing, which only a damaged file causes.
-pub fn color_of(palette: &[Swatch], paint: Paint) -> Color {
+/// The one color nearest to what a paint shows. Black if its swatch is missing, which only a damaged file causes.
+pub fn color_of(palette: &[Swatch], paint: &Paint) -> Color {
     match paint {
-        Paint::Color(c) => c,
-        Paint::Swatch(id) => palette.iter().find(|s| s.id == id).map_or(Color([0, 0, 0, 255]), |s| s.color),
+        Paint::Color(c) => *c,
+        Paint::Swatch(id) => palette.iter().find(|s| s.id == *id).map_or(Color([0, 0, 0, 255]), |s| s.color),
+        Paint::Gradient(g) if g.has_room() => g.average(),
+        Paint::Gradient(g) => g.color_at(1.0),
     }
 }
 

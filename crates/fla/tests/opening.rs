@@ -202,3 +202,22 @@ fn a_layer_showing_a_scene_goes_round_as_it_did() {
         }
     }
 }
+
+#[test]
+fn gradients_stay_gradients_and_where_they_were() {
+    let (p, notes, _dir) = open("gradients");
+    assert!(!notes.iter().any(|n| n.contains("one color")), "{notes:?}");
+    let doc = original("gradients");
+    let shown = ani::evaluate(&doc, 0);
+    let theirs: Vec<(ani::Paint, geom::Affine)> = shown.items.iter().filter_map(|i| Some((i.fill.clone()?, geom::Affine { m: i.transform.m }))).filter(|f| f.0.is_gradient()).collect();
+    let all = evaluate(&p, engine::Tick::ZERO).drawings;
+    let ours: Vec<(engine::Gradient, geom::Affine)> = all.iter().flat_map(|d| d.drawing.shapes().iter().filter_map(|s| Some((s.paint.gradient()?.clone(), d.at)))).collect();
+    assert!(!theirs.is_empty() && theirs.len() == ours.len(), "{} and {}", theirs.len(), ours.len());
+    for ((a, at), (b, on)) in theirs.iter().zip(&ours) {
+        let (a_place, b_place) = (at.mul(&geom::Affine { m: a.frame(None).unwrap().m }), on.mul(&b.place));
+        for corner in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|(x, y)| geom::Vec2::new(x, y)) {
+            assert!(a_place.apply(corner).distance(b_place.apply(corner)) < 0.5, "{a:?} {b:?}");
+        }
+        assert_eq!((a.stops().unwrap().len(), matches!(a, ani::Paint::Radial { .. })), (b.stops.len(), b.round));
+    }
+}

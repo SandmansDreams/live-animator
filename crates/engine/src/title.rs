@@ -173,10 +173,15 @@ fn letters(words: &Words) -> Vec<Shape> {
                         Some(bolder.unwrap_or(whole))
                     });
                     if let Some(path) = path {
-                        shapes.push(Shape::fill(path.transformed(&Affine::translate(g.x + left, g.y - first)), words.paint));
+                        shapes.push(Shape::fill(path.transformed(&Affine::translate(g.x + left, g.y - first)), words.paint.clone()));
                     }
                 }
             }
+        }
+        // A gradient goes over all of the letters, and not each of them.
+        if words.paint.gradient().is_some() {
+            let paint = words.paint.over(&shapes.iter().fold(Rect::EMPTY, |r, s| r.union(&s.bounds())));
+            shapes.iter_mut().for_each(|s| s.paint = paint.clone());
         }
         shapes
     })

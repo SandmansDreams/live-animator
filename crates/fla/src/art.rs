@@ -4,8 +4,9 @@ use crate::Notes;
 use anicraft_doc as ani;
 use engine::art::RULE;
 use engine::title::{Align, Words};
-use engine::{Color, Paint, Shape, Title};
+use engine::{Color, Gradient, Paint, Past, Shape, Stop, Title};
 use geom::{Affine, FillRule, Path, PathCmd, Rect, Vec2};
+use std::sync::Arc;
 
 pub fn affine(m: &anicraft_geom::Affine) -> Affine {
     Affine { m: m.m }
@@ -31,24 +32,21 @@ pub fn color(c: ani::Rgba) -> Color {
     Color([c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8))
 }
 
-/// A gradient's color on average. Each stop counts for as much of the gradient as it's near.
-fn average(stops: &[ani::GradientStop]) -> ani::Rgba {
-    let (mut sum, mut all) = ([0.0; 4], 0.0);
-    for (n, s) in stops.iter().enumerate() {
-        let before = n.checked_sub(1).map_or(0.0, |b| (stops[b].offset + s.offset) / 2.0);
-        let after = stops.get(n + 1).map_or(1.0, |a| (a.offset + s.offset) / 2.0);
-        let (part, a) = ((after - before).max(0.0), s.color.a);
-        all += part;
-        // See-through colors hardly show.
-        for (sum, v) in sum.iter_mut().zip([s.color.r * a, s.color.g * a, s.color.b * a, a]) {
-            *sum += v * part;
-        }
-    }
-    let a = sum[3];
-    if all <= 0.0 || a <= 0.0 {
-        return ani::Rgba::new(0.0, 0.0, 0.0, 0.0);
-    }
-    ani::Rgba::new(sum[0] / a, sum[1] / a, sum[2] / a, a / all)
+/// A gradient, unless it has nothing in it.
+fn gradient(paint: &ani::Paint, tint: &ani::ColorTransform, at: &Affine) -> Option<Paint> {
+    let (round, stops, spread, focus) = match paint {
+        ani::Paint::Linear { stops, spread, .. } => (false, stops, spread, 0.0),
+        ani::Paint::Radial { stops, spread, focal, .. } => (true, stops, spread, *focal),
+        ani::Paint::Solid(_) | ani::Paint::Bitmap { .. } => return None,
+    };
+    let place = at.mul(&affine(&paint.frame(None)?));
+    let past = match spread {
+        ani::Spread::Pad => Past::Hold,
+        ani::Spread::Repeat => Past::Repeat,
+        ani::Spread::Reflect => Past::Mirror,
+    };
+    let stops = stops.iter().map(|s| Stop { at: s.offset, color: color(tint.apply(s.color)) }).collect();
+    Some(Paint::Gradient(Arc::new(Gradient { round, place, stops, past, focus }.tidy())))
 }
 
 fn average_of_picture(doc: &ani::Document, id: ani::BitmapId) -> ani::Rgba {
@@ -77,10 +75,7 @@ pub fn shapes(doc: &ani::Document, el: &ani::Element, notes: &mut Notes, out: &m
     if let Some(fill) = &s.fill {
         let flat = match fill {
             ani::Paint::Solid(c) => *c,
-            ani::Paint::Linear { stops, .. } | ani::Paint::Radial { stops, .. } => {
-                notes.count("gradients (now one color)");
-                average(stops)
-            }
+            ani::Paint::Linear { stops, .. } | ani::Paint::Radial { stops, .. } => stops.first().map_or(ani::Rgba::new(0.0, 0.0, 0.0, 0.0), |s| s.color),
             ani::Paint::Bitmap { bitmap, .. } => {
                 notes.count("shapes filled with a picture (now one color)");
                 average_of_picture(doc, *bitmap)
@@ -90,7 +85,11 @@ pub fn shapes(doc: &ani::Document, el: &ani::Element, notes: &mut Notes, out: &m
         let pieces = whole.cmds.iter().filter(|c| matches!(c, PathCmd::MoveTo(_))).count();
         // The two ways of filling only differ where an outline crosses itself or another.
         let filled = if ours == RULE || pieces < 2 { whole.clone() } else { geom::planar::union(&[(&whole, ours)]).unwrap_or_else(|| whole.clone()) };
-        out.push(Shape::fill(filled.transformed(&at), Paint::Color(color(tint.apply(flat)))));
+        if let ani::Paint::Linear { linear_rgb: true, .. } | ani::Paint::Radial { linear_rgb: true, .. } = fill {
+            notes.count("gradients mixed as light (now mixed as colors)");
+        }
+        let paint = gradient(fill, &tint, &at).unwrap_or_else(|| Paint::Color(color(tint.apply(flat))));
+        out.push(Shape::fill(filled.transformed(&at), paint));
     }
     if let Some(line) = &s.stroke
         && line.width > 0.0

@@ -25,11 +25,11 @@ pub(crate) fn meet(a: &Rect, b: &Rect) -> bool {
 }
 
 fn planar(shapes: &[Shape], cutter: Option<&Path>) -> Option<Vec<Piece>> {
-    let mut styles: Vec<(Paint, Option<f32>)> = Vec::new();
+    let mut styles: Vec<(&Paint, Option<f32>)> = Vec::new();
     let numbers: Vec<u32> = shapes
         .iter()
         .map(|s| {
-            let style = (s.paint, s.width);
+            let style = (&s.paint, s.width);
             let n = styles.iter().position(|k| *k == style).unwrap_or_else(|| {
                 styles.push(style);
                 styles.len() - 1
@@ -55,7 +55,7 @@ fn planar(shapes: &[Shape], cutter: Option<&Path>) -> Option<Vec<Piece>> {
             .filter(|p| !p.path.is_empty())
             .filter_map(|p| {
                 let (paint, width) = *styles.get(p.style as usize)?;
-                Some(Piece { shape: Shape { path: p.path, paint, width }, from: p.item, inside: p.inside })
+                Some(Piece { shape: Shape { path: p.path, paint: paint.clone(), width }, from: p.item, inside: p.inside })
             })
             .collect(),
     )
@@ -122,7 +122,7 @@ pub fn add(old: &[Shape], new: &[Shape]) -> (Vec<Shape>, Vec<usize>) {
         for s in &new {
             shapes = add(&shapes, std::slice::from_ref(s)).0;
         }
-        let of_new = |s: &Shape| new.iter().zip(&bounds).any(|(n, b)| (n.paint, n.width) == (s.paint, s.width) && meet(b, &s.bounds()));
+        let of_new = |s: &Shape| new.iter().zip(&bounds).any(|(n, b)| (&n.paint, n.width) == (&s.paint, s.width) && meet(b, &s.bounds()));
         let marked = (0..shapes.len()).filter(|&n| of_new(&shapes[n])).collect();
         return (shapes, marked);
     }
@@ -183,14 +183,14 @@ pub fn hit(shapes: &[Shape], at: Vec2, reach: f32) -> Option<usize> {
 
 /// Recolors the fill at a point, or fills the closed area around it. Openings up to `gap` wide
 /// count as closed.
-pub fn fill(shapes: &[Shape], at: Vec2, paint: Paint, gap: f32) -> Result<Vec<Shape>, Refused> {
+pub fn fill(shapes: &[Shape], at: Vec2, paint: &Paint, gap: f32) -> Result<Vec<Shape>, Refused> {
     let under = (0..shapes.len()).rev().find(|&n| shapes[n].width.is_none() && shapes[n].path.contains(at, &Affine::IDENTITY, RULE));
     if let Some(n) = under {
-        let changed = Shape { paint, ..shapes[n].clone() };
+        let changed = shapes[n].clone().painted(paint);
         return Ok(add(&without(shapes, &[n]), &[changed]).0);
     }
     let area = enclosed(shapes, at, gap)?;
-    Ok(add_under(shapes, Shape::fill(area, paint)))
+    Ok(add_under(shapes, Shape::fill(area, paint.clone()).painted(paint)))
 }
 
 const OPEN: Refused = Refused("That area isn't closed. Close the opening, or let the bucket cross bigger gaps.");
@@ -243,7 +243,7 @@ fn enclosed(shapes: &[Shape], at: Vec2, gap: f32) -> Result<Path, Refused> {
             for l in polygons::union_sets(vec![area.clone(), around.collect()]) {
                 grown.cmds.extend(geom::edit::polyline_path(&geom::edit::simplify(&l, 0.2), true).cmds);
             }
-            let floor = Shape::fill(grown, floor);
+            let floor = Shape::fill(grown, floor.clone());
             let (near, _) = touched(shapes, &[floor.bounds()]);
             let pieces = planar(&std::iter::once(floor).chain(near).collect::<Vec<_>>(), None)?;
             pieces.into_iter().find(|p| p.from == 0 && p.shape.path.contains(at, &Affine::IDENTITY, RULE))

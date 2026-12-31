@@ -118,13 +118,13 @@ impl Notes {
     }
 }
 
-/// "3 gradients (now one color)", or "1 gradient (now one color)".
+/// "3 missing library files", or "1 missing library file".
 fn counted(n: usize, what: &str) -> String {
     if n != 1 {
         return format!("{n} {what}");
     }
     // The thing itself is whatever comes before the first of these.
-    let end = [" (", " that ", " of ", " in ", " with ", " on ", " filled "].iter().filter_map(|w| what.find(w)).min().unwrap_or(what.len());
+    let end = [" (", " that ", " of ", " in ", " with ", " on ", " filled ", " mixed "].iter().filter_map(|w| what.find(w)).min().unwrap_or(what.len());
     let (thing, rest) = what.split_at(end);
     let one = |w: &str| match w {
         w if w.ends_with("ies") => format!("{}y", &w[..w.len() - 3]),
@@ -142,7 +142,7 @@ fn counted(n: usize, what: &str) -> String {
 #[test]
 fn one_of_something_reads_right() {
     let says = [
-        ("gradients (now one color)", "1 gradient (now one color)"),
+        ("gradients mixed as light (now mixed as colors)", "1 gradient mixed as light (now mixed as colors)"),
         ("shapes filled with a picture (now one color)", "1 shape filled with a picture (now one color)"),
         ("missing library files", "1 missing library file"),
         ("tints and other color changes on symbols (left out)", "1 tint or other color change on symbols (left out)"),

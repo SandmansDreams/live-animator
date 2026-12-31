@@ -392,3 +392,39 @@ fn guide_layers_are_never_exported() {
     let data = std::fs::read(swf).unwrap();
     assert_eq!(swf::decompress_swf(&data[..]).unwrap().header.num_frames(), 30);
 }
+
+#[test]
+fn gradients_stay_gradients_in_an_swf() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(Rate::whole(24).unwrap(), (400, 300));
+    let paint = |g: engine::Gradient| Paint::Gradient(Arc::new(g));
+    let flat = paint(engine::Gradient::from_color(Color([200, 0, 0, 255]), false));
+    let round = paint(engine::Gradient { focus: 0.5, past: engine::Past::Mirror, ..engine::Gradient::from_color(Color([0, 200, 0, 128]), true) });
+    let shapes = vec![
+        Shape::fill(geom::Path::rect(20.0, 20.0, 60.0, 60.0), flat.clone()).painted(&flat),
+        Shape::fill(geom::Path::rect(120.0, 20.0, 60.0, 40.0), round.clone()).painted(&round),
+        Shape::line(geom::Path::line(geom::Vec2::new(10.0, 200.0), geom::Vec2::new(390.0, 200.0)), flat.clone(), 6.0).painted(&flat),
+    ];
+    let layer = project.main.layers[0].id;
+    let project = Command::Draw { layer, frame: 0, hold: 1, shapes }.apply(&project).unwrap().project;
+    let to = dir.path().join("a.swf");
+    let job = Job { project: Arc::new(project), saved: None, which: None, area: None, hidden: false, what: What::Swf { video: true }, to: to.clone() };
+    export::run(&job, &Progress::default()).unwrap();
+    let read = read(&to);
+    let tags = read.tags();
+    assert_eq!(count(&tags, is_bitmap), 0, "a gradient became a picture");
+    let shape = tags.iter().find_map(|t| if let swf::Tag::DefineShape(s) = t { Some(s) } else { None }).unwrap();
+    let later = shape.shape.iter().filter_map(|r| if let swf::ShapeRecord::StyleChange(c) = r { c.new_styles.as_ref() } else { None });
+    let styles: Vec<&swf::ShapeStyles> = std::iter::once(&shape.styles).chain(later).collect();
+    let fills: Vec<&swf::FillStyle> = styles.iter().flat_map(|s| s.fill_styles.iter().chain(s.line_styles.iter().map(swf::LineStyle::fill_style))).collect();
+    let [swf::FillStyle::LinearGradient(a), swf::FillStyle::FocalGradient { gradient: b, focal_point }, swf::FillStyle::LinearGradient(c)] = fills.as_slice() else { panic!("{fills:?}") };
+    // The middle of each, whatever size the drawing is written at.
+    let fine = |m: &swf::Matrix, x: f64| m.tx.to_pixels() / x;
+    let scale = fine(&a.matrix, 50.0);
+    assert!((fine(&b.matrix, 150.0) - scale).abs() < 0.01 && (fine(&c.matrix, 200.0) - scale).abs() < 0.01);
+    // Half as wide as the shape, on a square that's 819.2 pixels to each side.
+    assert!((f64::from(a.matrix.a.to_f32()) * 819.2 / scale - 30.0).abs() < 0.1, "{:?}", a.matrix);
+    assert!((f64::from(b.matrix.d.to_f32()) * 819.2 / scale - 20.0).abs() < 0.1);
+    assert_eq!((b.spread, focal_point.to_f32(), b.records[0].color.a), (swf::GradientSpread::Reflect, 0.5, 128));
+    assert_eq!(a.records.iter().map(|r| (r.ratio, r.color.r)).collect::<Vec<_>>(), [(0, 200), (255, 255)]);
+}

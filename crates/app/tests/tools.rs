@@ -21,7 +21,7 @@ fn shapes(w: &Window) -> Vec<Shape> {
 }
 fn at(w: &Window, x: f32, y: f32) -> Option<Paint> {
     let all = shapes(w);
-    art::hit(&all, point(x, y), 0.0).map(|n| all[n].paint)
+    art::hit(&all, point(x, y), 0.0).map(|n| all[n].paint.clone())
 }
 fn orange() -> Option<Paint> {
     Some(Paint::Color(Color([242, 100, 48, 255])))
@@ -136,7 +136,7 @@ fn the_selection_can_be_scaled_and_turned() {
         w.input_mut().events.push(Event::ModifiersChanged(held));
         w.run_steps(2);
         let d = w.state().timeline().layers.iter().flat_map(|l| &l.items).find_map(|i| if let engine::Kind::Cel(d) = &i.kind { Some(d.clone()) } else { None }).unwrap();
-        let color = |x: f32| engine::art::hit(d.shapes(), geom::Vec2::new(x, 450.0), 1.0).map(|n| d.shapes()[n].paint);
+        let color = |x: f32| engine::art::hit(d.shapes(), geom::Vec2::new(x, 450.0), 1.0).map(|n| d.shapes()[n].paint.clone());
         (color(660.0) == blue(), color(840.0) == blue())
     };
     press(&mut w, from, to, Modifiers::NONE);
@@ -209,7 +209,7 @@ fn lines_ovals_the_bucket_and_the_eyedropper() {
     plain(&mut w, Key::I);
     w.state_mut().fill = Paint::Color(BLUE);
     click_stage(&mut w, 1300.0, 500.0);
-    assert_eq!(Some(w.state().fill), orange());
+    assert_eq!(Some(w.state().fill.clone()), orange());
     click_stage(&mut w, 750.0, 300.0);
     assert_eq!(w.state().line, Paint::Color(Color([0, 0, 0, 255])));
 }
@@ -610,4 +610,107 @@ fn a_stroke_looks_the_same_when_it_is_finished() {
     // A finished edge can be a third of a pixel off, which shows a little. A gap would change a pixel
     // by 118, and a darker crossing would change a lot of them.
     assert!(painted > 8000 && changed * 25 < painted && most < 80, "{changed} of {painted} painted pixels changed, by up to {most}");
+}
+
+/// The gradient on the shape at a place.
+fn gradient_at(w: &Window, x: f32, y: f32) -> engine::Gradient {
+    at(w, x, y).expect("nothing's there").gradient().expect("it isn't a gradient").clone()
+}
+fn grip(g: &engine::Gradient, grip: engine::Grip) -> (i32, i32) {
+    let p = g.grips().into_iter().find(|g| g.0 == grip).unwrap().1;
+    (p.x.round() as i32, p.y.round() as i32)
+}
+fn close(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= 3 && (a.1 - b.1).abs() <= 3
+}
+
+#[test]
+fn gradients_are_chosen_drawn_with_and_adjusted() {
+    use engine::Grip;
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    push(&mut w, "Linear");
+    plain(&mut w, Key::R);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (600.0, 300.0), (1000.0, 700.0), Modifiers::NONE);
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert!(!g.round && close(grip(&g, Grip::Start), (600, 500)) && close(grip(&g, Grip::End), (1000, 500)));
+    let (left, right) = (pixel(&mut w, 610.0, 500.0), pixel(&mut w, 990.0, 500.0));
+    assert!(left[2] < 70 && right[2] > 240, "{left:?} {right:?}");
+
+    // The Gradient tool lays it along a drag.
+    plain(&mut w, Key::U);
+    assert_eq!(w.state().tool, Tool::Gradient);
+    drag_stage(&mut w, (700.0, 400.0), (700.0, 600.0), Modifiers::NONE);
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert!(close(grip(&g, Grip::Start), (700, 400)) && close(grip(&g, Grip::End), (700, 600)), "{g:?}");
+    assert_eq!(w.state().editor.can_undo(), Some("Place Gradient"));
+    // Its ends can be dragged, even off the shape, and Shift keeps it level or upright.
+    drag_stage(&mut w, (700.0, 600.0), (1100.0, 800.0), Modifiers::NONE);
+    assert!(close(grip(&gradient_at(&w, 800.0, 500.0), Grip::End), (1100, 800)));
+    drag_stage(&mut w, (1100.0, 800.0), (1100.0, 440.0), Modifiers::SHIFT);
+    let end = grip(&gradient_at(&w, 800.0, 500.0), Grip::End);
+    assert!((end.1 - 400).abs() <= 2 && end.0 > 1090, "{end:?}");
+    picture(&mut w, "gradient-linear");
+
+    // Its colors change where it is.
+    push(&mut w, "Radial");
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert!(g.round && close(grip(&g, Grip::End), end));
+    push(&mut w, "Color 2 of 2");
+    push(&mut w, "Blue");
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert_eq!(g.stops.iter().map(|s| s.color).collect::<Vec<_>>(), [Color([242, 100, 48, 255]), Color([0x2F, 0x6F, 0xDE, 255])]);
+    let bar = find(&w, "Gradient colors");
+    click(&mut w, Pos2::new(bar.center().x, bar.top() + 8.0));
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert!(g.stops.len() == 3 && (g.stops[1].at - 0.5).abs() < 0.02, "{g:?}");
+    let tab = find(&w, "Color 2 of 3").center();
+    drag(&mut w, tab, tab + vec2(-60.0, 0.0), Modifiers::NONE);
+    let moved = gradient_at(&w, 800.0, 500.0).stops[1].at;
+    assert!((0.1..0.4).contains(&moved), "{moved}");
+    push(&mut w, "Yellow");
+    assert_eq!(gradient_at(&w, 800.0, 500.0).stops[1].color, Color([0xF9, 0xC8, 0x46, 255]));
+    picture(&mut w, "gradient-radial");
+    push(&mut w, "Delete Color");
+    push(&mut w, "Reverse");
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert_eq!((g.stops.len(), g.stops[0].color), (2, Color([0x2F, 0x6F, 0xDE, 255])));
+    push(&mut w, "One Color");
+    assert!(at(&w, 800.0, 500.0).unwrap().gradient().is_none());
+    key(&mut w, CMD, Key::Z);
+    assert_eq!(gradient_at(&w, 800.0, 500.0), g);
+}
+
+#[test]
+fn the_gradient_tool_starts_one_on_a_plain_shape_and_the_eyedropper_takes_it() {
+    use engine::Grip;
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::R);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (600.0, 300.0), (1000.0, 700.0), Modifiers::NONE);
+    plain(&mut w, Key::U);
+    // A click by itself changes nothing.
+    click_stage(&mut w, 800.0, 500.0);
+    assert_eq!(at(&w, 800.0, 500.0), orange());
+    drag_stage(&mut w, (650.0, 500.0), (950.0, 500.0), Modifiers::NONE);
+    let g = gradient_at(&w, 800.0, 500.0);
+    assert_eq!((g.stops[0].color, g.stops[1].color), (Color([242, 100, 48, 255]), Color::WHITE));
+
+    // Picked up, it goes over the next shape the way it went over this one.
+    plain(&mut w, Key::I);
+    click_stage(&mut w, 800.0, 500.0);
+    plain(&mut w, Key::R);
+    drag_stage(&mut w, (1200.0, 100.0), (1400.0, 300.0), Modifiers::NONE);
+    let g = gradient_at(&w, 1300.0, 200.0);
+    assert!(close(grip(&g, Grip::Start), (1225, 200)) && close(grip(&g, Grip::End), (1375, 200)), "{g:?}");
+    // A drag that's called off leaves it alone.
+    plain(&mut w, Key::U);
+    let (from, to) = (on_stage(&w, 1300.0, 120.0), on_stage(&w, 1300.0, 280.0));
+    press(&mut w, from, to, Modifiers::NONE);
+    plain(&mut w, Key::Escape);
+    button(&mut w, to, false, Modifiers::NONE);
+    w.run_steps(3);
+    assert_eq!(gradient_at(&w, 1300.0, 200.0), g);
 }

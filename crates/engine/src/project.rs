@@ -5,6 +5,7 @@
 
 use crate::clip::{Clip, Media, Part, Still};
 use crate::effects::{Effect, Transition};
+use crate::gradient::Gradient;
 use crate::palette::{Swatch, starters};
 use crate::scene::{Instance, Motion, Scene};
 use crate::settings::Values;
@@ -160,16 +161,42 @@ impl Shape {
         self.path.bounds().inflate(self.width.unwrap_or(0.0) / 2.0)
     }
     pub fn transformed(&self, by: &Affine) -> Shape {
-        Shape { path: self.path.transformed(by), paint: self.paint, width: self.width.map(|w| w * by.mean_scale()) }
+        Shape { path: self.path.transformed(by), paint: self.paint.transformed(by), width: self.width.map(|w| w * by.mean_scale()) }
+    }
+    /// With a color that hasn't been used yet. A gradient is laid over the shape.
+    pub fn painted(self, paint: &Paint) -> Shape {
+        let paint = paint.over(&self.bounds());
+        Shape { paint, ..self }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Paint {
     Color(Color),
     /// Tied to a locked swatch.
     Swatch(Id),
+    Gradient(Arc<Gradient>),
+}
+
+impl Paint {
+    pub fn gradient(&self) -> Option<&Gradient> {
+        if let Paint::Gradient(g) = self { Some(g) } else { None }
+    }
+    fn regraded(&self, by: impl FnOnce(&Gradient) -> Gradient) -> Paint {
+        self.gradient().map_or_else(|| self.clone(), |g| Paint::Gradient(Arc::new(by(g))))
+    }
+    pub(crate) fn transformed(&self, by: &Affine) -> Paint {
+        self.regraded(|g| g.placed(by.mul(&g.place)))
+    }
+    /// Laid over what it paints. See [`Gradient::over`].
+    pub fn over(&self, area: &Rect) -> Paint {
+        self.regraded(|g| g.over(area))
+    }
+    /// Taken off what it paints, to paint something else with.
+    pub fn off(&self, area: &Rect) -> Paint {
+        self.regraded(|g| g.off(area))
+    }
 }
 
 /// The same id always means the same artwork, so there's no need to compare every curve.

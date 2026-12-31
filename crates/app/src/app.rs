@@ -55,6 +55,8 @@ pub enum Tool {
     Rectangle,
     Oval,
     Bucket,
+    /// Lays gradients on shapes.
+    Gradient,
     /// Picks up a color from the stage.
     Dropper,
     Text,
@@ -117,6 +119,8 @@ pub struct App {
     pub(crate) with_line: bool,
     /// Whether swatches set the line color, not the fill.
     pub(crate) coloring_lines: bool,
+    /// Which of a gradient's colors is being changed.
+    pub(crate) color_stop: usize,
     /// Whose effects the properties panel shows.
     pub(crate) whose: Whose,
     /// Put the cursor in the selected title's text next.
@@ -193,6 +197,7 @@ impl App {
             with_fill: true,
             with_line: true,
             coloring_lines: false,
+            color_stop: 0,
             whose: Whose::default(),
             type_title: false,
             swatch: None,
@@ -328,10 +333,10 @@ impl App {
         self.swatch = self.swatch.filter(|id| project.palette.iter().any(|s| s.id == *id));
         // A paint tied to a swatch that's gone falls back to a plain color.
         for paint in [&mut self.fill, &mut self.line] {
-            if let Paint::Swatch(id) = *paint
-                && !project.palette.iter().any(|s| s.id == id && s.locked)
+            if let Paint::Swatch(id) = paint
+                && !project.palette.iter().any(|s| s.id == *id && s.locked)
             {
-                *paint = Paint::Color(engine::palette::color_of(&project.palette, *paint));
+                *paint = Paint::Color(engine::palette::color_of(&project.palette, paint));
             }
         }
     }

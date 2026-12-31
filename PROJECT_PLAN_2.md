@@ -89,7 +89,7 @@ Every milestone has its own pass mark, and all of these too:
 
 ### M7. Color, shading and groups
 
-- [ ] Linear and radial gradients on fills and lines, adjusted with handles on the stage
+- [x] Linear and radial gradients on fills and lines, adjusted with handles on the stage
 - [ ] Pictures as fills
 - [ ] Masks: a layer that decides which parts of the layers under it show
 - [ ] Tints and other color changes on any item

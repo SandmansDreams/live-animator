@@ -21,7 +21,7 @@ impl App {
         {
             return self.edit_title(id);
         }
-        let words = Words { paint: self.fill, ..Words::new("Title", (self.project().stage.1 as f32 * SIZE).round().max(8.0)) };
+        let words = Words { paint: self.fill.clone(), ..Words::new("Title", (self.project().stage.1 as f32 * SIZE).round().max(8.0)) };
         let done = self.run_for(&Command::PlaceTitle { layer: self.layer, frame: self.frame(), at, words });
         if let Some(id) = done.and_then(|d| d.items.first().copied()) {
             self.edit_title(id);
@@ -89,7 +89,7 @@ impl App {
             self.settle(&r, || Command::SetTitle { item: id, words: Words { size, ..words.clone() } });
             ui.end_row();
             let name = ui.label("Text color").on_hover_text("Or click a swatch").id;
-            let mut color = color_of(&self.project().palette, words.paint);
+            let mut color = color_of(&self.project().palette, &words.paint);
             if color_button(ui, &mut color).labelled_by(name).changed() {
                 self.try_out(Command::SetTitle { item: id, words: Words { paint: Paint::Color(color), ..words.clone() } });
             }

@@ -198,8 +198,8 @@ fn timeline() -> Project {
     let (cx, cy) = (960.0, 540.0);
     let ink = color(0x2B_2622);
     let backdrop = m.first();
-    let ring = |r: f32| Shape::line(Path::ellipse(cx, cy, r, r), ink, 10.0);
-    let cross = [Path::line(v(0.0, cy), v(1920.0, cy)), Path::line(v(cx, 0.0), v(cx, 1080.0))].map(|p| Shape::line(p, ink, 5.0));
+    let ring = |r: f32| Shape::line(Path::ellipse(cx, cy, r, r), ink.clone(), 10.0);
+    let cross = [Path::line(v(0.0, cy), v(1920.0, cy)), Path::line(v(cx, 0.0), v(cx, 1080.0))].map(|p| Shape::line(p, ink.clone(), 5.0));
     m.cel(backdrop, 0, LEN, cross.into_iter().chain([ring(400.0), ring(440.0)]).collect());
 
     let sweep = m.layer("Sweep (loose cels)");
@@ -215,7 +215,7 @@ fn timeline() -> Project {
 
     let numbers = m.layer("Numbers (held cels)");
     for (n, text) in ["5", "4", "3", "2", "1", "GO!"].iter().enumerate() {
-        m.cel(numbers, n as i64 * 24, 24, letters(text, 520.0, v(cx, cy), ink));
+        m.cel(numbers, n as i64 * 24, 24, letters(text, 520.0, v(cx, cy), ink.clone()));
     }
 
     let dirt = m.layer("Film dirt (frame group)");
@@ -226,7 +226,7 @@ fn timeline() -> Project {
         let mut shapes = vec![Shape::line(Path::line(v(x, 0.0), v(x + 12.0, 1080.0)), color(0xA3_9883), 3.0)];
         for _ in 0..5 {
             let r = 3.0 + chance.f32() * 9.0;
-            shapes.push(Shape::fill(Path::ellipse(chance.f32() * 1920.0, chance.f32() * 1080.0, r, r * 0.7), ink));
+            shapes.push(Shape::fill(Path::ellipse(chance.f32() * 1920.0, chance.f32() * 1080.0, r, r * 0.7), ink.clone()));
         }
         cels.push(m.cel(dirt, n * 2, 2, shapes));
     }
@@ -263,7 +263,7 @@ fn leg(phase: f32, hip: Vec2, paint: Paint) -> Vec<Shape> {
     let mut line = Path::new();
     line.move_to(hip).line_to(knee).line_to(foot);
     let toes = polygon(&[(foot.x - 14.0, foot.y - 14.0), (foot.x + 78.0, foot.y + 6.0), (foot.x + 60.0, foot.y + 16.0), (foot.x - 18.0, foot.y + 14.0)]);
-    vec![Shape::line(line, paint, 20.0), Shape::fill(toes, paint)]
+    vec![Shape::line(line, paint.clone(), 20.0), Shape::fill(toes, paint)]
 }
 
 /// A goose out for a walk.
@@ -277,8 +277,8 @@ fn drawing() -> Project {
 
     let ground = m.first();
     m.cel(ground, 0, LEN, vec![
-        Shape::fill(Path::ellipse(420.0, 980.0, 700.0, 300.0), grass),
-        Shape::fill(Path::ellipse(1500.0, 1000.0, 800.0, 240.0), grass),
+        Shape::fill(Path::ellipse(420.0, 980.0, 700.0, 300.0), grass.clone()),
+        Shape::fill(Path::ellipse(1500.0, 1000.0, 800.0, 240.0), grass.clone()),
         Shape::fill(Path::rect(-20.0, 860.0, 1960.0, 240.0), grass),
         // This one cuts a hole in the grass.
         Shape::fill(Path::ellipse(520.0, 1000.0, 260.0, 34.0), color(0x2F_6FDE)),
@@ -324,7 +324,7 @@ fn drawing() -> Project {
     for n in 0..WALK / 2 {
         let phase = n as f32 * 2.0 / WALK as f32;
         let mut shapes = leg(phase + 0.5, v(915.0, 712.0), color(0xB8_6414));
-        shapes.extend(leg(phase, v(945.0, 716.0), orange));
+        shapes.extend(leg(phase, v(945.0, 716.0), orange.clone()));
         legs.push(m.cel(walk, n * 2, 2, shapes));
     }
     let (_, legs) = m.scene(legs, "Goose legs");
@@ -333,13 +333,13 @@ fn drawing() -> Project {
     dome.move_to(v(1036.0, 378.0)).cubic_to(v(1038.0, 290.0), v(1160.0, 290.0), v(1164.0, 378.0)).close();
     let black = color(0x1C_1C1C);
     let body = m.cel(top, 0, WALK, vec![
-        Shape::fill(polygon(&[(800.0, 570.0), (690.0, 520.0), (800.0, 680.0)]), feathers),
-        Shape::fill(Path::ellipse(940.0, 620.0, 175.0, 112.0), feathers),
-        Shape::fill(polygon(&[(1000.0, 560.0), (1062.0, 400.0), (1136.0, 400.0), (1106.0, 640.0)]), feathers),
+        Shape::fill(polygon(&[(800.0, 570.0), (690.0, 520.0), (800.0, 680.0)]), feathers.clone()),
+        Shape::fill(Path::ellipse(940.0, 620.0, 175.0, 112.0), feathers.clone()),
+        Shape::fill(polygon(&[(1000.0, 560.0), (1062.0, 400.0), (1136.0, 400.0), (1106.0, 640.0)]), feathers.clone()),
         Shape::fill(Path::ellipse(1100.0, 390.0, 66.0, 62.0), feathers),
         Shape::fill(polygon(&[(1150.0, 372.0), (1262.0, 408.0), (1146.0, 432.0)]), orange),
         Shape::fill(Path::ellipse(915.0, 610.0, 105.0, 58.0), color(0xDA_D8CE)),
-        Shape::fill(dome, cap),
+        Shape::fill(dome, cap.clone()),
         Shape::fill(Path::rounded_rect(976.0, 362.0, 90.0, 18.0, 9.0), cap),
         Shape::fill(Path::rounded_rect(1086.0, 380.0, 84.0, 30.0, 10.0), black),
     ]);
@@ -372,8 +372,8 @@ fn guides() -> Project {
     let guide = m.first();
     m.run(Command::RenameLayer { layer: guide, name: "Notes".into() });
     let blue = color(0x2F_6FDE);
-    let mut notes = vec![Shape::line(Path::line(v(0.0, 900.0), v(1920.0, 900.0)), blue, 4.0), Shape::line(Path::line(v(0.0, 575.0), v(1920.0, 575.0)), blue, 4.0)];
-    notes.extend(letters("Guide layer: you see this, an export doesn't", 44.0, v(960.0, 80.0), blue));
+    let mut notes = vec![Shape::line(Path::line(v(0.0, 900.0), v(1920.0, 900.0)), blue.clone(), 4.0), Shape::line(Path::line(v(0.0, 575.0), v(1920.0, 575.0)), blue.clone(), 4.0)];
+    notes.extend(letters("Guide layer: you see this, an export doesn't", 44.0, v(960.0, 80.0), blue.clone()));
     notes.extend(letters("feet stay on this line", 30.0, v(300.0, 930.0), blue));
     // Two seconds longer than the film, which still ends when the art does.
     m.cel(guide, 0, len + 48, notes);

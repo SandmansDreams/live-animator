@@ -39,6 +39,8 @@ FINDING YOUR WAY AROUND
   J or Shift+F5    Take a frame away. Everything after it moves back
   Delete           Delete what's selected. Its frames stay, empty
   Double-click     On the timeline: add a keyframe, or open a scene
+  U                Gradient tool. Drag across a shape to lay a gradient on it. Its
+                   colors are in the panel on the right, under Colors
   M                Turn what's selected into a motion tween. Drag the line it
                    moves along to bend it
   Enter            Go into the selected scene
