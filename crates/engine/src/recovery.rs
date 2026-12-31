@@ -169,13 +169,14 @@ fn write(store: &mut Option<Store>, dir: &Path, path: &Path, (project, saved_at)
         // The system drops it when the app dies, however that happens.
         s.db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         s.db.pragma_update(None, "synchronous", "FULL")?;
-        s.db.execute_batch("CREATE TABLE IF NOT EXISTS origin (id INTEGER PRIMARY KEY CHECK (id = 1), path TEXT);")?;
         *store = Some(s);
     }
     let Some(s) = store else { return Ok(()) };
     let saved_at = saved_at.as_ref().map(|p| p.to_string_lossy().into_owned());
-    s.db.execute("INSERT OR REPLACE INTO origin (id, path) VALUES (1, ?1)", params![saved_at])?;
-    s.write(project)
+    s.write(project, |tx| {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS origin (id INTEGER PRIMARY KEY CHECK (id = 1), path TEXT);")?;
+        tx.execute("INSERT OR REPLACE INTO origin (id, path) VALUES (1, ?1)", params![saved_at]).map(|_| ())
+    })
 }
 
 fn remove(path: &Path) {
@@ -228,4 +229,30 @@ pub fn find(dir: &Path) -> Vec<Found> {
         .collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.when));
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Color, Paint, Shape};
+    use crate::{Command, Editor, Rate};
+
+    /// A crash partway through is the same: either all of a change is in the file, or none of it.
+    /// Half a first write used to leave a recovery file with nothing in it.
+    #[test]
+    fn a_write_that_stops_partway_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("live-animator-test-{:x}", fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("half.recovery");
+        // No room for artwork, so writing a drawing fails.
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE drawing (id INTEGER PRIMARY KEY)").unwrap();
+        let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (100, 100)));
+        let layer = e.project().main.layers[0].id;
+        let shape = Shape::fill(geom::Path::rect(0.0, 0.0, 9.0, 9.0), Paint::Color(Color::WHITE));
+        e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![shape] }).unwrap();
+        let snapshot = (e.project().clone(), Some("/somewhere/My Cartoon.live".into()));
+        assert!(write(&mut None, &dir, &path, &snapshot).is_err());
+        assert!(find(&dir).is_empty(), "offered a project that was never written");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

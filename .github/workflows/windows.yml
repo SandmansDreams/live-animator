@@ -51,10 +51,18 @@ jobs:
           retention-days: 30
       - run: cargo test --release --workspace --no-run
         if: ${{ !cancelled() }}
-      # Keeps going after a failure, so one run shows everything that's wrong.
+      # Shows what makes drawing crash here. It can go once that's settled.
+      - run: bash tools/try-drawing.sh
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+      # Keeps going after a failure, so one run shows everything that's wrong. These computers have
+      # no graphics card, and the software Windows uses instead crashes when several tests draw at
+      # the same time, so they take turns.
       - run: cargo test --release --workspace --no-fail-fast
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        env: { RUST_TEST_THREADS: "1" }
+        timeout-minutes: 45
       # Otherwise a run that fails would leave nothing for the next one to build on.
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}

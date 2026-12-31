@@ -2,7 +2,7 @@
 //! row, and each drawing in a row of its own.
 
 use crate::project::{Art, Drawing, Id, Project};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,22 +53,29 @@ pub(crate) struct Store {
     pub(crate) db: Connection,
     /// Drawings already in the file. They never change, so they're only written once.
     written: HashSet<Id>,
+    /// Nothing is in the file yet, not even its tables.
+    empty: bool,
 }
 
 impl Store {
     pub(crate) fn create(path: &Path) -> Result<Store, Error> {
-        let db = Connection::open(path)?;
-        db.pragma_update(None, "application_id", OURS)?;
-        db.pragma_update(None, "user_version", VERSION)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS project (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS drawing (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
-        )?;
-        Ok(Store { db, written: HashSet::new() })
+        Ok(Store { db: Connection::open(path)?, written: HashSet::new(), empty: true })
     }
 
-    pub(crate) fn write(&mut self, project: &Project) -> Result<(), Error> {
+    /// Writes a project, and whatever `also` adds. All of it goes in at once: if anything stops it
+    /// partway, a crash included, the file stays as it was. It's quicker too, because every
+    /// separate step would wait for the disk.
+    pub(crate) fn write(&mut self, project: &Project, also: impl FnOnce(&Transaction) -> rusqlite::Result<()>) -> Result<(), Error> {
         let tx = self.db.transaction()?;
+        if self.empty {
+            tx.pragma_update(None, "application_id", OURS)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS drawing (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+            )?;
+        }
+        also(&tx)?;
         let mut used = HashSet::new();
         let mut added = Vec::new();
         for d in project.drawings() {
@@ -83,6 +90,7 @@ impl Store {
         }
         tx.execute("INSERT OR REPLACE INTO project (id, body) VALUES (1, ?1)", [text(project)?])?;
         tx.commit()?;
+        self.empty = false;
         self.written.extend(added);
         for id in gone {
             self.written.remove(&id);
@@ -184,7 +192,7 @@ fn beside(path: &Path) -> PathBuf {
 
 fn write_whole(project: &Project, part: &Path) -> Result<(), Error> {
     let mut store = Store::create(part)?;
-    store.write(project)?;
+    store.write(project, |_| Ok(()))?;
     store.db.close().map_err(|(_, e)| Error::from(e))?;
     // Windows only lets go of what it's holding back for a file that's open for writing.
     std::fs::OpenOptions::new().write(true).open(part)?.sync_all()?;

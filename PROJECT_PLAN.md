@@ -257,12 +257,19 @@ Throwaway tests, before anything is built on them.
 - [ ] Wacom and Huion tested on Windows
 - [ ] A few animators make something short, and we collect what annoyed them
 
-**So far:** the app and all its tests compile for Windows, but nobody has run it there yet. GitHub can build it, run the tests on a real Windows machine and pack a folder for testers, with the app, three samples, a guide and a feedback form. That starts once this branch is pushed. Before that, these were fixed:
+**So far:** the app and all its tests compile for Windows, but nobody has used it there yet. GitHub builds it on a real Windows machine whenever this branch is pushed, packs a folder for testers with the app, three samples, a guide and a feedback form, and then runs the tests. The first run found that saving failed on Windows. These have been fixed, and saving has worked there since. In the second run 12 test programs failed. Eleven of them draw, and crashed on a computer without a graphics card; they now take turns, and `tools/try-drawing.sh` checks whether that's the reason. The other found a real mistake in crash recovery, below.
 
+Fixed so far:
+
+- **Saving on Windows.** Windows refused the way a finished file was written to disk.
+- **Crash recovery.** A crash during the very first autosave could leave a recovery file with nothing in it. Each autosave now goes in whole or not at all, and waits for the disk far less.
 - **Pens on Windows.** Strokes made with a pen would never have been saved. A test now sends what Windows sends.
 - **Dropped files** land where the mouse is.
 - **Shared projects.** Sounds and videos are found again when a project's folder moves to another computer, as long as they moved with it.
 - **Crashes are written down.** Help > Show Log File finds a text file that a tester can send back.
+- **Long films.** Tried with two hours cut into 1,800 and 3,600 clips on the Mac. Moving everything after a cut took 4.4 seconds and now takes under 3 milliseconds. Big projects no longer lose clips to the Mac's limit on open files, and Fit Timeline shows the whole film.
+
+**Still to do for long films:** closing gaps, and memory. Each undo step keeps a copy of the whole layer it changed, about 0.4 MB with 1,800 clips on it, and exporting holds on to more with every clip it passes.
 
 **Decide here:** keep egui or replace it, and what version 1 needs.
 
