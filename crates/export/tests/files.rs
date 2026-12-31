@@ -449,3 +449,30 @@ fn a_tint_stays_a_tint_in_an_swf() {
     assert_eq!((t.r_add, t.g_add, t.b_add), (0, 50, 25));
     assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
 }
+
+#[test]
+fn a_mask_stays_a_mask_in_an_swf() {
+    let mut s = Set::new();
+    s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 10);
+    let (over, _) = s.block([150.0, 50.0, 60.0, 300.0], BLUE, 0, 10);
+    s.run(Command::SetMasking { layer: over, masking: engine::Masking::Mask });
+    s.block([10.0, 10.0, 20.0, 20.0], BLUE, 0, 10);
+    let placed = |s: &mut Set| {
+        let file = read(&s.make(SWF, "a.swf"));
+        let tags = file.tags();
+        let placed: Vec<_> = tags.iter().filter_map(|t| if let swf::Tag::PlaceObject(p) = t { Some((p.depth, p.clip_depth)) } else { None }).collect();
+        (placed, count(&tags, is_bitmap))
+    };
+    // It goes under what it masks, which is one thing here.
+    assert_eq!(placed(&mut s), (vec![(1, Some(2)), (2, None), (3, None)], 0));
+    assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
+    // Lines don't mask anything in Flash, so they're turned into fills. It's still one thing.
+    let line = Shape::line(geom::Path::line(geom::Vec2::new(0.0, 150.0), geom::Vec2::new(400.0, 150.0)), Paint::Color(RED), 20.0);
+    s.run(Command::Draw { layer: over, frame: 0, hold: 10, shapes: vec![line] });
+    assert_eq!(placed(&mut s), (vec![(1, Some(2)), (2, None), (3, None)], 0));
+    // A soft mask is something SWF doesn't have.
+    let half = Shape::fill(geom::Path::rect(110.0, 110.0, 30.0, 30.0), Paint::Color(Color([0, 0, 0, 90])));
+    s.run(Command::Draw { layer: over, frame: 0, hold: 10, shapes: vec![half] });
+    assert_eq!(placed(&mut s), (vec![(1, None), (2, None)], 1));
+    assert!(export::limits(s.editor.project(), false).baked.is_some_and(|b| b.contains("masks")));
+}

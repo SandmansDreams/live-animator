@@ -10,6 +10,7 @@ Part 1's ground rules, parts and rules (its sections 2 to 4) still apply. Words 
 |---|---|---|---|
 | **Match Flash** | | | |
 | M7 | Color, shading and groups | Gradients, masks, blend modes, shadows, movable pivot, grouping on the stage | 2 |
+| **M15a** | **Pixel brushes, moved up: next after masks** | Pixel drawings on the timeline, soft and textured brushes, Photoshop brushes | 2 |
 | M8 | Speed and editing | Freezing, memory, playback warning, effect layers, closing gaps, stretching many clips, GIF and MOV | 3 |
 | M9 | A new look | Visual overhaul, icons, movable panels, several projects open | 2 |
 | M10 | In-betweens | Better onion skin, editing many frames, shape tweens | 2 |
@@ -20,7 +21,7 @@ Part 1's ground rules, parts and rules (its sections 2 to 4) still apply. Words 
 | | **Version 1 is ready to release here** | | |
 | **Go past Moho** | | | |
 | M14 | Smart bones, physics, particles | Smart bones, springs, physics, particles | 3 |
-| M15 | Pixels | Pixel brushes and animation, image editing, Photoshop brushes | 3 |
+| M15b | The rest of pixels | Image editing, pixel selections, other apps' brushes | 2 |
 | M16 | Video tools | Chroma key, tracking, painted video, other editors' timelines | 3 |
 | M17 | Lights, infographics and generators | 2D lights and shadows, charts, ready-made effects | 2 |
 | **Open it up** | | | |
@@ -34,8 +35,9 @@ Part 1's ground rules, parts and rules (its sections 2 to 4) still apply. Words 
 - **Color goes first** because it changes how every shape and layer is stored and drawn. Doing it later would mean redoing the pen tool, shape tweens and bones. It's also most of what your own `.fla` files lose today.
 - **Speed goes before the heavy features.** Bones, particles and line boil all need freezing to stay smooth.
 - **The new look goes before the features that add panels**, so those panels are only built once.
+- **Pixel brushes were moved up** because you asked for them first. The rest of M7 comes after them. They don't need anything from the milestones in between.
 - **Bones wait for the camera** because both need the same new thing: layers that move together, driven by keyframes.
-- **Painting over video waits for pixels**, because it needs a brush that paints pixels.
+- **Painting over video waits for M15b**, because it needs pixel brushes and tools to edit pictures.
 
 ## 2. Left over from the prototype
 
@@ -91,7 +93,7 @@ Every milestone has its own pass mark, and all of these too:
 
 - [x] Linear and radial gradients on fills and lines, adjusted with handles on the stage
 - [ ] Pictures as fills
-- [ ] Masks: a layer that decides which parts of the layers under it show
+- [x] Masks: a layer that decides which parts of the layers under it show
 - [x] Tints and other color changes on any item
 - [x] Double-clicking a line or a fill selects everything of its color that it's joined to
 - [x] Turning lines into fills
@@ -105,7 +107,7 @@ Every milestone has its own pass mark, and all of these too:
 - [x] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
 - [ ] `.fla` import brings over all of the above
 
-**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else.
+**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else. A mask takes in the layers right under it. In SWF it's a real mask as long as it's solid and has no pictures in it, and otherwise it's baked.
 
 **Watch out for:** shapes with the same paint merge. Two gradients should only merge if they're the same gradient in the same place.
 
@@ -117,6 +119,7 @@ Every milestone has its own pass mark, and all of these too:
 
 - [ ] Freezing a layer, or part of one
 - [ ] A sign that shows whether playback is keeping up, and which layer is slowing it down
+- [ ] **Lag on Windows**, worst while dragging windows around. Measure it on a real Windows PC first: the time each frame takes goes in the log, and we compare the app doing nothing, being dragged, and with its stage hidden
 - [ ] Undo that uses less memory in long films. Each step copies a whole layer today
 - [ ] Exports that stop holding on to more memory with every clip
 - [ ] GIF and MOV export
@@ -243,21 +246,38 @@ Before anyone outside your friends gets it:
 
 **Pass:** a head turns from front to side with one control, and its hair settles afterwards without being animated.
 
-### M15. Pixels
+### M15a. Pixel brushes
 
-- [ ] Pixel drawings next to vector ones, on the same timeline
-- [ ] Pixel brushes with pressure, texture and scatter
+**First, painting:**
+
+- [ ] Pixel drawings next to vector ones, on the same timeline. A cel is one or the other, and a layer can hold both
+- [ ] A pixel brush with a size, softness, opacity and pressure, and a hard-edged setting for pixel art
+- [ ] An eraser, an eyedropper and a bucket that work on pixels
+- [ ] Onion skin, tweens, masks, effects and scenes work on them as they do on other drawings
+- [ ] MP4 and SWF exports, where a pixel drawing is a picture
+
+**Then, brushes with character:**
+
+- [ ] Brush tips made from a picture, with spacing, scatter, turning and paper grain
+- [ ] A few good brushes to start with, and saving your own
+- [ ] Importing `.abr` (Photoshop) brushes
+
+**How:** a pixel drawing is stored as small square tiles, and only the ones with paint on them. A stroke only saves the tiles it changed, so undo and autosave stay small. The brush is painted on the graphics card, as effects are, and read back once the stroke ends. craft-libs has a reader for `.abr`.
+
+**Pass:** a 4K drawing keeps up with the pen, and a brush pack you already use looks right.
+
+### M15b. The rest of pixels
+
 - [ ] Basic image editing: selecting, moving, adjusting color, and drawing on imported pictures
 - [ ] Grouping pixels: a selected part of a pixel drawing can be kept as its own piece, so it doesn't paint over what's under it
 - [ ] Turning textures into brushes
-- [ ] Importing brushes: `.abr` (Photoshop) first, then `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita)
+- [ ] Importing brushes: `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita)
 
 **Watch out for:**
 
-- Pixels take far more space than shapes, so only the parts of a drawing that changed are saved.
-- Only `.abr` has a reader we can use. `.sut` files are [reportedly](https://krita-artists.org/t/csp-brush-png-extractor/31626) a small database with the brush's picture inside. I found no official description of any of the other three, so expect their shapes to come over and not all of their settings.
+- None of these has a reader we can use. `.sut` files are [reportedly](https://krita-artists.org/t/csp-brush-png-extractor/31626) a small database with the brush's picture inside. I found no official description of any of the three, so expect their shapes to come over and not all of their settings.
 
-**Pass:** a 4K drawing keeps up with the pen, and a brush pack you already use looks right.
+**Pass:** you cut a character out of a photo, move its arm and paint in what was behind it, without leaving the app.
 
 ### M16. Video tools
 
@@ -310,6 +330,7 @@ Before anyone outside your friends gets it:
 ### Can happen any time
 
 - **Older `.fla` files**: MX 2004, MX and Flash 5. Each is laid out differently inside, and none is officially documented. We have eight small MX files with matching SWFs, and nothing from the other two. If your friends have piles of these, it can go right after M7.
+- **iPad and tablets.** The libraries we draw and build the window with have some iPad support, which we haven't tried. What needs the most work is the interface: everything assumes a mouse, a keyboard and a wide screen. Opening files, reading video and the Apple Pencil need checking too. Do it after version 1 at the earliest, and start with a throwaway test that only opens a project and draws on it with a Pencil
 - **Emoji in titles**, which don't show yet.
 - **4K**, which hasn't been tried.
 
@@ -333,7 +354,7 @@ Before anyone outside your friends gets it:
 | Rest of `.fla` import: gradients, masks, color changes, blend modes, shadows, dashed lines, camera | M7, M10, M11, M12 |
 | Pivot point for transforms | M7 |
 | Drop shadow and inner shade | M7 |
-| Grouping things on the stage so they don't merge | M7 for shapes, M15 for pixels |
+| Grouping things on the stage so they don't merge | M7 for shapes, M15b for pixels |
 | Grouping points so they move together | M7 |
 | Finding a color and tying it to a locked swatch | M7 |
 | Coloring frames on the timeline | M9 |
@@ -359,7 +380,7 @@ Before anyone outside your friends gets it:
 | Line styles | M11 |
 | Line boil, as in Moho | M11 |
 | Ripple, wave and other effects on shapes and layers | M11 |
-| Shapes and textures into brushes | M11 for shapes, M15 for textures |
+| Shapes and textures into brushes | M11 for shapes, M15b for textures |
 | 2D camera | M12 |
 | Live keyframing | M12 |
 | Lip sync | M12 |
@@ -367,8 +388,12 @@ Before anyone outside your friends gets it:
 | Bones and IK | M13, M14 |
 | Physics | M14 |
 | Particles | M14 |
-| Pixel brushes, pixel animation, image editing | M15 |
-| Importing `.abr` and other brushes | M15 |
+| Pixel brushes and pixel animation | M15a |
+| Image editing | M15b |
+| Importing `.abr` | M15a |
+| Importing other brushes | M15b |
+| Lag on Windows | M8 |
+| iPad and tablets | After version 1 |
 | Chroma key and post-processing | M16 |
 | Object tracking | M16 |
 | EbSynth-style painting | M16 |

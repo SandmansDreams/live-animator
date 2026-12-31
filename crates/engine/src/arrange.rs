@@ -3,6 +3,7 @@
 use crate::command::{Edge, GONE, Refused, blank};
 use crate::clip::{Clip, Media, MediaKind, tidy};
 use crate::effects::Effect;
+use crate::masks::Masking;
 use crate::project::{Cel, Id, Item, Kind, Layer, Project, Timeline};
 use crate::time::{Rate, Tick};
 use std::collections::{HashMap, HashSet};
@@ -983,6 +984,7 @@ pub(crate) fn set_rate_keeping_frames(p: &mut Project, rate: Rate, clips: bool) 
                 items: std::mem::take(&mut still),
                 hidden: layer.hidden,
                 guide: layer.guide,
+                masking: if layer.masking == Masking::Masked { Masking::Masked } else { Masking::None },
                 effects,
                 ..Layer::new(format!("{} clips", layer.name))
             });

@@ -219,3 +219,33 @@ fn a_tint_looks_the_same_however_its_drawn() {
     let off = quick.iter().zip(&slow).map(|(a, b)| (0..3).map(|n| a[n].abs_diff(b[n])).max().unwrap()).max().unwrap();
     assert!(off <= 4, "{off}");
 }
+
+#[test]
+fn a_mask_only_lets_through_what_is_inside_it() {
+    let mut gpu = Gpu::new();
+    let whole = || block(0.0, 0.0, 128.0, 96.0, BLUE);
+    let red = || block(10.0, 10.0, 60.0, 60.0, RED);
+    let mask = |c: [u8; 4]| block(40.0, 40.0, 60.0, 40.0, c);
+    let white = [255, 255, 255];
+    let draw = |gpu: &mut Gpu, drawings: Vec<Placed>, groups: Vec<(usize, usize, Look)>| gpu.draw(&picture(drawings, groups), SIZE, None);
+    // What's under the masked drawings isn't touched, and the mask itself can't be seen.
+    let p = draw(&mut gpu, vec![whole(), red(), mask([0, 255, 0, 255])], vec![(1, 3, Look::Masked { by: 1 })]);
+    assert!(near(at(&p, 50, 50), [255, 0, 0], 0) && near(at(&p, 20, 20), [0, 0, 255], 0) && near(at(&p, 90, 70), [0, 0, 255], 0));
+    // One that's half see-through lets half of it through.
+    let p = draw(&mut gpu, vec![red(), mask([0, 255, 0, 128])], vec![(0, 2, Look::Masked { by: 1 })]);
+    assert!(near(at(&p, 50, 50), [255, 127, 127], 2) && near(at(&p, 20, 20), white, 0), "{:?}", at(&p, 50, 50));
+    // Blurring the mask makes its edge soft, and blurring the whole thing works too.
+    let soft = Look::Blur { size: 16.0, edges: false };
+    let p = draw(&mut gpu, vec![whole(), mask(RED)], vec![(0, 2, Look::Masked { by: 1 }), (1, 2, soft)]);
+    let edge = at(&p, 40, 60);
+    assert!((90..165).contains(&edge[0]) && edge[2] == 255 && near(at(&p, 70, 60), [0, 0, 255], 12) && near(at(&p, 5, 5), white, 2), "{edge:?}");
+    let p = draw(&mut gpu, vec![whole(), mask(RED)], vec![(0, 2, soft), (0, 2, Look::Masked { by: 1 })]);
+    assert!((90..165).contains(&at(&p, 40, 60)[0]) && near(at(&p, 5, 5), white, 2));
+    // A mask in a mask: only where both are.
+    let small = block(45.0, 45.0, 10.0, 10.0, RED);
+    let p = draw(&mut gpu, vec![whole(), mask(RED), small], vec![(0, 3, Look::Masked { by: 1 }), (0, 2, Look::Masked { by: 1 })]);
+    assert!(near(at(&p, 50, 50), [0, 0, 255], 0) && near(at(&p, 80, 60), white, 0) && near(at(&p, 20, 20), white, 0));
+    // A tint around it goes into the colors, and changes nothing about the mask.
+    let p = draw(&mut gpu, vec![red(), mask(RED)], vec![(0, 2, Look::Tone(Tone::tint([0.0, 0.0, 1.0], 1.0))), (0, 2, Look::Masked { by: 1 })]);
+    assert!(near(at(&p, 50, 50), [0, 0, 255], 0) && near(at(&p, 20, 20), white, 0));
+}

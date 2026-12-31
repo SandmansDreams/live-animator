@@ -31,6 +31,12 @@ fn check(p: &Project) {
     for t in p.scenes.iter().map(|s| &s.timeline).chain([&p.main]) {
         let links: Vec<Id> = t.layers.iter().flat_map(|l| &l.items).filter_map(|i| i.link).collect();
         assert!(links.iter().all(|l| links.iter().filter(|m| *m == l).count() > 1), "something is linked to nothing");
+        let good = |(n, l): (usize, &Arc<Layer>)| match l.masking {
+            Masking::Mask => !l.guide,
+            Masking::Masked => t.mask_of(n).is_some_and(|m| t.masked_by(m).contains(&n)),
+            Masking::None => true,
+        };
+        assert!(t.layers.iter().enumerate().all(good), "a layer is masked by nothing");
     }
     let all = p.scenes.iter().map(|s| &s.timeline).chain([&p.main]);
     for s in &p.scenes {
@@ -472,7 +478,7 @@ fn random_editing_never_breaks_the_timeline() {
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
             let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
             let edge = if r.bool() { Edge::Start } else { Edge::End };
-            let c = match r.u8(..44) {
+            let c = match r.u8(..46) {
                 0 => Command::AddLayer { beside: Some(l), below: r.bool(), guide: r.bool() },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
@@ -519,6 +525,8 @@ fn random_editing_never_breaks_the_timeline() {
                     let bend = Some(scene::Bend { leave: at(), arrive: at() });
                     Command::BendPath { item: one, key: r.usize(..3), bend }
                 }
+                43 => Command::AddMask { over: l },
+                44 => Command::SetMasking { layer: l, masking: [Masking::Mask, Masking::Masked, Masking::None][r.usize(..3)] },
                 37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };
@@ -532,7 +540,11 @@ fn random_editing_never_breaks_the_timeline() {
                 panic!("seed {seed}: broken by {c:?}\nbefore: {:#?}", p.timeline(which).map(|t| t.layers.iter().map(|l| l.items.iter().map(|i| (i.id, i.start, i.len, i.link)).collect::<Vec<_>>()).collect::<Vec<_>>()));
             }
             heard(e.project(), None, Tick::ZERO, Tick(3 * Tick::PER_SECOND));
-            evaluate(e.project(), e.project().rate.frames(frame));
+            let shown = evaluate(e.project(), e.project().rate.frames(frame));
+            for (n, a) in shown.groups.iter().enumerate() {
+                let nested = |b: &Group| b.from >= a.to || (b.to <= a.to && (b.to <= a.mask().start || b.from >= a.mask().start));
+                assert!(a.to <= shown.drawings.len() && a.from < a.mask().start && shown.groups[n + 1..].iter().all(nested), "seed {seed}: {c:?} mixed up {:?}", shown.groups);
+            }
             if !Arc::ptr_eq(&p, e.project()) {
                 history.push(e.project().clone());
             }

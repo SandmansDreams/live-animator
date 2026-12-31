@@ -202,6 +202,18 @@ impl Painter {
                 self.pixels(scene, on, looks, |me, scene, on| me.run(scene, on, span, inner))?;
                 continue;
             }
+            if let Look::Masked { .. } = g.look {
+                let mask = g.mask();
+                let (shown, masks) = inner.split_at(inner.partition_point(|h| h.from < mask.start));
+                scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, Affine::IDENTITY, &on.everything());
+                self.run(scene, on, (g.from, mask.start), shown)?;
+                // Keeps only as much of that as there is of the mask.
+                scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::DestIn), 1.0, Affine::IDENTITY, &on.everything());
+                self.run(scene, on, (mask.start, mask.end), masks)?;
+                scene.pop_layer();
+                scene.pop_layer();
+                continue;
+            }
             let (blend, alpha) = match g.look {
                 Look::Fade(alpha) => (BlendMode::default(), alpha),
                 Look::Arrive(alpha) => (BlendMode::new(Mix::Normal, Compose::Plus), alpha),
@@ -323,7 +335,7 @@ impl Target {
 /// comes to the same thing as changing the finished pixels and costs nothing. Fading and blurring
 /// only mix colors with each other, so it doesn't matter which of the two happens first.
 fn tones_paint(picture: &Picture, (from, to): (usize, usize), inner: &[Group]) -> bool {
-    let mixes = |g: &Group| matches!(g.look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Blur { .. } | Look::Tone(_));
+    let mixes = |g: &Group| matches!(g.look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Blur { .. } | Look::Tone(_) | Look::Masked { .. });
     picture.drawings[from..to].iter().all(|p| p.drawing.still().is_none()) && inner.iter().all(mixes)
 }
 

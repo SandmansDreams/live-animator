@@ -3,7 +3,7 @@
 use crate::actions::Action;
 use crate::app::Tool;
 use egui_phosphor::regular as p;
-use engine::{Item, Kind, Layer, MediaKind, Part, Project};
+use engine::{Item, Kind, Layer, Masking, MediaKind, Part, Project};
 
 pub use p::{
     CARET_DOWN, CARET_RIGHT, EYE, EYE_SLASH, FILM_SLATE, FRAME_CORNERS, GEAR, HOUSE, INFO, LIGHTBULB, PALETTE, PAUSE, PLAY,
@@ -59,6 +59,7 @@ pub fn of(action: Action) -> &'static str {
         Action::Crossfade => p::INTERSECT_SQUARE,
         Action::NewLayer => p::STACK_PLUS,
         Action::NewGuide | Action::GuideLayer => p::RULER,
+        Action::NewMask | Action::MaskLayer | Action::MaskedLayer => p::MASK_HAPPY,
         Action::HideLayer => EYE,
         Action::Play => PLAY,
         Action::Preview => p::MONITOR_PLAY,
@@ -118,6 +119,9 @@ pub fn item(project: &Project, item: &Item) -> &'static str {
 pub fn layer(project: &Project, layer: &Layer) -> &'static str {
     if layer.guide {
         return p::RULER;
+    }
+    if layer.masking == Masking::Mask {
+        return p::MASK_HAPPY;
     }
     layer.items.first().map_or(p::PENCIL_SIMPLE, |i| match i.kind {
         Kind::Group(_) => p::PENCIL_SIMPLE,

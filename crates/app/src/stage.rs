@@ -12,7 +12,7 @@ use engine::art::Grab;
 use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer, groups};
+use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer, evaluate_open, groups};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
@@ -310,11 +310,18 @@ impl App {
         self.stage.zoom = Some((new, middle - Vec2::new(scroll.x, scroll.y) * (1.0 / new)));
     }
 
+    /// What the timeline being edited shows at the playhead. If the current layer is a mask, that can
+    /// be seen itself, and so can everything it masks.
+    pub(crate) fn shown_now(&self) -> Picture {
+        let mask = (self.playing.is_none() && !self.full_screen).then_some(self.layer);
+        evaluate_open(self.project(), self.which(), self.playhead, mask)
+    }
+
     /// What to show on the stage. Inside a scene opened in place, everything around it is faded.
     fn picture(&self) -> Picture {
         const FADED: f32 = 0.3;
         let project = self.project();
-        let mut picture = evaluate_in(project, self.which(), self.playhead);
+        let mut picture = self.shown_now();
         if self.playing.is_none() && !self.full_screen {
             self.onion(&mut picture);
         }
@@ -330,6 +337,12 @@ impl App {
             let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
             let (at, joins) = under_groups.map_or((at, joins), |at| (at, true));
             picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), Affine::IDENTITY, self.layer) }], joins);
+            if timeline.mask_of(n).is_some()
+                && let Some(g) = picture.groups.iter_mut().find(|g| g.from == at + 1 && matches!(g.look, Look::Masked { .. }))
+            {
+                // The first thing on the lowest masked layer. It's masked as well.
+                g.from = at;
+            }
         }
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
             && let Some(now) = self.drawing_on(self.layer)
@@ -346,7 +359,8 @@ impl App {
         let mut around: Option<Picture> = None;
         for (n, step) in self.inside.iter().enumerate().skip(self.first_in_place()) {
             let which = n.checked_sub(1).map(|n| self.inside[n].scene);
-            let mut outer = evaluate_in(project, which, step.outer_playhead);
+            let layer = step.instance.and_then(|i| Some(project.timeline(which)?.layers[project.timeline(which)?.item(i)?.0].id));
+            let mut outer = evaluate_open(project, which, step.outer_playhead, layer);
             outer.retain(|p| Some(p.item) != step.instance);
             for p in &mut outer.drawings {
                 (p.at, p.alpha) = (within.mul(&p.at), p.alpha * FADED);
@@ -1077,8 +1091,8 @@ impl App {
     }
 
     fn take_color(&mut self, at: Vec2, reach: f32) {
-        let picture = evaluate_in(self.project(), self.which(), self.playhead);
-        let found = picture.drawings.iter().rev().find_map(|p| {
+        let picture = self.shown_now();
+        let found = picture.drawings.iter().enumerate().rev().filter(|(n, _)| !picture.is_masked(*n, at)).find_map(|(_, p)| {
             let local = p.at.inverse()?.apply(at);
             if let Some(s) = engine::art::hit(p.drawing.shapes(), local, reach).and_then(|n| p.drawing.shapes().get(n)) {
                 return Some((s.paint.off(&s.bounds()), s.width.is_some()));

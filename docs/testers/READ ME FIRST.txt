@@ -52,6 +52,9 @@ FINDING YOUR WAY AROUND
   M                Turn what's selected into a motion tween. Drag the line it
                    moves along to bend it
   Enter            Go into the selected scene
+  Right-click a layer's name
+                   New Mask Layer adds a layer that decides which parts of the
+                   one under it show. Pick another layer to see the result
   Space            Play or pause
   Shift+O          Onion skin
   Ctrl+I           Import a video, sound or picture. You can also drop
@@ -74,9 +77,9 @@ IF YOU HAVE OLD FLASH FILES
 
 Use File > Open on a .fla from Flash 8 or later, or drop it on the window.
 It becomes a new project, and your original isn't touched. This is brand new,
-and a list will tell you what came out different. Masks and
-blend modes don't work yet. If a file won't open or looks wrong, please tell
-us what's in it.
+and a list will tell you what came out different. Blend
+modes don't work yet. If a file won't open or looks wrong, please tell us
+what's in it.
 
 
 IF YOU HAVE A TABLET

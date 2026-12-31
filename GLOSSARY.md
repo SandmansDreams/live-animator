@@ -70,6 +70,14 @@ _Avoid_: Muted, disabled
 A layer that's only there to work from, such as a rough sketch or a reference video. It shows on the timeline it belongs to, but never in an export or in the instances of a scene.
 _Avoid_: Reference layer, template layer
 
+**Mask layer**:
+A layer that decides which parts of the masked layers right under it show: only where it has artwork, and less where that's see-through. It isn't seen itself, except on the stage while it's the current layer.
+_Avoid_: Matte, clipping layer
+
+**Masked layer**:
+A layer that only shows where the mask layer above it lets it.
+_Avoid_: Clipped layer
+
 **Item**:
 Anything placed on a layer: a cel, a frame group, an instance, a clip or a title.
 _Avoid_: Block, element, object

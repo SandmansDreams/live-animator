@@ -177,6 +177,11 @@ fn every_older_version_still_opens() {
     assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
     let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
     assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
+    // From before masks.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-11.live"))).unwrap();
+    let shapes = p.drawings().next().unwrap().shapes();
+    assert_eq!((shapes.iter().filter(|s| !s.groups.is_empty()).count(), shapes.iter().map(|s| s.ties.len()).sum::<usize>()), (2, 2));
+    assert_eq!(p.main.layers[0].masking, engine::Masking::None);
     // From before groups.
     let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-10.live"))).unwrap();
     assert!(p.drawings().next().unwrap().shapes().iter().all(|s| s.groups.is_empty() && s.ties.is_empty()));

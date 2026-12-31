@@ -7,6 +7,7 @@ use crate::arrange::{self, Around, open_gap, put, resize, set_rate, take};
 use crate::art::{self, Grab};
 use crate::corners::Curves;
 use crate::groups;
+use crate::masks::{self, Masking};
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
@@ -35,6 +36,11 @@ pub enum Command {
     /// `to` is its place in the finished list, 0 being the top.
     MoveLayer { layer: Id, to: usize },
     HideLayer { layer: Id, hidden: bool },
+    /// Adds a mask layer right over a layer, which it masks.
+    AddMask { over: Id },
+    /// Makes a layer a mask for the one under it, puts it in the mask above it, or makes it a normal
+    /// layer again.
+    SetMasking { layer: Id, masking: Masking },
     /// Makes a layer a guide, or a normal layer again.
     SetGuide { layer: Id, guide: bool },
     /// Adds the next cel at `frame`. In empty space it goes there. Partway through a held cel
@@ -236,7 +242,10 @@ impl Command {
             Command::HideLayer { hidden: true, .. } => "Hide Layer",
             Command::HideLayer { .. } => "Show Layer",
             Command::SetGuide { guide: true, .. } => "Turn into Guide Layer",
-            Command::SetGuide { .. } => "Turn into Normal Layer",
+            Command::SetGuide { .. } | Command::SetMasking { masking: Masking::None, .. } => "Turn into Normal Layer",
+            Command::AddMask { .. } => "Add Mask Layer",
+            Command::SetMasking { masking: Masking::Mask, .. } => "Turn into Mask Layer",
+            Command::SetMasking { masking: Masking::Masked, .. } => "Put in Mask",
             Command::NewCel { copy: true, .. } => "Duplicate Cel",
             Command::NewCel { .. } => "New Cel",
             Command::DeleteItems(_) | Command::Empty(_) => "Delete",
@@ -355,6 +364,8 @@ impl Command {
             | Command::MoveLayer { layer, .. }
             | Command::HideLayer { layer, .. }
             | Command::SetGuide { layer, .. }
+            | Command::AddMask { over: layer }
+            | Command::SetMasking { layer, .. }
             | Command::NewCel { layer, .. }
             | Command::Draw { layer, .. }
             | Command::Erase { layer, .. }
@@ -541,6 +552,7 @@ impl Command {
                 self.apply_to(p.timeline_mut(home).ok_or(GONE)?, &around, &mut done)?;
             }
         }
+        p.timelines_mut().for_each(masks::tidy);
         arrange::tidy_links(&mut p);
         arrange::tidy_transitions(&mut p);
         Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes, layer: done.layer })
@@ -556,7 +568,7 @@ impl Command {
                 if t.layers.len() == 1 {
                     return Err(Refused("A timeline needs at least one layer."));
                 }
-                t.layers.remove(n);
+                masks::remove(t, n);
             }
             Command::RenameLayer { layer, name } => {
                 let name = name.trim();
@@ -566,11 +578,25 @@ impl Command {
                 layer_mut(t, *layer)?.name = name.to_owned();
             }
             Command::MoveLayer { layer, to } => {
-                let l = t.layers.remove(place(t, *layer)?);
-                t.layers.insert((*to).min(t.layers.len()), l);
+                let n = place(t, *layer)?;
+                masks::move_layer(t, n, *to);
             }
             Command::HideLayer { layer, hidden } => layer_mut(t, *layer)?.hidden = *hidden,
-            Command::SetGuide { layer, guide } => layer_mut(t, *layer)?.guide = *guide,
+            Command::SetGuide { layer, guide } => {
+                let n = place(t, *layer)?;
+                if *guide && t.layers[n].masking == Masking::Mask {
+                    masks::change(t, n, Masking::None)?;
+                }
+                layer_mut(t, *layer)?.guide = *guide;
+            }
+            Command::AddMask { over } => {
+                let (n, name) = (place(t, *over)?, new_name(t, "Mask"));
+                done.layer = Some(masks::add(t, n, name)?.id);
+            }
+            Command::SetMasking { layer, masking } => {
+                let n = place(t, *layer)?;
+                masks::change(t, n, *masking)?;
+            }
             Command::RenameGroup { item, name } => {
                 let item = item_mut(t, *item)?;
                 if !matches!(item.kind, Kind::Group(_)) {
@@ -835,7 +861,10 @@ fn layer_mut(t: &mut Timeline, layer: Id) -> Result<&mut Layer, Refused> {
 fn add_layer(t: &mut Timeline, beside: Option<Id>, below: bool, guide: bool) -> Id {
     let at = beside.and_then(|id| place(t, id).ok()).map_or(0, |n| n + usize::from(below));
     let name = if guide { new_name(t, "Guide") } else { layer_name(t) };
-    let new = Layer { guide, ..Layer::new(name) };
+    // Under the last masked layer, it's masked too.
+    let after = below && at > 0 && t.layers[at - 1].masking == Masking::Masked;
+    let masking = if after || masks::joins(t, at) { Masking::Masked } else { Masking::None };
+    let new = Layer { guide, masking, ..Layer::new(name) };
     let id = new.id;
     t.layers.insert(at, Arc::new(new));
     id
@@ -1051,16 +1080,24 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
     // It's as long as the scene, which guides don't add to. Any longer and it would start again.
     let end = taken.iter().filter(|(n, _)| !mixed || !t.layers[*n].guide).map(|(_, i)| i.end()).max().unwrap_or_default();
     let top = taken.iter().map(|(n, _)| *n).filter(|n| !mixed || !t.layers[*n].guide).min().unwrap_or(0);
+    // A mask still masks what comes along with it.
+    let went: HashSet<usize> = taken.iter().map(|(n, _)| *n).collect();
+    let masking = |t: &Timeline, n: usize| match t.layers[n].masking {
+        Masking::Mask if t.masked_by(n).any(|n| went.contains(&n)) => Masking::Mask,
+        Masking::Masked if t.mask_of(n).is_some_and(|n| went.contains(&n)) => Masking::Masked,
+        _ => Masking::None,
+    };
     let mut layers: Vec<(usize, Layer)> = Vec::new();
     for (n, item) in taken {
         if layers.last().is_none_or(|(m, _)| *m != n) {
-            layers.push((n, Layer { hidden: t.layers[n].hidden, guide: mixed && t.layers[n].guide, ..Layer::new(t.layers[n].name.clone()) }));
+            layers.push((n, Layer { hidden: t.layers[n].hidden, guide: mixed && t.layers[n].guide, masking: masking(t, n), ..Layer::new(t.layers[n].name.clone()) }));
         }
         if let Some((_, l)) = layers.last_mut() {
             l.items.push(Item { start: item.start - start, ..item });
         }
     }
-    let above = t.layers[top].id;
+    // On its layer, the scene would be a mask itself.
+    let above = if masking(t, top) == Masking::Mask { add_layer(t, Some(t.layers[top].id), false, false) } else { t.layers[top].id };
     let scene = new_scene(p, Timeline { layers: layers.into_iter().map(|(_, l)| Arc::new(l)).collect(), ..Timeline::default() });
     let item = Item::new(start, end - start, in_place(p, scene, tween));
     let id = item.id;

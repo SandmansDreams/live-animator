@@ -7,7 +7,7 @@ use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use engine::settings::{BRUSH, ERASER, HOLD, LINE, ONION, SCENES, Value};
-use engine::{Change, Command, Id, Item, Layer};
+use engine::{Change, Command, Id, Item, Layer, Masking};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -60,9 +60,12 @@ pub enum Action {
     Crossfade,
     NewLayer,
     NewGuide,
+    NewMask,
     DeleteLayer,
     HideLayer,
     GuideLayer,
+    MaskLayer,
+    MaskedLayer,
     Play,
     Preview,
     Record,
@@ -170,8 +173,11 @@ pub const ALL: &[Entry] = &[
     entry(Action::StretchTool, "Timeline", "Stretch", &[shift(Key::T)], false),
     entry(Action::NewLayer, "Timeline", "New Layer", &[cmd(Key::L)], true),
     entry(Action::NewGuide, "Timeline", "New Guide Layer", &[cmd_shift(Key::L)], false),
+    entry(Action::NewMask, "Timeline", "New Mask Layer", &[], false),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
     entry(Action::GuideLayer, "Timeline", "Turn into Guide Layer", &[], false),
+    entry(Action::MaskLayer, "Timeline", "Turn into Mask Layer", &[], false),
+    entry(Action::MaskedLayer, "Timeline", "Put in Mask Above", &[], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),
     entry(Action::Play, "Playback", "Play or Pause", &[key(Key::Space)], false),
     entry(Action::Preview, "Playback", "Quick Preview", &[cmd(Key::Enter)], false),
@@ -231,12 +237,19 @@ impl App {
                 return format!("Rename {what}");
             }
             Action::GuideLayer if self.timeline().layer(self.layer).is_some_and(|l| l.guide) => return "Turn into Normal Layer".to_owned(),
+            Action::MaskLayer if self.masking() == Masking::Mask => return "Turn into Normal Layer".to_owned(),
+            Action::MaskedLayer if self.masking() == Masking::Masked => return "Take out of Mask".to_owned(),
             Action::Record if self.recording.is_some() => return "Stop Recording".to_owned(),
             Action::Play => return if self.playing.is_some() { "Pause" } else { "Play" }.to_owned(),
             Action::ScenesPanel => return if self.is_on(SCENES) { "Hide Scenes Panel" } else { "Show Scenes Panel" }.to_owned(),
             _ => None,
         };
         more.map_or_else(|| e.name.to_owned(), |m| format!("{} {m}", e.name))
+    }
+
+    /// What the current layer has to do with masks.
+    pub(crate) fn masking(&self) -> Masking {
+        self.timeline().layer(self.layer).map_or(Masking::None, |l| l.masking)
     }
 
     pub fn can(&self, action: Action) -> bool {
@@ -262,6 +275,15 @@ impl App {
             Action::DeleteKey => self.selected_mover().is_some(),
             Action::Group => self.can_group(),
             Action::Ungroup => self.can_ungroup(),
+            Action::NewMask => self.masking() == Masking::None,
+            Action::MaskLayer => {
+                let under = timeline.layers.iter().skip_while(|l| l.id != self.layer).nth(1);
+                self.masking() == Masking::Mask || under.is_some_and(|l| l.masking != Masking::Mask)
+            }
+            Action::MaskedLayer => {
+                let over = timeline.layers.iter().take_while(|l| l.id != self.layer).last();
+                self.masking() == Masking::Masked || (self.masking() == Masking::None && over.is_some_and(|l| l.masking != Masking::None))
+            }
             Action::DeleteLayer => timeline.layers.len() > 1,
             Action::Rename => self.to_rename().is_some(),
             _ => true,
@@ -370,6 +392,12 @@ impl App {
                 if let Some(guide) = self.timeline().layer(self.layer).map(|l| l.guide) {
                     self.run(&Command::SetGuide { layer: self.layer, guide: !guide });
                 }
+            }
+            Action::NewMask => self.run(&Command::AddMask { over: self.layer }),
+            Action::MaskLayer | Action::MaskedLayer => {
+                let new = if action == Action::MaskLayer { Masking::Mask } else { Masking::Masked };
+                let masking = if self.masking() == new { Masking::None } else { new };
+                self.run(&Command::SetMasking { layer: self.layer, masking });
             }
             Action::Rename => {
                 if let Some(id) = self.to_rename() {

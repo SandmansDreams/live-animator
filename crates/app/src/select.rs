@@ -310,9 +310,9 @@ impl App {
 
     /// The topmost thing at a place on the timeline being edited.
     pub(crate) fn under(&self, at: Vec2, reach: f32) -> Option<Under> {
-        let picture = engine::evaluate_in(self.project(), self.which(), self.playhead);
+        let picture = self.shown_now();
         let timeline = self.timeline();
-        for p in picture.drawings.iter().rev() {
+        for (_, p) in picture.drawings.iter().enumerate().rev().filter(|(n, _)| !picture.is_masked(*n, at)) {
             let Some((n, item)) = timeline.item(p.item) else { continue };
             let Some(back) = p.at.inverse() else { continue };
             let (local, reach) = (back.apply(at), reach / p.at.mean_scale().max(1e-3));

@@ -6,7 +6,7 @@
 use crate::reel::Reel;
 use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
-use engine::{Color, Drawing, Gradient, Group, Id, Look, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, Tone, What};
+use engine::{Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, Tone, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -62,6 +62,13 @@ pub fn limits(project: &Project, hidden: bool) -> Limits {
         for e in effects.filter(|e| !e.off && matches!(e.what, What::Blur | What::Color | What::Glow | What::Grain | What::Vignette)) {
             baked.insert(e.what.about().name.to_lowercase());
         }
+        for l in t.layers.iter().filter(|l| l.masking == Masking::Mask && !l.hidden) {
+            let see_through = |i: &Item| i.cels().iter().any(|c| c.drawing.shapes().iter().any(|s| !s.paint.is_solid(&project.palette)));
+            let fades = |e: &Effect| !e.off && matches!(e.what, What::Opacity | What::Fade);
+            if l.items.iter().any(|i| see_through(i) || i.clip().is_some_and(|_| i.motion().is_some()) || i.effects.iter().any(fades)) || l.effects.iter().any(fades) {
+                baked.insert("masks with pictures or see-through parts in them".to_owned());
+            }
+        }
         if shown(t).any(|i| i.into.is_some()) {
             baked.insert("crossfades".to_owned());
         }
@@ -86,7 +93,7 @@ pub(crate) fn write(reel: &mut Reel, video: bool, count: i64, to: &Path, progres
     let project = reel.project.clone();
     let mut sound = Sound::new(reel, count)?;
     let videos: HashSet<Id> = project.media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
-    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), baked: VecDeque::new(), showing: Vec::new() };
+    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), masks: HashMap::new(), baked: VecDeque::new(), showing: Vec::new() };
     book.put(&Tag::FileAttributes(FileAttributes::empty()))?;
     let Color([r, g, b, _]) = project.background;
     book.put(&Tag::SetBackgroundColor(swf::Color { r, g, b, a: 255 }))?;
@@ -138,6 +145,8 @@ struct Thing {
     /// What's done to its colors: what they're multiplied by, and what's added.
     times: [Fixed8; 3],
     plus: [i16; 3],
+    /// How many of the things right on top of it this is a mask for. If it's any, it isn't shown.
+    masks: u16,
 }
 
 /// What the groups around something do to it.
@@ -152,7 +161,7 @@ impl Around {
 
     fn thing(&self, id: u16, at: Matrix) -> Thing {
         let Tone { times, plus } = self.tone;
-        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16) }
+        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16), masks: 0 }
     }
 }
 
@@ -168,6 +177,8 @@ struct Book<'a> {
     /// Drawings that are in the file already, by how finely they were written.
     shapes: HashMap<(Id, u32), u16>,
     stills: HashMap<(Id, Tick, (u32, u32)), u16>,
+    /// Masks that had to be put together from several drawings, or from lines.
+    masks: HashMap<Vec<(Id, [u32; 6])>, Arc<Drawing>>,
     baked: VecDeque<(Picture, Option<Baked>)>,
     /// What's on the stage now, bottom first.
     showing: Vec<Thing>,
@@ -212,7 +223,7 @@ impl Book<'_> {
             if old == new {
                 continue;
             }
-            let same = matches!((old, new), (Some(a), Some(b)) if a.id == b.id);
+            let same = matches!((old, new), (Some(a), Some(b)) if (a.id, a.masks) == (b.id, b.masks));
             if old.is_some() && !same {
                 self.put(&Tag::RemoveObject(RemoveObject { depth, character_id: None }))?;
             }
@@ -252,17 +263,54 @@ impl Book<'_> {
                 // SWF fades each thing by itself, so whatever is behind another would show.
                 Look::Fade(a) if apart(picture, (g.from, g.to), inner) => self.run(picture, (g.from, g.to), inner, &Around { alpha: around.alpha * a, ..*around }, out)?,
                 Look::Tone(t) => self.run(picture, (g.from, g.to), inner, &Around { tone: t.then(&around.tone), ..*around }, out)?,
-                Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), &Around { alpha: around.alpha * a, ..*around })?),
-                _ => {
-                    let with = &groups[groups.iter().position(|h| std::ptr::eq(h, g)).unwrap_or(0)..][..=inner.len()];
-                    out.extend(self.bake(part(picture, g, with), around)?);
+                Look::Masked { .. } => {
+                    let mask = g.mask();
+                    let (shown, masks) = inner.split_at(inner.partition_point(|h| h.from < mask.start));
+                    let Some(p) = self.mask(picture, &picture.drawings[mask.clone()], masks) else {
+                        out.extend(self.bake(part(picture, g, with(groups, g, inner)), around)?);
+                        continue;
+                    };
+                    // SWF has a mask under what it masks.
+                    let at = out.len();
+                    self.add(picture, &p, &Around::NOTHING, out)?;
+                    self.run(picture, (g.from, mask.start), shown, around, out)?;
+                    let count = out.len() - at - 1;
+                    out[at].masks = count.min(usize::from(u16::MAX)) as u16;
+                    if count == 0 {
+                        out.truncate(at);
+                    }
                 }
+                Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), &Around { alpha: around.alpha * a, ..*around })?),
+                _ => out.extend(self.bake(part(picture, g, with(groups, g, inner)), around)?),
             }
         }
         for p in &picture.drawings[n..to.max(n)] {
             self.add(picture, p, around, out)?;
         }
         Ok(())
+    }
+
+    /// A mask as a single drawing, which is all SWF can have. `None` if it can't be one.
+    fn mask(&mut self, picture: &Picture, drawings: &[Placed], groups: &[Group]) -> Option<Placed> {
+        let solid = |p: &Placed| p.drawing.still().is_none() && p.alpha >= 1.0 && p.drawing.shapes().iter().all(|s| s.paint.is_solid(&picture.palette));
+        if groups.iter().any(|g| !matches!(g.look, Look::Tone(_))) || !drawings.iter().all(solid) {
+            return None;
+        }
+        // Lines don't count as part of a mask in Flash.
+        if let [one] = drawings && one.drawing.shapes().iter().all(|s| s.width.is_none()) {
+            return Some(one.clone());
+        }
+        let key = drawings.iter().map(|p| (p.drawing.id, p.at.m.map(f32::to_bits))).collect();
+        let whole = match self.masks.get(&key) {
+            Some(d) => d.clone(),
+            None => {
+                let fills = drawings.iter().flat_map(|p| p.drawing.shapes().iter().map(|s| Some(s.as_fill()?.transformed(&p.at))));
+                let d = Arc::new(Drawing::new(fills.collect::<Option<Vec<Shape>>>()?));
+                self.masks.insert(key, d.clone());
+                d
+            }
+        };
+        Some(Placed::new(whole, Affine::IDENTITY, drawings.first()?.item))
     }
 
     fn add(&mut self, picture: &Picture, p: &Placed, around: &Around, out: &mut Vec<Thing>) -> Result<(), Stopped> {
@@ -427,6 +475,11 @@ fn outermost(groups: &[Group]) -> impl Iterator<Item = (&Group, &[Group])> {
     })
 }
 
+/// A group, together with the ones inside it that come right after it.
+fn with<'a>(groups: &'a [Group], g: &Group, inner: &[Group]) -> &'a [Group] {
+    &groups[groups.iter().position(|h| std::ptr::eq(h, g)).unwrap_or(0)..][..=inner.len()]
+}
+
 /// A group's drawings by themselves, with nothing behind them.
 fn part(picture: &Picture, g: &Group, groups: &[Group]) -> Picture {
     Picture {
@@ -441,11 +494,12 @@ fn part(picture: &Picture, g: &Group, groups: &[Group]) -> Picture {
 /// Whether nothing in a group is on top of anything else in it.
 fn apart(picture: &Picture, (from, to): (usize, usize), groups: &[Group]) -> bool {
     // An effect can reach anywhere, so it has to be alone.
-    if let Some(g) = groups.iter().find(|g| !matches!(g.look, Look::Fade(_) | Look::Tone(_))) {
+    if let Some(g) = groups.iter().find(|g| !matches!(g.look, Look::Fade(_) | Look::Tone(_) | Look::Masked { .. })) {
         return (g.from, g.to) == (from, to);
     }
     let mut boxes: Vec<Rect> = Vec::new();
-    for p in &picture.drawings[from..to] {
+    let unseen = |n: &usize| groups.iter().any(|g| g.mask().contains(n));
+    for p in (from..to).filter(|n| !unseen(n)).map(|n| &picture.drawings[n]) {
         for b in p.drawing.bounds() {
             let b = b.transformed(&p.at);
             if boxes.len() > 200 || boxes.iter().any(|o| o.min.x < b.max.x && b.min.x < o.max.x && o.min.y < b.max.y && b.min.y < o.max.y) {
@@ -506,7 +560,7 @@ fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'stati
         }),
         ratio: None,
         name: None,
-        clip_depth: None,
+        clip_depth: (t.masks > 0).then(|| depth.saturating_add(t.masks)),
         class_name: None,
         filters: None,
         background_color: None,

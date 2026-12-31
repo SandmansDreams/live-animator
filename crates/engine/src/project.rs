@@ -6,6 +6,7 @@
 use crate::clip::{Clip, Media, Part, Still};
 use crate::effects::{Effect, Transition};
 use crate::gradient::Gradient;
+use crate::masks::Masking;
 use crate::palette::{Swatch, starters};
 use crate::scene::{Instance, Motion, Scene};
 use crate::settings::Values;
@@ -73,6 +74,8 @@ pub struct Layer {
     /// Only here to work from. It's left out of every export, and of the scene's instances.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guide: bool,
+    #[serde(default, skip_serializing_if = "Masking::is_none")]
+    pub masking: Masking,
     /// In order, and never overlapping.
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -180,7 +183,7 @@ impl Shape {
     }
     /// A line as a fill that covers the same place. Fills stay as they are. `None` if the line is too
     /// tangled.
-    pub(crate) fn as_fill(&self) -> Option<Shape> {
+    pub fn as_fill(&self) -> Option<Shape> {
         let Some(width) = self.width else { return Some(self.clone()) };
         let path = geom::outline::stroke_outline(&self.path, &geom::outline::StrokeShape::round(width / 2.0))?;
         // None of its points are on the new outline.
@@ -203,6 +206,13 @@ pub enum Paint {
 }
 
 impl Paint {
+    /// Whether nothing shows through it anywhere.
+    pub fn is_solid(&self, palette: &[Swatch]) -> bool {
+        match self {
+            Paint::Gradient(g) => g.stops.iter().all(|s| s.color.0[3] == 255),
+            p => crate::palette::color_of(palette, p).0[3] == 255,
+        }
+    }
     pub fn gradient(&self) -> Option<&Gradient> {
         if let Paint::Gradient(g) = self { Some(g) } else { None }
     }
@@ -391,7 +401,7 @@ impl Item {
 
 impl Layer {
     pub fn new(name: impl Into<String>) -> Layer {
-        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, items: Vec::new(), effects: Vec::new() }
+        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, masking: Masking::None, items: Vec::new(), effects: Vec::new() }
     }
     /// Whether it's seen and heard. Guides only are on the timeline that's being worked on.
     pub fn shows(&self, guides: bool) -> bool {

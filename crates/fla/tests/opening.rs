@@ -33,7 +33,9 @@ fn theirs(doc: &ani::Document, frame: u32) -> Vec<Rect> {
 /// The same, as we have it. A shape's line and fill count as one thing.
 fn ours(p: &Project, frame: i64) -> Vec<Rect> {
     let mut all = Vec::new();
-    for d in &evaluate(p, p.rate.frames(frame)).drawings {
+    let picture = evaluate(p, p.rate.frames(frame));
+    let is_mask = |n: usize| picture.groups.iter().any(|g| g.mask().contains(&n));
+    for (_, d) in picture.drawings.iter().enumerate().filter(|(n, _)| !is_mask(*n)) {
         all.extend(d.drawing.still().map(|s| s.bounds().transformed(&d.at)));
         let shapes = d.drawing.shapes();
         for (n, s) in shapes.iter().enumerate() {
@@ -269,4 +271,58 @@ fn groups_stay_groups_and_loose_shapes_stay_loose() {
     let s = drawing.shapes();
     assert_eq!(s.iter().map(|s| s.groups.len()).collect::<Vec<_>>(), [0, 1, 2, 1], "{:?}", opened.notes);
     assert!(s[1].groups[0] == s[2].groups[0] && s[3].groups[0] != s[1].groups[0]);
+}
+
+#[test]
+fn masks_mask_what_they_did_in_flash() {
+    let (p, notes, _dir) = open("masks");
+    assert!(!notes.iter().any(|n| n.contains("mask")), "{notes:?}");
+    let t = &p.main;
+    let of = |name: &str| t.layers.iter().position(|l| l.name == name).unwrap();
+    let mask = |name: &str| t.mask_of(of(name)).map(|n| t.layers[n].name.as_str());
+    assert_eq!(["Spot", "Stripes", "Window", "Sky", "Loose", "Ground"].map(mask), [None, Some("Spot"), None, Some("Window"), None, None]);
+    let inside = p.scenes.iter().find(|s| s.name == "Peephole").unwrap();
+    assert!(inside.timeline.layers.iter().any(|l| l.masking == engine::Masking::Mask));
+    assert_eq!(evaluate(&p, engine::Tick::ZERO).groups.iter().filter(|g| !g.mask().is_empty()).count(), 4, "one is used twice");
+}
+
+/// A mask layer with a symbol in it that's also used by itself, and one that has two things in it.
+#[test]
+fn only_fills_count_in_a_mask_and_they_are_solid() {
+    let dir = tempfile::tempdir().unwrap();
+    let shape = r##"<DOMShape><fills><FillStyle index="1"><SolidColor color="#CC0000" alpha="0.4"/></FillStyle></fills><strokes><StrokeStyle index="1"><SolidStroke weight="4"><fill><SolidColor color="#000000"/></fill></SolidStroke></StrokeStyle></strokes><edges><Edge fillStyle1="1" strokeStyle="1" edges="!0 0|1000 0!1000 0|1000 1000!1000 1000|0 1000!0 1000|0 0"/></edges></DOMShape>"##;
+    let symbol = |more: &str| format!(r#"<DOMSymbolInstance libraryItemName="Hole" symbolType="graphic" loop="loop"><matrix><Matrix {more}/></matrix></DOMSymbolInstance>"#);
+    let layer = |name: &str, more: &str, elements: &str| format!(r#"<DOMLayer name="{name}" {more}><frames><DOMFrame index="0"><elements>{elements}</elements></DOMFrame></frames></DOMLayer>"#);
+    let write = |alone: &str| {
+        let layers = [
+            layer("Hole", r#"layerType="mask""#, &format!("{shape}{}", symbol(r#"tx="100""#))),
+            layer("Under", r#"parentLayerIndex="0""#, shape),
+            layer("Alone", "", alone),
+        ];
+        let xml = format!(r#"<DOMDocument xmlns="http://ns.adobe.com/xfl/2008/" width="400" height="100" frameRate="24" xflVersion="2.97"><symbols><Include href="Hole.xml"/></symbols><timelines><DOMTimeline name="Scene 1"><layers>{}</layers></DOMTimeline></timelines></DOMDocument>"#, layers.concat());
+        std::fs::write(dir.path().join("DOMDocument.xml"), xml).unwrap();
+        std::fs::create_dir_all(dir.path().join("LIBRARY")).unwrap();
+        let inside = format!(r#"<DOMSymbolItem xmlns="http://ns.adobe.com/xfl/2008/" name="Hole" symbolType="graphic"><timeline><DOMTimeline name="Hole"><layers>{}</layers></DOMTimeline></timeline></DOMSymbolItem>"#, layer("Layer 1", "", shape));
+        std::fs::write(dir.path().join("LIBRARY/Hole.xml"), inside).unwrap();
+        std::fs::write(dir.path().join("masks.xfl"), "PROXY-CS5").unwrap();
+        fla::open(&dir.path().join("masks.xfl"), &dir.path().join("media")).unwrap().project
+    };
+    let check = |p: &Project| {
+        assert_eq!(p.main.layers.iter().map(|l| l.masking).collect::<Vec<_>>(), [engine::Masking::Mask, engine::Masking::Masked, engine::Masking::None], "one mask layer, whatever is in it");
+        let picture = evaluate(p, engine::Tick::ZERO);
+        let mask = picture.groups.iter().find(|g| !g.mask().is_empty()).unwrap().mask();
+        assert_eq!(mask.len(), 2);
+        for (n, d) in picture.drawings.iter().enumerate() {
+            let solid = d.drawing.shapes().iter().all(|s| s.width.is_none() && s.paint.is_solid(&p.palette));
+            assert_eq!(solid, mask.contains(&n), "drawing {n}");
+        }
+    };
+    // Used by itself as well, the symbol is kept the way it was.
+    let p = write(&symbol(""));
+    check(&p);
+    assert!(p.scenes.iter().any(|s| s.name == "Hole") && p.scenes.iter().any(|s| s.name == "Hole (as a mask)"));
+    // Otherwise only the solid one is left.
+    let p = write(shape);
+    check(&p);
+    assert!(p.scenes.iter().all(|s| p.uses(s.id) == 1 && !s.name.contains("as a mask")), "{:?}", p.scenes.iter().map(|s| (&s.name, p.uses(s.id))).collect::<Vec<_>>());
 }

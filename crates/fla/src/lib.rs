@@ -6,6 +6,7 @@
 mod art;
 mod convert;
 mod files;
+mod masks;
 mod moves;
 
 pub use files::folder_for;

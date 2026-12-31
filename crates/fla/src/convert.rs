@@ -6,11 +6,11 @@
 
 use crate::files::{self, Files};
 use crate::moves::{self, Sample};
-use crate::{Notes, art};
+use crate::{Notes, art, masks};
 use anicraft_doc as ani;
 use ani::{ElementKind, LayerKind, LoopMode, SymbolId, SymbolKind};
 use engine::effects::Dial;
-use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
+use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Masking, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
 use geom::{Affine, Vec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -80,6 +80,7 @@ pub fn project(doc: &ani::Document, lines: &[(Arc<anicraft_geom::Path>, ani::Pai
     if loops(&project) {
         return Err("This file is damaged and can't be opened. (A symbol contains itself.)".into());
     }
+    masks::settle(&mut project);
     Ok((project, m.notes))
 }
 
@@ -282,12 +283,15 @@ impl Maker<'_> {
                     self.notes.count("camera layers (left out)");
                     continue;
                 }
-                LayerKind::Mask => self.notes.count("masks (now hidden, so what they covered shows)"),
-                LayerKind::Normal | LayerKind::Guide | LayerKind::Armature => {}
+                LayerKind::Normal | LayerKind::Mask | LayerKind::Guide | LayerKind::Armature => {}
             }
             let guide = l.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide);
-            // Masks never show in the finished film, and neither do guides.
-            let hidden = !l.visible || tl.hidden_by_folder(n) || l.kind == LayerKind::Mask;
+            let hidden = !l.visible || tl.hidden_by_folder(n);
+            let masking = match l.parent.and_then(|p| tl.layer(p)).map(|p| p.kind) {
+                _ if l.kind == LayerKind::Mask => Masking::Mask,
+                Some(LayerKind::Mask) => Masking::Masked,
+                _ => Masking::None,
+            };
             let is_guide = l.kind == LayerKind::Guide;
             let mut effects = Vec::new();
             let still = Sample { at: 0, m: Affine::IDENTITY, alpha: 1.0, tone: art::tone(&l.effects.color.transform()), key: true, held: true };
@@ -301,11 +305,12 @@ impl Maker<'_> {
             }
             for (k, mut layer) in self.layer(l, guide).into_iter().enumerate() {
                 layer.name = if k == 0 { l.name.clone() } else { format!("{} ({})", l.name, k + 1) };
-                (layer.hidden, layer.guide, layer.effects) = (hidden, is_guide, effects.clone());
+                (layer.hidden, layer.guide, layer.masking, layer.effects) = (hidden, is_guide, masking, effects.clone());
                 layers.push(layer);
             }
             for items in self.heard(l, frames) {
-                layers.push(Layer { hidden: !l.visible, guide: is_guide, items, ..Layer::new(format!("{} sound", l.name)) });
+                let masking = if masking == Masking::Masked { masking } else { Masking::None };
+                layers.push(Layer { hidden: !l.visible, guide: is_guide, masking, items, ..Layer::new(format!("{} sound", l.name)) });
             }
         }
         // Empty frames at the end count too: a scene that loops has to wait for them.
@@ -318,7 +323,9 @@ impl Maker<'_> {
             let from = self.rate.round_up(layers[n].end());
             layers[n].items.push(Item::new(from, end - from, Kind::Cel(Arc::new(Drawing::new(Vec::new())))));
         }
-        Timeline { layers: layers.into_iter().map(Arc::new).collect(), ..Timeline::default() }
+        let mut timeline = Timeline { layers: layers.into_iter().map(Arc::new).collect(), ..Timeline::default() };
+        engine::masks::tidy(&mut timeline);
+        timeline
     }
 
     // ----- what's in a keyframe -------------------------------------------------------------------
@@ -494,7 +501,12 @@ impl Maker<'_> {
             self.close(&mut s);
             layers.push(Layer { items: s.items, ..Layer::new("") });
         }
-        if layers.len() > MOST_LAYERS {
+        // A mask is always a single layer, even with nothing on it.
+        let most = if l.kind == LayerKind::Mask { 1 } else { MOST_LAYERS };
+        if layers.is_empty() && l.kind == LayerKind::Mask {
+            layers.push(Layer::new(""));
+        }
+        if layers.len() > most {
             let count = layers.len();
             for (n, l) in layers.iter_mut().enumerate() {
                 l.name = format!("Layer {}", count - n);

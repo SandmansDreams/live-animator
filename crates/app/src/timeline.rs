@@ -9,7 +9,7 @@ use crate::parts::icon_font;
 use crate::theme::{Colors, colors};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use engine::settings::SNAP;
-use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Level, Media, Motion, Onto, Project, Rate, Tick, Timeline};
+use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Level, Masking, Media, Motion, Onto, Project, Rate, Tick, Timeline};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -380,15 +380,20 @@ impl App {
             self.run(&Command::HideLayer { layer: layer.id, hidden: !layer.hidden });
         }
 
+        // What's masked is set in under its mask, with a line down the side.
+        let inset = if layer.masking == Masking::Masked { 14.0 } else { 0.0 };
+        if inset > 0.0 {
+            ui.painter().vline(rect.left() + 14.0, rect.y_range(), Stroke::new(1.0, c.faint_text));
+        }
         let kind = icons::layer(self.project(), layer);
-        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, kind, icon_font(15.0), c.faint_text);
-        let text = Rect::from_min_max(pos2(rect.left() + 29.0, rect.top()), pos2(eye.left(), rect.bottom()));
+        ui.painter().text(rect.left_center() + vec2(8.0 + inset, 0.0), Align2::LEFT_CENTER, kind, icon_font(15.0), c.faint_text);
+        let text = Rect::from_min_max(pos2(rect.left() + 29.0 + inset, rect.top()), pos2(eye.left(), rect.bottom()));
         if self.is_renaming(layer.id) {
             return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)));
         }
         let color = if layer.hidden { c.faint_text } else { c.text };
         let mut free = text;
-        for (mark, _) in [("fx", layer.effects.iter().any(|e| !e.off)), ("guide", layer.guide)].iter().filter(|m| m.1) {
+        for (mark, _) in [("fx", layer.effects.iter().any(|e| !e.off)), ("guide", layer.guide), ("mask", layer.masking == Masking::Mask)].iter().filter(|m| m.1) {
             let drawn = ui.painter().text(free.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, *mark, FontId::proportional(10.0), c.faint_text);
             free.max.x = drawn.left() - 4.0;
         }
@@ -414,6 +419,10 @@ impl App {
             if ui.checkbox(&mut guide, "Guide Layer").on_hover_text(GUIDE).clicked() {
                 self.run(&Command::SetGuide { layer: layer.id, guide });
                 ui.close();
+            }
+            self.menu_actions(ui, &[Action::MaskLayer]);
+            if self.can(Action::MaskedLayer) {
+                self.menu_actions(ui, &[Action::MaskedLayer]);
             }
             ui.separator();
             self.new_layer_buttons(ui, layer.id, false);
@@ -699,6 +708,9 @@ impl App {
                 self.run(&Command::AddLayer { beside: Some(beside), below, guide });
                 ui.close();
             }
+        }
+        if !below {
+            self.menu_actions(ui, &[Action::NewMask]);
         }
     }
 

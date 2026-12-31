@@ -1,12 +1,15 @@
 //! Works out what a timeline looks like at one moment.
 
 use crate::clip::Still;
+use crate::art;
 use crate::effects::{Effect, What, reach};
+use crate::masks::Masking;
 use crate::palette::Swatch;
 use crate::project::{Art, Color, Drawing, Id, Item, Kind, Layer, Project, Timeline};
 use crate::time::Tick;
 use crate::tone::Tone;
-use geom::Affine;
+use geom::{Affine, Vec2};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// What the stage looks like at one moment.
@@ -69,11 +72,26 @@ pub enum Look {
     /// A different `seed` gives different specks.
     Grain { strength: f32, size: f32, seed: u32 },
     Vignette { strength: f32, size: f32, softness: f32 },
+    /// The last `by` drawings are a mask. They aren't shown, and the others only are where those are.
+    Masked { by: usize },
 }
 
 impl Placed {
     pub fn new(drawing: Arc<Drawing>, at: Affine, item: Id) -> Placed {
         Placed { drawing, at, item, alpha: 1.0, tint: None, cut: None, live: false }
+    }
+    /// Whether there's any of it in a place on the stage.
+    fn covers(&self, at: Vec2) -> bool {
+        let Some(at) = self.at.inverse().map(|back| back.apply(at)) else { return false };
+        self.drawing.still().is_some_and(|s| s.within(at).is_some()) || art::hit(self.drawing.shapes(), at, 0.0).is_some()
+    }
+}
+
+impl Group {
+    /// The drawings at its end that are a mask for the rest.
+    pub fn mask(&self) -> Range<usize> {
+        let by = if let Look::Masked { by } = self.look { by } else { 0 };
+        self.to - by..self.to
     }
 }
 
@@ -86,11 +104,17 @@ impl Picture {
     /// there.
     pub fn insert(&mut self, n: usize, new: Vec<Placed>, join: bool) {
         for g in &mut self.groups {
+            let mask = g.mask().start;
             if n <= g.from && !g.background {
                 g.from += new.len();
                 g.to += new.len();
             } else if n < g.to || (n == g.to && (join || g.background)) {
                 g.to += new.len();
+                if let Look::Masked { by } = &mut g.look
+                    && n > mask
+                {
+                    *by += new.len();
+                }
             }
         }
         self.drawings.splice(n..n, new);
@@ -104,9 +128,20 @@ impl Picture {
         }
         self.drawings.retain(|p| keep(p));
         for g in &mut self.groups {
+            let mask = g.mask();
+            if let Look::Masked { by } = &mut g.look {
+                *by = kept[mask.end] - kept[mask.start];
+            }
             (g.from, g.to) = (kept[g.from], kept[g.to]);
         }
         self.groups.retain(|g| g.from < g.to || g.background);
+    }
+
+    /// Whether a mask hides the drawing at `n` in a place on the stage. It always does if it's in the
+    /// mask itself.
+    pub fn is_masked(&self, n: usize, at: Vec2) -> bool {
+        let masks = self.groups.iter().filter(|g| g.from <= n && n < g.to && matches!(g.look, Look::Masked { .. }));
+        masks.map(Group::mask).any(|mask| n >= mask.start || !self.drawings[mask].iter().any(|p| p.covers(at)))
     }
 
     /// Puts another picture on top of this one.
@@ -181,25 +216,31 @@ pub fn evaluate(project: &Project, t: Tick) -> Picture {
 
 /// The same for any timeline. `None` is the main one.
 pub fn evaluate_in(project: &Project, which: Option<Id>, t: Tick) -> Picture {
-    look(project, which, t, None, true)
+    look(project, which, t, None, true, None)
+}
+
+/// The same while a mask layer is being worked on: it's half see-through, on top of all of what it
+/// masks.
+pub fn evaluate_open(project: &Project, which: Option<Id>, t: Tick, mask: Option<Id>) -> Picture {
+    look(project, which, t, None, true, mask)
 }
 
 /// The same without its guide layers, as it looks wherever it's used.
 pub(crate) fn evaluate_finished(project: &Project, which: Option<Id>, t: Tick) -> Picture {
-    look(project, which, t, None, false)
+    look(project, which, t, None, false, None)
 }
 
 /// What one layer of a timeline shows, bottom first, without what its effects do to the look of it.
 pub fn evaluate_layer(project: &Project, which: Option<Id>, layer: Id, t: Tick) -> Vec<Placed> {
-    look(project, which, t, Some(layer), true).drawings
+    look(project, which, t, Some(layer), true, None).drawings
 }
 
-fn look(project: &Project, which: Option<Id>, t: Tick, only: Option<Id>, guides: bool) -> Picture {
+fn look(project: &Project, which: Option<Id>, t: Tick, only: Option<Id>, guides: bool, open: Option<Id>) -> Picture {
     let mut picture = Picture::empty(project);
     // Pictures only change on whole frames, even while playing.
     let frame = project.rate.frame_at(t);
     if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only, guides };
+        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only, guides, open };
         // Effects on the main timeline change the background too.
         let background = which.is_none() && only.is_none();
         look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, background, &mut picture);
@@ -244,29 +285,78 @@ struct Looking<'a> {
     only: Option<Id>,
     /// Guide layers only show on the timeline that's being worked on, not in what's placed on it.
     guides: bool,
+    /// The mask layer that's being worked on.
+    open: Option<Id>,
 }
+
+/// How solid a mask is while it's being worked on.
+const OPEN_MASK: f32 = 0.5;
 
 impl Looking<'_> {
     fn timeline(&self, timeline: &Timeline, t: Tick, at: &Affine, background: bool, out: &mut Picture) {
         let count = out.groups.len();
         let at = out.enter(&timeline.effects, t, timeline.end(), at, background, self.seed);
-        for layer in timeline.layers.iter().rev().filter(|l| l.shows(self.guides) && self.only.is_none_or(|o| o == l.id)) {
-            let Some(showing) = layer.showing(t, self.project.rate.frame()) else { continue };
-            let count = out.groups.len();
-            let at = out.enter(&layer.effects, t, layer.end(), &at, false, self.seed);
-            match showing {
-                Showing::One(item) => self.item(item, t, &at, out),
-                Showing::Both { from, to, along } => {
-                    out.open(Look::Whole, false);
-                    for (item, look) in [(from, Look::Fade(1.0 - along)), (to, Look::Arrive(along))] {
-                        let count = out.groups.len();
-                        out.open(look, false);
-                        self.item(item, t, &at, out);
-                        out.close(count);
-                    }
+        let layers = &timeline.layers;
+        let mut left = layers.len();
+        while let Some(n) = left.checked_sub(1) {
+            left = n;
+            if self.only.is_some() {
+                if self.only == Some(layers[n].id) {
+                    self.layer(&layers[n], t, &at, out);
+                }
+                continue;
+            }
+            let Some(m) = (layers[n].masking == Masking::Mask).then_some(n).or_else(|| timeline.mask_of(n)) else {
+                self.layer(&layers[n], t, &at, out);
+                continue;
+            };
+            // A mask, and everything it masks.
+            left = m;
+            let mask = &layers[m];
+            let masked = |out: &mut Picture| layers[m + 1..=n].iter().rev().for_each(|l| self.layer(l, t, &at, out));
+            if !mask.shows(self.guides) {
+                masked(out);
+            } else if self.open == Some(mask.id) {
+                masked(out);
+                let count = out.groups.len();
+                out.open(Look::Fade(OPEN_MASK), false);
+                self.layer(mask, t, &at, out);
+                out.close(count);
+            } else {
+                let (from, count) = (out.drawings.len(), out.groups.len());
+                out.open(Look::Masked { by: 0 }, false);
+                masked(out);
+                let start = out.drawings.len();
+                self.layer(mask, t, &at, out);
+                let by = out.drawings.len() - start;
+                if by == 0 || start == from {
+                    // Without a mask nothing gets through, and without anything under it nothing shows.
+                    out.drawings.truncate(from);
+                    out.groups.truncate(count);
+                    continue;
+                }
+                out.groups[count].look = Look::Masked { by };
+                out.close(count);
+            }
+        }
+        out.close(count);
+    }
+
+    fn layer(&self, layer: &Layer, t: Tick, at: &Affine, out: &mut Picture) {
+        let Some(showing) = layer.showing(t, self.project.rate.frame()).filter(|_| layer.shows(self.guides)) else { return };
+        let count = out.groups.len();
+        let at = out.enter(&layer.effects, t, layer.end(), at, false, self.seed);
+        match showing {
+            Showing::One(item) => self.item(item, t, &at, out),
+            Showing::Both { from, to, along } => {
+                out.open(Look::Whole, false);
+                for (item, look) in [(from, Look::Fade(1.0 - along)), (to, Look::Arrive(along))] {
+                    let count = out.groups.len();
+                    out.open(look, false);
+                    self.item(item, t, &at, out);
+                    out.close(count);
                 }
             }
-            out.close(count);
         }
         out.close(count);
     }
@@ -308,7 +398,7 @@ impl Looking<'_> {
                 // Before its start, it holds still unless there's more of the scene to show.
                 let t = if t < Tick::ZERO { t.max(Tick::ZERO - i.takes(i.offset.max(Tick::ZERO))) } else { t };
                 let inner = i.scene_time(t, project.scene_len(i.scene), project.rate.frame());
-                let look = Looking { top: Some(top), depth: self.depth + 1, only: None, guides: false, ..*self };
+                let look = Looking { top: Some(top), depth: self.depth + 1, only: None, guides: false, open: None, ..*self };
                 look.timeline(&scene.timeline, inner, &at.mul(&i.motion.matrix_at(t)), false, out);
             }
         }

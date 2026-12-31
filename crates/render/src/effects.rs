@@ -45,7 +45,7 @@ type Four = [f32; 4];
 
 /// Whether something has to be done to pixels, instead of while drawing.
 pub fn needs_pixels(look: &Look) -> bool {
-    !matches!(look, Look::Fade(_) | Look::Arrive(_) | Look::Whole)
+    !matches!(look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Masked { .. })
 }
 
 /// How far around the edge a look can bring things in from, in pixels.
@@ -267,7 +267,7 @@ impl Work<'_> {
             // A float holds whole numbers up to 16 million exactly.
             Look::Grain { strength, size: speck, seed } => self.pass("grain", from, None, size, [strength, speck, 0.0, 0.0], [(seed & 0xFF_FFFF) as f32, 0.0, 0.0, 0.0]),
             Look::Vignette { strength, size: clear, softness } => self.pass("vignette", from, None, size, [strength, clear, softness, 0.0], [0.0; 4]),
-            Look::Fade(_) | Look::Arrive(_) | Look::Whole => self.pass("load", from, None, size, [0.0; 4], [0.0; 4]),
+            Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Masked { .. } => self.pass("load", from, None, size, [0.0; 4], [0.0; 4]),
         }
     }
 }
