@@ -495,13 +495,20 @@ impl App {
             self.on_stage = false;
             self.picked = None;
         }
-        if r.double_clicked() && item.instance().is_some() {
-            return self.enter_in_place(item.id);
-        }
         if r.double_clicked()
-            && let Some(p) = r.interact_pointer_pos().filter(|p| on_line(*p))
+            && let Some(p) = r.interact_pointer_pos()
         {
-            return self.add_level(item, m.time(p.x) - item.start);
+            if on_line(p) {
+                return self.add_level(item, m.time(p.x) - item.start);
+            }
+            // Keyframes go along the bottom, so that part of a moving scene is for them.
+            let on_keys = tweened(item).is_some() && p.y > rect.bottom() - 13.0;
+            if item.instance().is_some() && !on_keys {
+                return self.enter_in_place(item.id);
+            }
+            if item.sound().is_none() {
+                return self.key_at(layer.id, Some(item), m.frame(p.x).floor() as i64);
+            }
         }
         if r.clicked() {
             self.layer = layer.id;
@@ -597,6 +604,29 @@ impl App {
         }
     }
 
+    /// What double-clicking a frame does: a keyframe for whatever moves, a copy of a drawing that
+    /// can be changed from there on, or a new cel where there's nothing.
+    fn key_at(&mut self, layer: Id, item: Option<&Item>, frame: i64) {
+        self.stop();
+        self.go_to(frame);
+        (self.layer, self.picked) = (layer, None);
+        let t = self.project().rate.frames(frame);
+        match item {
+            Some(i) if i.cels().is_empty() || tweened(i).is_some() => {
+                self.selection = vec![i.id];
+                if !i.motion().is_some_and(|m| m.keys.len() > 1 && m.keys.iter().any(|k| i.start + k.at == t)) {
+                    self.run(&Command::AddKey { item: i.id, frame });
+                }
+            }
+            // A cel that starts here is as good as a keyframe already.
+            Some(i) if i.cels().iter().any(|c| i.start + c.at == t) => self.selection = vec![i.id],
+            _ => {
+                let hold = self.setting(engine::settings::HOLD);
+                self.run(&Command::NewCel { layer, frame, hold, copy: item.is_some() });
+            }
+        }
+    }
+
     fn empty_space(&mut self, ui: &Ui, r: &egui::Response, timeline: &Timeline, m: Map) {
         let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         let here = r.interact_pointer_pos();
@@ -616,6 +646,13 @@ impl App {
             }
             if let Some(p) = here {
                 self.go_to(m.frame(p.x).floor() as i64);
+                let row = usize::try_from(m.row(p.y)).ok().and_then(|n| timeline.layers.get(n));
+                if r.double_clicked()
+                    && self.edit == Edit::Move
+                    && let Some(l) = row
+                {
+                    self.key_at(l.id, None, m.frame(p.x).floor() as i64);
+                }
             }
         }
         if r.drag_started()
@@ -803,9 +840,10 @@ fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &It
     let block = rect.shrink2(vec2(0.5, 0.0));
     paint.rect_filled(block, 3, fade(c.scene));
     let len = project.scene_len(i.scene);
+    let lap = i.takes(len);
     // One frame long means it holds still, so there's no loop to see.
-    if i.looping && len > project.rate.frame() && x(item.start + len) - x(item.start) >= 5.0 {
-        let mut t = item.start - Tick(i.offset.0.rem_euclid(len.0)) + len;
+    if i.looping && len > project.rate.frame() && x(item.start + lap) - x(item.start) >= 5.0 {
+        let mut t = item.start - i.takes(Tick(i.offset.0.rem_euclid(len.0))) + lap;
         while t < item.end() {
             let at = x(t);
             if at > paint.clip_rect().right() {
@@ -814,7 +852,7 @@ fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &It
             paint.vline(at, block.y_range(), Stroke::new(1.0, fade(c.cel_edge)));
             let notch = vec![pos2(at - 4.0, block.top()), pos2(at + 4.0, block.top()), pos2(at, block.top() + 5.0)];
             paint.add(egui::Shape::convex_polygon(notch, fade(c.text), Stroke::NONE));
-            t = t + len;
+            t = t + lap;
         }
     }
     let name = project.scene(i.scene).map_or("", |s| s.name.as_str());

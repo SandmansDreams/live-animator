@@ -23,7 +23,7 @@ pub mod title;
 pub use command::{Change, Command, Done, Edge, Onto, Refused};
 pub use editor::Editor;
 pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
-pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in};
+pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer};
 pub use effects::{Effect, Target, Transition, What};
 pub use title::Title;
 pub use scene::{Ease, Instance, Key, Motion, Place, Scene};

@@ -211,6 +211,14 @@ impl App {
         r.context_menu(|ui| self.right_click_menu(ui, true));
     }
 
+    pub(crate) fn speed_field(&mut self, ui: &mut Ui, id: Id, speed: f64) {
+        let name = ui.label("Speed").on_hover_text("Or drag its edges with the Stretch tool. Sounds keep their pitch.").id;
+        let mut speed = speed * 100.0;
+        let range = Clip::SPEEDS.start() * 100.0..=Clip::SPEEDS.end() * 100.0;
+        let r = ui.add(egui::DragValue::new(&mut speed).range(range).speed(0.5).max_decimals(1).suffix(" %")).labelled_by(name);
+        self.settle(&r, || Command::SetSpeed { items: vec![id], speed: speed / 100.0 });
+    }
+
     /// The speed and volume of a clip, for the properties panel.
     pub(crate) fn clip_properties(&mut self, ui: &mut Ui, item: &Item, clip: &Clip) {
         let id = item.id;
@@ -219,11 +227,7 @@ impl App {
         let is_image = project.media(clip.media).is_some_and(|m| m.kind == MediaKind::Image);
         egui::Grid::new("clip").num_columns(2).show(ui, |ui| {
             if !is_image {
-                let name = ui.label("Speed").on_hover_text("Or drag its edges with the Stretch tool. Sounds keep their pitch.").id;
-                let mut speed = clip.speed * 100.0;
-                let range = Clip::SPEEDS.start() * 100.0..=Clip::SPEEDS.end() * 100.0;
-                let r = ui.add(egui::DragValue::new(&mut speed).range(range).speed(0.5).max_decimals(1).suffix(" %")).labelled_by(name);
-                self.settle(&r, || Command::SetSpeed { items: vec![id], speed: speed / 100.0 });
+                self.speed_field(ui, id, clip.speed);
                 ui.end_row();
             }
             if let Some(s) = clip.sound() {

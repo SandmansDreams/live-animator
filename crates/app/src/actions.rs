@@ -148,7 +148,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Unlink, "Timeline", "Unlink", &[cmd_shift(Key::J)], false),
     entry(Action::MoveTool, "Timeline", "Move Items", &[key(Key::A)], true),
     entry(Action::SplitTool, "Timeline", "Split Items", &[key(Key::C)], false),
-    entry(Action::StretchTool, "Timeline", "Stretch Clips", &[shift(Key::T)], false),
+    entry(Action::StretchTool, "Timeline", "Stretch", &[shift(Key::T)], false),
     entry(Action::NewLayer, "Timeline", "New Layer", &[cmd(Key::L)], true),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),

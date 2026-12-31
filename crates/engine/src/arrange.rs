@@ -266,6 +266,15 @@ fn take_edge(t: &mut Timeline, id: Id, edges: &[Edge], fits: impl Fn(&Item) -> b
     Ok(taken)
 }
 
+/// How fast an item plays. Drawings, titles and images have no speed, so they just last longer.
+fn speed_of(item: &Item, around: &Around) -> Option<f64> {
+    match &item.kind {
+        Kind::Clip(c) if !around.media.iter().any(|m| m.id == c.media && m.kind == MediaKind::Image) => Some(c.speed),
+        Kind::Instance(i) => Some(i.speed),
+        _ => None,
+    }
+}
+
 /// How much longer an item can get before it, or anything linked to it, runs into something.
 pub(crate) fn room_after(t: &Timeline, id: Id) -> Tick {
     let ids = linked(t, &[id]);
@@ -360,57 +369,124 @@ fn move_edge(item: &mut Item, edge: Edge, by: Tick) {
     }
 }
 
-/// Changes how fast a clip plays by dragging one of its edges.
+/// Makes everything about an item happen faster or slower by dragging one of its edges.
 pub(crate) fn stretch(t: &mut Timeline, around: &Around, id: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
     let item = t.item(id).ok_or(GONE)?.1;
-    let speed = item.clip().ok_or(Refused("Only clips can be stretched."))?.speed;
-    if around.media.iter().any(|m| m.kind == MediaKind::Image && Some(m.id) == item.clip().map(|c| c.media)) {
-        // An image has no speed, so it just lasts longer.
-        return resize(t, around, id, edge, by);
-    }
-    let span = item.len.0 as f64 * speed;
-    let longest = Tick((span / Clip::SPEEDS.start()) as i64);
-    let shortest = Tick((span / Clip::SPEEDS.end()).ceil() as i64).max(Clip::SHORTEST);
     let len = if edge == Edge::End { item.len + by } else { item.len - by };
-    let len = len.min(longest).max(shortest);
-    let (len, start) = match edge {
-        Edge::End => (len, item.start),
-        Edge::Start => (len.min(item.end()), item.end() - len.min(item.end())),
-    };
-    set_len(t, around, id, start, len)
+    set_len(t, around, id, edge, len)
 }
 
-/// Sets how fast a clip plays, keeping where it starts.
+/// Sets how fast something plays, keeping where it starts.
 pub(crate) fn set_speed(t: &mut Timeline, around: &Around, ids: &[Id], speed: f64) -> Result<(), Refused> {
     if !Clip::SPEEDS.contains(&speed) {
-        return Err(Refused("A clip can play between 10% and 1000% of its normal speed."));
+        return Err(Refused("Clips and scenes can play between 10% and 1000% of their normal speed."));
     }
     let mut done = HashSet::new();
     for id in ids {
         let Some((_, item)) = t.item(*id) else { continue };
-        let Some(c) = item.clip() else { continue };
-        if around.media.iter().any(|m| m.id == c.media && m.kind == MediaKind::Image) || !done.insert(item.link.unwrap_or(item.id)) {
-            continue;
+        let Some(now) = speed_of(item, around) else { continue };
+        if done.insert(item.link.unwrap_or(item.id)) {
+            let len = Tick((item.len.0 as f64 * now / speed).round() as i64);
+            set_len(t, around, *id, Edge::End, len)?;
         }
-        let len = Tick((item.len.0 as f64 * c.speed / speed).round() as i64).max(Clip::SHORTEST);
-        let start = item.start;
-        set_len(t, around, *id, start, len)?;
     }
-    if done.is_empty() { Err(Refused("Only video and sound clips have a speed.")) } else { Ok(()) }
+    if done.is_empty() { Err(Refused("Only videos, sounds and scenes have a speed.")) } else { Ok(()) }
 }
 
-fn set_len(t: &mut Timeline, around: &Around, id: Id, start: Tick, len: Tick) -> Result<(), Refused> {
-    for (n, mut item) in take_edge(t, id, &[Edge::Start, Edge::End], is_clip)? {
-        let was = item.len;
-        if let Kind::Clip(c) = &mut item.kind {
-            c.stretch(was, len);
+/// Gives an item another length by moving one edge, with everything in it spread out to fit. The
+/// ones linked to it that start and end with it do the same.
+fn set_len(t: &mut Timeline, around: &Around, id: Id, edge: Edge, len: Tick) -> Result<(), Refused> {
+    let rate = around.rate;
+    let items = take_edge(t, id, &[Edge::Start, Edge::End], |_| true)?;
+    let Some((_, first)) = items.first() else { return Err(GONE) };
+    let (start, end) = (first.start, first.end());
+    // Everything but clips stays on whole frames.
+    let whole = items.iter().any(|(_, i)| !is_clip(i));
+    let (mut least, mut most) = (if whole { rate.frame() } else { Clip::SHORTEST }, Tick(i64::MAX / 4));
+    for (_, i) in &items {
+        if let Kind::Group(cels) = &i.kind {
+            least = least.max(rate.frames(cels.len() as i64));
         }
-        let by = len.0 as f64 / was.0.max(1) as f64;
-        item.effects.iter_mut().for_each(|e| e.times(|at| Tick((at.0 as f64 * by).round() as i64)));
-        (item.start, item.len) = (start, len);
-        put(Arc::make_mut(&mut t.layers[n]), item, around.rate);
+        if let Some(speed) = speed_of(i, around) {
+            let span = i.len.0 as f64 * speed;
+            least = least.max(Tick((span / Clip::SPEEDS.end()).ceil() as i64));
+            most = most.min(Tick((span / Clip::SPEEDS.start()) as i64));
+        }
+    }
+    if edge == Edge::Start {
+        most = most.min(end);
+    }
+    let mut len = len.min(most).max(least);
+    if whole {
+        let snap = |t: Tick| rate.frames(rate.nearest(t));
+        len = if edge == Edge::End { snap(start + len) - start } else { end - snap(end - len) };
+        while len < least {
+            len = len + rate.frame();
+        }
+        while len > most && len - rate.frame() >= least {
+            len = len - rate.frame();
+        }
+    }
+    let start = if edge == Edge::End { start } else { end - len };
+    if start < Tick::ZERO {
+        return Err(Refused("There's no room to make it shorter or longer here."));
+    }
+    for (n, mut item) in items {
+        let has_speed = speed_of(&item, around).is_some();
+        spread(&mut item, len, rate, has_speed);
+        item.start = start;
+        put(Arc::make_mut(&mut t.layers[n]), item, rate);
     }
     Ok(())
+}
+
+/// Makes an item `len` long, with everything in it happening at the same part of the way through.
+fn spread(item: &mut Item, len: Tick, rate: Rate, has_speed: bool) {
+    let by = len.0 as f64 / item.len.0.max(1) as f64;
+    let clip = is_clip(item);
+    let scaled = |at: Tick| {
+        let t = Tick((at.0 as f64 * by).round() as i64);
+        if clip { t } else { rate.frames(rate.nearest(t)) }
+    };
+    // The last keyframe stays on the last frame.
+    let last = |len: Tick| rate.round_up(len) - rate.frame();
+    let (was_last, now_last) = (last(item.len), last(len));
+    match &mut item.kind {
+        Kind::Clip(c) if has_speed => c.stretch(item.len, len),
+        Kind::Instance(i) => i.slow_down(by),
+        Kind::Group(cels) => {
+            let count = cels.len();
+            let whole = rate.count(len);
+            let mut free = 0;
+            let starts: Vec<i64> = (cels.iter().enumerate())
+                .map(|(k, c)| {
+                    // Each cel keeps at least a frame, and leaves one for each after it.
+                    let at = rate.nearest(scaled(c.at)).min(whole - (count - k) as i64).max(free);
+                    free = at + 1;
+                    at
+                })
+                .collect();
+            let ends: Vec<i64> = cels.iter().map(|c| rate.nearest(scaled(c.at + c.len))).collect();
+            for (k, c) in cels.iter_mut().enumerate() {
+                let next = starts.get(k + 1).map_or(len, |n| rate.frames(*n));
+                c.at = rate.frames(starts[k]);
+                // A gap after it stays a gap, if there's room for one.
+                let end = if k + 1 == count { len } else { rate.frames(ends[k].max(starts[k] + 1)).min(next) };
+                c.len = end - c.at;
+            }
+        }
+        Kind::Clip(_) | Kind::Cel(_) | Kind::Title(_) => {}
+    }
+    if !(clip && has_speed)
+        && let Some(m) = item.motion_mut()
+    {
+        for k in &mut m.keys {
+            k.at = if !clip && k.at == was_last && k.at > Tick::ZERO { now_last } else { scaled(k.at) };
+        }
+        m.keys.dedup_by_key(|k| k.at);
+    }
+    item.effects.iter_mut().for_each(|e| e.times(scaled));
+    item.len = len;
 }
 
 // ----- splitting ----------------------------------------------------------------------------------

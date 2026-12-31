@@ -11,7 +11,7 @@ use engine::art::Grab;
 use engine::corners::{self, Curves};
 use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Change, Color, Command, Drawing, Id, Paint, Picture, Place, Shape, evaluate_in};
+use engine::{Change, Color, Command, Drawing, Group, Id, Kind, Look, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2};
 use media::frames::Key;
@@ -147,7 +147,8 @@ impl App {
         if usable(self.within()) {
             self.pointer(ui, &response, self.within());
         }
-        if !full_screen {
+        // Holding a pen still while drawing isn't asking for the menu.
+        if !full_screen && self.stage.gesture.is_none() {
             response.context_menu(|ui| self.right_click_menu(ui, false));
         }
         let (scale, corner) = lie(&mut self.stage);
@@ -301,28 +302,84 @@ impl App {
         }
     }
 
-    /// Adds faint views of the cels before and after this one, under the current layer.
+    /// Adds faint views of what comes before and after, under the current layer.
     fn onion(&self, picture: &mut Picture) {
         if !self.is_on(ONION) {
             return;
         }
         let timeline = self.timeline();
         let Some((n, layer)) = timeline.layers.iter().enumerate().find(|(_, l)| l.id == self.layer && !l.hidden) else { return };
-        let cels: Vec<_> = layer.items.iter().flat_map(|i| i.cels().into_iter().map(move |c| (i.start + c.at, i.start + c.at + c.len, i, c.drawing))).collect();
-        let frame = self.project().rate.frame();
-        let before = cels.iter().rev().filter(|c| c.1 <= self.playhead).take(self.setting(ONION_BEFORE) as usize);
-        let after = cels.iter().filter(|c| c.0 > self.playhead).take(self.setting(ONION_AFTER) as usize);
-        // Tweened ones are shown where they are on the frame nearest to this one.
-        let ghost = |k: usize, c: &(engine::Tick, engine::Tick, &engine::Item, Arc<Drawing>), when: engine::Tick, tint: [u8; 4]| Placed {
-            alpha: 0.38 / (1.0 + 0.7 * k as f32),
-            tint: Some(Color(tint)),
-            ..Placed::new(c.3.clone(), self.lies_at(c.2, when), c.2.id)
-        };
-        let mut ghosts: Vec<Placed> = before.enumerate().map(|(k, c)| ghost(k, c, c.1 - frame, [230, 60, 60, 255])).collect();
-        ghosts.extend(after.enumerate().map(|(k, c)| ghost(k, c, c.0, [40, 160, 80, 255])));
-        ghosts.reverse();
+        let mut all = Vec::new();
+        for (back, most, tint) in [(true, ONION_BEFORE, [230, 60, 60, 255]), (false, ONION_AFTER, [40, 160, 80, 255])] {
+            let near = self.around(layer, back, self.setting(most) as usize);
+            all.extend(near.into_iter().enumerate().map(|(k, drawings)| (0.38 / (1.0 + 0.7 * k as f32), Color(tint), drawings)));
+        }
         let at = picture.drawings.iter().position(|p| timeline.item(p.item).is_some_and(|(m, _)| m <= n)).unwrap_or(picture.drawings.len());
-        picture.insert(at, ghosts, false);
+        // Each goes in under the ones before it, so the nearest end up on top.
+        for (alpha, tint, drawings) in all {
+            let count = drawings.len();
+            // A scene can have pieces that overlap, so it's faded as a whole.
+            let alone = if count == 1 { alpha } else { 1.0 };
+            picture.insert(at, drawings.into_iter().map(|p| Placed { alpha: alone, tint: Some(tint), ..p }).collect(), false);
+            if count > 1 {
+                picture.groups.push(Group { from: at, to: at + count, look: Look::Fade(alpha), background: false });
+                picture.groups.sort_by_key(|g| (!g.background, g.from, std::cmp::Reverse(g.to)));
+            }
+        }
+    }
+
+    /// The nearest things a layer shows before or after this moment, nearest first. A drawing
+    /// counts once however long it's held. Whatever moves, and scenes, count on every frame that
+    /// looks different.
+    fn around(&self, layer: &engine::Layer, back: bool, most: usize) -> Vec<Vec<Placed>> {
+        /// Something that holds still inside a scene isn't worth looking through for longer.
+        const FAR: usize = 60;
+        let rate = self.project().rate;
+        let same = |a: &[Placed], b: &[Placed]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.drawing.id == b.drawing.id && a.at == b.at);
+        let (mut found, mut looked) = (Vec::new(), 0);
+        let mut last: Option<Vec<Placed>> = None;
+        let mut f = self.frame();
+        let mut here = true;
+        while f >= 0 && found.len() < most && looked < FAR {
+            looked += 1;
+            let t = rate.frames(f);
+            let past = |start: Tick, end: Tick| if back { rate.frame_at(start) - 1 } else { rate.count(end) };
+            let step = if back { f - 1 } else { f + 1 };
+            let Some(item) = layer.item_at(t) else {
+                // Straight to the next one along.
+                here = false;
+                let next = if back { layer.items.iter().rfind(|i| i.end() <= t).map(|i| rate.count(i.end()) - 1) } else { layer.items.iter().find(|i| i.start > t).map(|i| rate.count(i.start)) };
+                match next {
+                    Some(n) if n != f => f = n,
+                    _ => break,
+                }
+                continue;
+            };
+            let moves = item.motion().is_some_and(|m| m.keys.len() > 1);
+            let cel = item.cels().into_iter().find(|c| item.start + c.at <= t && t < item.start + c.at + c.len);
+            f = match (&item.kind, cel) {
+                (Kind::Clip(_), _) => past(item.start, item.end()),
+                (Kind::Cel(_) | Kind::Group(_), None) => step,
+                (_, Some(c)) if !moves => {
+                    if !here {
+                        found.push(vec![Placed::new(c.drawing.clone(), self.lies_at(item, t), item.id)]);
+                    }
+                    last = None;
+                    past(item.start + c.at, item.start + c.at + c.len)
+                }
+                _ => {
+                    let now = evaluate_layer(self.project(), self.which(), layer.id, t);
+                    if !here && !now.is_empty() && !last.as_ref().is_some_and(|l| same(l, &now)) {
+                        found.push(now.clone());
+                    }
+                    last = Some(now);
+                    let still = !moves && item.effects.is_empty() && item.instance().is_none_or(|i| self.project().scene_len(i.scene) <= rate.frame());
+                    if still { past(item.start, item.end()) } else { step }
+                }
+            };
+            here = false;
+        }
+        found
     }
 
     /// The size of the brush or eraser, how much it smooths, and how close its edge has to be.

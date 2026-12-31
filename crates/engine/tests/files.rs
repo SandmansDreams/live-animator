@@ -159,6 +159,11 @@ fn every_older_version_still_opens() {
     assert!(p.items().any(|i| !i.effects.is_empty()) && p.items().any(|i| i.title().is_some()));
     let keys: Vec<_> = p.items().filter_map(|i| i.motion()).flat_map(|m| &m.keys).collect();
     assert!(!keys.is_empty() && keys.iter().all(|k| k.place.skew == 0.0));
+
+    // From before scenes had a speed.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-5.live"))).unwrap();
+    let speeds: Vec<f64> = p.items().filter_map(|i| i.instance()).map(|i| i.speed).collect();
+    assert!(!speeds.is_empty() && speeds.iter().all(|s| *s == 1.0));
 }
 
 #[test]

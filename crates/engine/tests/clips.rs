@@ -335,3 +335,32 @@ fn a_recording_gets_its_own_layer_and_can_start_late() {
     let i = &done.main.layers[0].items[0];
     assert_eq!((i.start, i.len, i.clip().unwrap().from), (at, Tick::from_seconds(4.75), skip));
 }
+
+#[test]
+fn sounds_in_a_slower_scene_play_slower() {
+    let mut t = T::new();
+    let id = t.place(&media(MediaKind::Audio, 4.0, 0, 1), 0, 1.0, Onto::Overwrite)[0];
+    t.run(Command::SetLevels { item: id, levels: vec![Level { at: s(1.0), db: 0.0 }, Level { at: s(2.0), db: -20.0 }] });
+    let i = t.run(Command::MakeScene(vec![id]))[0];
+    t.run(Command::SetSpeed { items: vec![i], speed: 0.5 });
+    let heard_in = |t: &T, a: f64, b: f64| heard(t.0.project(), None, s(a), s(b)).sounds;
+    let all = heard_in(&t, 0.0, 20.0);
+    let near = |a: Tick, b: f64| (a.seconds() - b).abs() < 1e-6;
+    assert_eq!(all.len(), 1);
+    assert!(near(all[0].start, 1.0) && near(all[0].end, 9.0) && near(all[0].from, 0.0) && all[0].speed == 0.5);
+    // Its volume changes later too, at the same place in the sound.
+    assert!((all[0].gain_at(s(4.0)) - gain(-10.0)).abs() < 1e-3);
+    // Cut from the front, it starts partway in.
+    t.run(Command::ResizeItem { item: i, edge: Edge::Start, by: s(2.0) });
+    let all = heard_in(&t, 0.0, 20.0);
+    assert!(near(all[0].start, 3.0) && near(all[0].from, 1.0), "{all:?}");
+    // Around again, in a scene in a scene.
+    t.run(Command::ResizeItem { item: i, edge: Edge::End, by: s(8.0) });
+    let outer = t.run(Command::MakeScene(vec![i]))[0];
+    t.run(Command::SetSpeed { items: vec![outer], speed: 2.0 });
+    let all = heard_in(&t, 0.0, 20.0);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().all(|h| h.speed == 1.0));
+    assert!(near(all[0].start, 3.0) && near(all[0].from, 1.0) && near(all[0].end, 6.0));
+    assert!(near(all[1].start, 6.0) && near(all[1].from, 0.0) && near(all[1].end, 10.0), "{all:?}");
+}

@@ -7,7 +7,7 @@ use crate::exporting::{Choice, Exporting, Preview};
 use crate::clipboard::Copied;
 use crate::import::Import;
 use crate::merging::Merging;
-use crate::pen::Pen;
+use crate::pen::{Pen, Side, SideButton};
 use crate::playing::{Playing, Recording, Sources};
 use crate::scenes::Inside;
 use crate::select::Picked;
@@ -131,6 +131,7 @@ pub struct App {
     title: String,
     /// A right-click made with Control is still being held down.
     control_click: bool,
+    side_button: SideButton,
     /// The user has already answered about unsaved work.
     pub(crate) may_close: bool,
 }
@@ -194,6 +195,7 @@ impl App {
             message: None,
             title: String::new(),
             control_click: false,
+            side_button: SideButton::default(),
             may_close: false,
         };
         if let Some(path) = open {
@@ -327,6 +329,7 @@ impl App {
     }
     pub fn go_to(&mut self, frame: i64) {
         self.playhead = self.project().rate.frames(frame.max(0));
+        self.follow_outside();
         self.view.follow = true;
         self.jumped();
     }
@@ -470,7 +473,11 @@ fn blank(user: &Values) -> Project {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.side_button.change(&mut input.events, Side::take(), ctx.input(|i| i.modifiers));
+        // A pen can't be held as still as a mouse, or tapped twice as fast.
+        let (still, quick) = if self.pen.is_near() { (12.0, 0.5) } else { (6.0, 0.3) };
+        ctx.options_mut(|o| (o.input_options.max_click_dist, o.input_options.max_double_click_delay) = (still, quick));
         if cfg!(target_os = "macos") {
             crate::menus::control_clicks(&mut input.events, &mut self.control_click);
         }

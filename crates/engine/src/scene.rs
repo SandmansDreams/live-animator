@@ -1,5 +1,6 @@
 //! Scenes, their instances, and the keyframes that move them.
 
+use crate::clip::{Clip, tidy};
 use crate::picture::evaluate_in;
 use crate::project::{Id, Project, Timeline};
 use crate::time::Tick;
@@ -24,6 +25,9 @@ pub struct Instance {
     pub offset: Tick,
     /// Starts the scene again when it runs out. Otherwise its last frame stays.
     pub looping: bool,
+    /// How fast it plays. 1 is normal.
+    #[serde(default = "normal", skip_serializing_if = "is_normal")]
+    pub speed: f64,
     #[serde(flatten)]
     pub motion: Motion,
 }
@@ -59,6 +63,12 @@ pub struct Place {
     pub skew: f32,
 }
 
+fn normal() -> f64 {
+    1.0
+}
+fn is_normal(v: &f64) -> bool {
+    *v == 1.0
+}
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
@@ -142,12 +152,15 @@ impl Motion {
 
 impl Instance {
     pub fn new(scene: Id, pivot: Vec2, at: Vec2) -> Instance {
-        Instance { scene, offset: Tick::ZERO, looping: true, motion: Motion::new(pivot, at) }
+        Instance { scene, offset: Tick::ZERO, looping: true, speed: 1.0, motion: Motion::new(pivot, at) }
     }
 
     /// The moment in its scene showing `t` after its start. `len` is how long the scene is.
     pub fn scene_time(&self, t: Tick, len: Tick, frame: Tick) -> Tick {
-        let t = self.offset + t;
+        let t = self.offset + self.covers(t);
+        // A rounding error mustn't show the frame before.
+        let near = Tick((t.0 as f64 / frame.0 as f64).round() as i64 * frame.0);
+        let t = if self.speed != 1.0 && (near - t).0.abs() < 1000 { near } else { t };
         if len <= Tick::ZERO {
             Tick::ZERO
         } else if self.looping {
@@ -157,9 +170,22 @@ impl Instance {
         }
     }
 
+    /// How much of the scene plays in `t` of the instance.
+    pub fn covers(&self, t: Tick) -> Tick {
+        if self.speed == 1.0 { t } else { Tick((t.0 as f64 * self.speed).round() as i64) }
+    }
+    /// How long it takes to play `t` of the scene.
+    pub fn takes(&self, t: Tick) -> Tick {
+        if self.speed == 1.0 { t } else { Tick((t.0 as f64 / self.speed).round() as i64) }
+    }
+    /// Plays `by` times slower.
+    pub(crate) fn slow_down(&mut self, by: f64) {
+        self.speed = tidy(self.speed / by).clamp(*Clip::SPEEDS.start(), *Clip::SPEEDS.end());
+    }
+
     /// Moves its start later by `by`, with everything on screen staying where and when it was.
     pub(crate) fn start_later(&mut self, by: Tick) {
-        self.offset = self.offset + by;
+        self.offset = self.offset + self.covers(by);
         self.motion.start_later(by);
     }
 }

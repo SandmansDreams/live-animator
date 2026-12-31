@@ -328,6 +328,17 @@ impl Effect {
         }
     }
 
+    /// Everything it does takes `by` times as long.
+    pub(crate) fn slow_down(&mut self, by: f64) {
+        self.times(|at| Tick((at.0 as f64 * by).round() as i64));
+        if self.what == What::Fade {
+            for key in ["start", "end"] {
+                let over = self.get(key, Tick::ZERO);
+                self.dials.insert(key.to_owned(), Dial::Still((f64::from(over) * by) as f32));
+            }
+        }
+    }
+
     /// What's left of it when only `from` to `to` of an item `len` long is kept. An end that was
     /// cut off doesn't fade any more.
     pub(crate) fn part(&self, from: Tick, to: Tick, len: Tick) -> Effect {

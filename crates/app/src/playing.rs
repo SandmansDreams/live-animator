@@ -125,6 +125,7 @@ impl App {
         }
         if self.frame() >= self.last_frame() {
             self.playhead = Tick::ZERO;
+            self.follow_outside();
         }
         self.start_playing();
     }
@@ -217,7 +218,11 @@ impl App {
             self.stop();
             return self.go_to(self.last_frame());
         };
+        if t < self.playhead {
+            self.next_lap();
+        }
         self.playhead = t;
+        self.follow_outside();
         self.view.follow = true;
         // Wake for the next frame, or sooner if something else asks.
         let rate = self.project().rate;

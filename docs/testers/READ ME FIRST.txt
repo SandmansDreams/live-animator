@@ -32,6 +32,7 @@ FINDING YOUR WAY AROUND
   R, O, L          Rectangle, oval, line
   G, I, T          Paint bucket, eyedropper, text
   N, D             New blank cel, copy of this cel
+  Double-click     On the timeline: add a keyframe, or open a scene
   M                Turn what's selected into a motion tween
   Enter            Go into the selected scene
   Space            Play or pause
@@ -63,6 +64,9 @@ One Huion tablet has been tested on Windows, and no Wacom has. Please try:
   - Does a light touch make a thin line, and a hard one a thick line?
   - Does each stroke stay separate, and start where the pen touched?
   - Does the eraser end erase, if your pen has one?
+  - Does the button on the pen's side open a menu on the stage? Try it while
+    the pen hovers, and held down while you tap. If you've set a button to
+    do something else, does that work?
 
 If pressure doesn't work, look for "Windows Ink" in your tablet's own
 settings and turn it on, then restart the app.

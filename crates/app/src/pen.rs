@@ -60,9 +60,77 @@ impl Pen {
         taken
     }
 
+    /// Whether a pen was the last thing to move the pointer.
+    pub fn is_near(&self) -> bool {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner).now.is_some()
+    }
+
     /// Whether the pen is turned over to its eraser.
     pub fn is_eraser(&self) -> bool {
         self.heard.lock().unwrap_or_else(PoisonError::into_inner).now.is_some_and(|s| s.eraser)
+    }
+}
+
+/// Turns the button on a pen's side into right-clicks. On Windows, the window library reports a pen
+/// as a finger, which only ever left-clicks.
+#[derive(Default)]
+pub struct SideButton {
+    /// Whether the tip is down.
+    tip: bool,
+    /// The tip came down with the button held, so this whole press is a right-click.
+    right: bool,
+    /// The button was held during a press, so letting go of it isn't a click as well.
+    used: bool,
+    at: Option<egui::Pos2>,
+}
+
+/// What a pen's side button did since the last frame.
+#[derive(Clone, Copy, Default)]
+pub struct Side {
+    pub held: bool,
+    /// It was held as the tip came down.
+    pub at_contact: bool,
+    /// It was pressed and let go of quickly.
+    pub clicked: bool,
+}
+
+impl Side {
+    /// Only ever does something on Windows. Elsewhere the button already works like a mouse's.
+    pub fn take() -> Side {
+        let b = craft_tablet::windows_ink::take_barrel();
+        Side { held: b.held, at_contact: b.at_contact, clicked: b.clicked }
+    }
+}
+
+impl SideButton {
+    pub fn change(&mut self, events: &mut Vec<egui::Event>, side: Side, modifiers: egui::Modifiers) {
+        use egui::{Event, PointerButton};
+        let mut already = false;
+        self.used |= side.at_contact || self.tip;
+        for e in events.iter_mut() {
+            match e {
+                Event::PointerMoved(p) => self.at = Some(*p),
+                Event::PointerButton { button: button @ PointerButton::Primary, pressed, .. } => {
+                    self.tip = *pressed;
+                    self.right |= *pressed && side.at_contact;
+                    if self.right {
+                        *button = PointerButton::Secondary;
+                        self.right = *pressed;
+                    }
+                }
+                // Some tablets send a mouse's right-click too.
+                Event::PointerButton { button: PointerButton::Secondary, .. } => already = true,
+                _ => {}
+            }
+        }
+        if side.clicked
+            && !self.used
+            && !already
+            && let Some(pos) = self.at
+        {
+            events.extend([true, false].map(|pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers }));
+        }
+        self.used &= side.held;
     }
 }
 
@@ -89,6 +157,37 @@ mod tests {
         assert_eq!(of(&[0.1, 0.2, 0.3, 0.4]), [0.1, 0.2, 0.3, 0.4]);
         assert_eq!(of(&[0.1, 0.5]), [0.1, 0.1, 0.5, 0.5]);
         assert_eq!(of(&[]), [1.0; 4]);
+    }
+
+    #[test]
+    fn the_side_button_right_clicks() {
+        let click = |button| move |pressed| Event::PointerButton { pos: pos2(5.0, 5.0), button, pressed, modifiers: Modifiers::NONE };
+        let (left, right) = (click(PointerButton::Primary), click(PointerButton::Secondary));
+        let hover = Event::PointerMoved(pos2(5.0, 5.0));
+        let (held, none) = (Side { held: true, ..Side::default() }, Side::default());
+        let run = |frames: &[(&[Event], Side)]| -> Vec<Event> {
+            let mut s = SideButton::default();
+            let changed = frames.iter().flat_map(|(events, side)| {
+                let mut events = events.to_vec();
+                s.change(&mut events, *side, Modifiers::NONE);
+                events
+            });
+            changed.filter(|e| matches!(e, Event::PointerButton { .. })).collect()
+        };
+        let clicked = Side { clicked: true, ..none };
+        // Clicked while hovering.
+        assert_eq!(run(&[(std::slice::from_ref(&hover), none), (&[], held), (&[], clicked)]), [right(true), right(false)]);
+        // Held while tapping: one right-click, not two.
+        let touch = Side { at_contact: true, ..held };
+        let taps = [(&[hover.clone()][..], held), (&[left(true)][..], touch), (&[left(false)][..], held), (&[][..], clicked)];
+        assert_eq!(run(&taps), [right(true), right(false)]);
+        // All of that at once.
+        assert_eq!(run(&[(&[hover.clone(), left(true), left(false)], Side { held: false, at_contact: true, clicked: true })]), [right(true), right(false)]);
+        // Squeezed while drawing, it does nothing, and the next tap is an ordinary one.
+        let squeezed = [(&[left(true)][..], none), (&[][..], held), (&[][..], clicked), (&[left(false)][..], none), (&[left(true), left(false)][..], none)];
+        assert_eq!(run(&squeezed), [left(true), left(false), left(true), left(false)]);
+        // The tablet sent a right-click of its own.
+        assert_eq!(run(&[(&[hover, right(true), right(false)], clicked)]), [right(true), right(false)]);
     }
 
     #[test]

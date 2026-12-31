@@ -294,3 +294,77 @@ fn tweened_drawings_are_saved_and_keep_their_moments_at_another_frame_rate() {
     t.run(Command::SetRate(Rate::whole(48).unwrap()));
     assert_eq!([6, 26, 52].map(|f| t.seen(f)[0].0), [100, 200, 330]);
 }
+
+#[test]
+fn stretching_a_scene_changes_its_speed() {
+    let mut t = T::new();
+    let rate = Rate::whole(24).unwrap();
+    let l = t.layer(0);
+    let items = t.dots(l, &[(0, 100.0), (1, 200.0), (2, 300.0)]);
+    let i = t.run(Command::MakeScene(items));
+    let xs = |t: &T, to: i64| (0..to).map(|f| t.seen(f).first().map_or(0, |p| p.0)).collect::<Vec<_>>();
+    // Half as fast, so each drawing stays twice as long.
+    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(3) });
+    assert_eq!(xs(&t, 7), [100, 100, 200, 200, 300, 300, 0]);
+    let speed = |t: &T| t.0.project().main.item(i).unwrap().1.instance().unwrap().speed;
+    assert_eq!(speed(&t), 0.5);
+    // Any other speed still shows every drawing, without slipping to the one before.
+    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(3) });
+    assert_eq!(xs(&t, 10), [100, 100, 100, 200, 200, 200, 300, 300, 300, 0]);
+    // Longer without a stretch goes around again, at the same speed.
+    t.run(Command::ResizeItem { item: i, edge: Edge::End, by: rate.frames(4) });
+    assert_eq!(xs(&t, 14)[8..], [300, 100, 100, 100, 200, 0]);
+    // Trimming the front keeps the rest in time.
+    t.run(Command::ResizeItem { item: i, edge: Edge::Start, by: rate.frames(4) });
+    assert_eq!(xs(&t, 14), [0, 0, 0, 0, 200, 200, 300, 300, 300, 100, 100, 100, 200, 0]);
+    // And typed.
+    t.run(Command::SetSpeed { items: vec![i], speed: 1.0 });
+    assert_eq!((speed(&t), xs(&t, 8)), (1.0, vec![0, 0, 0, 0, 200, 300, 100, 0]));
+}
+
+#[test]
+fn stretching_drawings_spreads_them_out() {
+    let mut t = T::new();
+    let rate = Rate::whole(24).unwrap();
+    let l = t.layer(0);
+    let items = t.dots(l, &[(2, 100.0), (3, 200.0), (4, 300.0)]);
+    let g = t.run(Command::Group(items));
+    let lens = |t: &T| t.0.project().main.item(g).unwrap().1.cels().iter().map(|c| rate.count(c.len)).collect::<Vec<_>>();
+    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(3) });
+    assert_eq!(lens(&t), [2, 2, 2]);
+    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(1) });
+    assert_eq!((lens(&t).iter().sum::<i64>(), lens(&t).len()), (7, 3));
+    // Every drawing keeps at least a frame.
+    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(-20) });
+    assert_eq!(lens(&t), [1, 1, 1]);
+    // From the front, the end stays.
+    t.run(Command::Stretch { item: g, edge: Edge::Start, by: rate.frames(-2) });
+    let (_, i) = t.0.project().main.item(g).unwrap();
+    assert_eq!((rate.frame_at(i.start), rate.frame_at(i.end())), (0, 5));
+
+    // A tween takes longer, and still ends on the last frame.
+    let mut t = T::new();
+    let l = t.layer(0);
+    t.run(Command::Draw { layer: l, frame: 0, hold: 5, shapes: vec![dot(100.0, 50.0)] });
+    let i = t.0.project().main.layers[0].items[0].id;
+    t.run(Command::Tween(vec![i]));
+    t.run(Command::SetPlaces { places: vec![(i, Place::at(v(180.0, 50.0)))], frame: 4 });
+    assert_eq!(t.seen(2), [(140, 50)]);
+    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(4) });
+    assert_eq!((t.seen(0), t.seen(4), t.seen(8), t.seen(9)), (vec![(100, 50)], vec![(140, 50)], vec![(180, 50)], vec![]));
+}
+
+#[test]
+fn a_layer_can_be_looked_at_alone() {
+    let mut t = T::new();
+    let l = t.layer(0);
+    let items = t.dots(l, &[(0, 100.0), (1, 200.0)]);
+    t.run(Command::MakeScene(items));
+    t.run(Command::AddLayer { above: None });
+    let other = t.0.project().main.layers.iter().find(|x| x.id != l).unwrap().id;
+    t.dots(other, &[(0, 400.0)]);
+    let p = t.0.project();
+    let home = p.main.layers.iter().find(|x| x.items.iter().any(|i| i.instance().is_some())).unwrap().id;
+    let there = |f: i64| evaluate_layer(p, None, home, p.rate.frames(f)).iter().map(|d| d.at.apply(d.drawing.shapes()[0].bounds().center()).x.round()).collect::<Vec<_>>();
+    assert_eq!((there(0), there(1), there(2)), (vec![100.0], vec![200.0], vec![]));
+}

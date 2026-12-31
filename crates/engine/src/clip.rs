@@ -188,7 +188,7 @@ impl Clip {
 }
 
 /// Stretching something back to its normal length should make it exactly normal again.
-fn tidy(speed: f64) -> f64 {
+pub(crate) fn tidy(speed: f64) -> f64 {
     let round = (speed * 1000.0).round() / 1000.0;
     if (speed - round).abs() < 1e-9 { round } else { speed }
 }
@@ -305,7 +305,7 @@ impl Bus {
 pub fn heard(project: &Project, which: Option<Id>, from: Tick, to: Tick) -> Hearing {
     let mut out = Hearing::default();
     if let Some(t) = project.timeline(which) {
-        let inside = Inside { shift: Tick::ZERO, span: (Tick(i64::MIN / 4), Tick(i64::MAX / 4)), bus: None, key: 0, depth: 0 };
+        let inside = Inside { shift: Tick::ZERO, speed: 1.0, span: (Tick(i64::MIN / 4), Tick(i64::MAX / 4)), bus: None, key: 0, depth: 0 };
         listen(project, t, (from, to), inside, &mut out);
     }
     out
@@ -314,8 +314,10 @@ pub fn heard(project: &Project, which: Option<Id>, from: Tick, to: Tick) -> Hear
 /// Where a timeline is within the one being listened to.
 #[derive(Clone, Copy)]
 struct Inside {
-    /// Turns the timeline's own time into the time everything is reported in.
+    /// When the timeline's own time starts, in the time everything is reported in.
     shift: Tick,
+    /// How fast its own time goes by.
+    speed: f64,
     /// Only what's in here can be heard, in the reported time.
     span: (Tick, Tick),
     bus: Option<usize>,
@@ -325,13 +327,25 @@ struct Inside {
 }
 
 impl Inside {
+    /// How long some of the timeline's own time takes.
+    fn lasts(&self, t: Tick) -> Tick {
+        if self.speed == 1.0 { t } else { Tick((t.0 as f64 / self.speed).round() as i64) }
+    }
+    /// A moment of the timeline's own, in the reported time.
+    fn when(&self, t: Tick) -> Tick {
+        self.shift + self.lasts(t)
+    }
+
     /// Goes into a bus, if there's anything for one to do.
     fn enter(self, id: Id, effects: &[Effect], time: (Tick, Tick), fades: [Option<(Tick, Tick)>; 2], out: &mut Hearing) -> Inside {
         let mut hash = std::hash::DefaultHasher::new();
         (self.key, id).hash(&mut hash);
         let key = hash.finish();
         let inside = Inside { key, ..self };
-        let effects: Vec<Effect> = effects.iter().filter(|e| e.is_heard()).cloned().collect();
+        let mut effects: Vec<Effect> = effects.iter().filter(|e| e.is_heard()).cloned().collect();
+        if self.speed != 1.0 {
+            effects.iter_mut().for_each(|e| e.slow_down(1.0 / self.speed));
+        }
         if effects.is_empty() && fades == [None, None] {
             return inside;
         }
@@ -352,11 +366,10 @@ fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), inside: Inside,
     if inside.depth > crate::picture::DEEPEST {
         return;
     }
-    let shift = inside.shift;
     // Its own id doesn't matter, because a scene's instance or nothing at all is around it.
-    let inside = inside.enter(Id(0), &t.effects, (shift, t.end()), [None, None], out);
+    let inside = inside.enter(Id(0), &t.effects, (inside.shift, inside.lasts(t.end())), [None, None], out);
     for layer in t.layers.iter().filter(|l| !l.hidden) {
-        let inside = inside.enter(layer.id, &layer.effects, (shift, layer.end()), [None, None], out);
+        let inside = inside.enter(layer.id, &layer.effects, (inside.shift, inside.lasts(layer.end())), [None, None], out);
         // One that has just ended can still be turning into the next.
         let first = layer.items.partition_point(|i| i.end() <= window.0).saturating_sub(1);
         for (n, item) in layer.items.iter().enumerate().skip(first) {
@@ -371,42 +384,44 @@ fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), inside: Inside,
                     let left = project.media(c.media).map_or(Tick::ZERO, |m| m.len - c.media_time(item.len));
                     (lead.min(c.takes(c.from)), tail.min(c.takes(left)))
                 }
-                Kind::Instance(i) => (lead.min(i.offset), tail),
+                Kind::Instance(i) => (lead.min(i.takes(i.offset)), tail),
                 Kind::Cel(_) | Kind::Group(_) | Kind::Title(_) => continue,
             };
             let own = (item.start - early.max(Tick::ZERO), item.end() + late.max(Tick::ZERO));
-            let span = ((own.0 + shift).max(inside.span.0), (own.1 + shift).min(inside.span.1));
+            let span = (inside.when(own.0).max(inside.span.0), inside.when(own.1).min(inside.span.1));
             if own.1 <= window.0 || own.0 >= window.1 || span.0 >= span.1 {
                 continue;
             }
             if matches!(&item.kind, Kind::Clip(c) if c.sound().is_none()) {
                 continue;
             }
-            let around = |t: Tick, half: Tick| (half > Tick::ZERO).then(|| (t + shift - half, t + shift + half));
+            let around = |t: Tick, half: Tick| (half > Tick::ZERO).then(|| (inside.when(t - half), inside.when(t + half)));
             let fades = [around(item.start, lead), around(item.end(), tail)];
-            let zero = item.start + shift;
-            let inside = Inside { span, ..inside }.enter(item.id, &item.effects, (zero, item.len), fades, out);
+            let zero = inside.when(item.start);
+            let inside = Inside { span, ..inside }.enter(item.id, &item.effects, (zero, inside.lasts(item.len)), fades, out);
             match &item.kind {
                 Kind::Clip(c) => {
                     let Some(s) = c.sound() else { continue };
-                    let from = c.media_time(span.0 - zero);
-                    let levels = s.levels.clone();
-                    out.sounds.push(Heard { item: item.id, media: c.media, stream: s.stream, start: span.0, end: span.1, from, speed: c.speed, levels, zero, bus: inside.bus });
+                    let speed = c.speed * inside.speed;
+                    let from = c.from + Tick(((span.0 - zero).0 as f64 * speed).round() as i64);
+                    let levels = s.levels.iter().map(|l| Level { at: inside.lasts(l.at), ..*l }).collect();
+                    out.sounds.push(Heard { item: item.id, media: c.media, stream: s.stream, start: span.0, end: span.1, from, speed, levels, zero, bus: inside.bus });
                 }
                 Kind::Instance(i) => {
                     let Some(scene) = project.scene(i.scene) else { continue };
                     let len = project.scene_len(i.scene);
-                    // When the scene's own start would be, in this timeline's time.
-                    let began = item.start - i.offset;
-                    let (a, b) = (window.0.max(own.0) - began, window.1.min(own.1) - began);
+                    let within = |t: Tick| i.offset + i.covers(t - item.start);
+                    let (a, b) = (within(window.0.max(own.0)), within(window.1.min(own.1)));
                     let laps = if i.looping { a.0.div_euclid(len.0)..=(b.0 - 1).div_euclid(len.0) } else { 0..=0 };
                     for lap in laps {
                         let from = Tick(lap * len.0);
-                        let shift = shift + began + from;
+                        let shift = inside.when(item.start + i.takes(from - i.offset));
+                        let speed = inside.speed * i.speed;
                         let inner = ((a - from).max(Tick::ZERO), (b - from).min(len));
                         if inner.0 < inner.1 {
-                            let span = (span.0.max(shift), span.1.min(shift + len));
-                            listen(project, &scene.timeline, inner, Inside { shift, span, depth: inside.depth + 1, ..inside }, out);
+                            let there = Inside { shift, speed, ..inside };
+                            let span = (span.0.max(shift), span.1.min(there.when(len)));
+                            listen(project, &scene.timeline, inner, Inside { span, depth: inside.depth + 1, ..there }, out);
                         }
                     }
                 }

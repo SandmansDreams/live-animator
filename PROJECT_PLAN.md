@@ -272,6 +272,11 @@ Fixed so far:
 - **Long films.** Tried with two hours cut into 1,800 and 3,600 clips on the Mac. Moving everything after a cut took 4.4 seconds and now takes under 3 milliseconds. Big projects no longer lose clips to the Mac's limit on open files, and Fit Timeline shows the whole film.
 
 - **Autosave on slow disks.** Autosave waited for the disk to confirm every write, so on a slow one it fell behind, and a crash could lose about 2 seconds of work. It now writes every half second and only waits every 5 seconds. With an imitation disk that takes 0.2 seconds to confirm anything, a crash of the app loses less than half a second. A power cut can lose about 5.
+- **Pen buttons on Windows.** The button on a pen's side was ignored whenever Windows Ink was on. It now right-clicks, either on its own or held while tapping. Still to try on a real tablet.
+- **Stretch** only worked on videos and sounds. It now works on everything: scenes play faster or slower, and drawings, groups and keyframes spread out to fit.
+- **Playing inside a scene.** Everything around a scene opened in place stood still while it played. It now keeps going, however deep the scene is.
+- **Onion skin** now shows scenes, and anything with a tween.
+- **Double-clicking the timeline** adds a keyframe: a new cel on an empty frame, a copy of a held drawing, or a keyframe on a tween.
 
 **Opening `.fla` files** came forward from after the prototype, because you have some to try. A `.fla` or `.xfl` opens from File > Open or by dropping it on the window. It becomes a new, unsaved project, and the original isn't touched. Drawings, symbols, tweens, text, pictures and sounds come over, and a list says what's different. Files from Flash 8 and later work. In 15 of the test files, everything is in the right place on every frame.
 
@@ -299,21 +304,42 @@ Cut in this order: post-processing effects, voice recording, inserting, the pain
 |---|---|
 | 1 | Freezing, the rest of `.fla` import (gradients, masks, color changes, blend modes, shadows and glows), shape tweens, pen tool, GIF and MOV |
 | 2 | Live keyframing: record an object's movement while the timeline plays. Lip sync |
-| 3 | Bones |
+| 3 | A full bone system with inverse kinematics, described below |
 | 4 | Physics, saved as keyframes you can edit |
 | 5 | Infographic tools |
 | 6 | Scripting ("neo ActionScript") |
 | 7 | 3D models, and streaming Blender in as a layer |
 
+**The bone system.** Moho's is the one to match:
+
+- Drawing a chain of bones over a character, with each bone's parent and strength changeable
+- Attaching whole layers, single points or a soft area around each bone, and bending pictures as well as drawings
+- Inverse kinematics (IK): pull a hand or foot and the rest of the limb follows. It can be turned off per bone, to turn each one by hand
+- Targets that hold a hand or foot in place while the body moves, and pinning
+- Limits on how far a joint turns, so a knee can't bend backwards
+- Bones that stretch and squash, copy another bone's movement, or swing by themselves as the character moves
+- Smart bones: turning one bone plays a set of changes, to fix a bent elbow or turn a head
+- Several sets of bones for one character, such as front and side views, and saved poses
+
 **Not yet placed in that order:**
 
 - Pixel brushes, pixel animation and basic image editing
 - Importing brushes made for other programs: `.abr` (Photoshop), and others such as `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita). Most of these are pixel brushes, so those have to come first
+- Opening `.fla` files from before Flash 8: MX 2004, MX and Flash 5. The outside of the file is the same as Flash 8's, but what's inside is laid out differently in each version, and none of it is officially documented. We have eight small files from MX to test with, each with the finished SWF to compare against, and none from MX 2004 or Flash 5
 - Importing timelines from other video editors: `.xml` (Premiere Pro, DaVinci Resolve, Final Cut Pro), and others such as `.fcpxml`, `.edl` and `.otio`
 - Chroma key and a full post-processing system
 - Particles
 - Premade effect generators
-- Automatic line boil, so a held drawing keeps the slight wobble of one that's redrawn every few frames
+- Automatic line boil, so a held drawing keeps the slight wobble of one that's redrawn every few frames. Moho's is the one to match: it's part of the brush, a number sets how many frames pass between changes, and 0 makes lines boil only while the drawing moves. Moho needs a brush for it, and ours should work on plain lines too
+- A pivot point for transforms, which can be moved
+- A 2D camera that moves, zooms and turns, so scenes don't have to be moved around instead. It would also bring over the camera in `.fla` files
+- Changing the drawings on several frames at the same time
+- Turning shapes and textures into brushes
+- Finding everything that already has the same color and tying it to a locked swatch, like the one you've seen in Moho
+- Tracking an object in a video, and making something follow it
+- Painting over a few frames of a video and having the look carried across the rest, as EbSynth does. Check the license before using any of its code
+- Having more than one project open at a time
+- A visual overhaul
 - Drop shadow and inner shade effects
 - Line styles that people can customize
 - Community assets, effects, brushes and plugins

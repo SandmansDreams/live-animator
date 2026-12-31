@@ -365,6 +365,7 @@ impl App {
             self.clip_properties(ui, &item, clip);
         }
         if let Some(i) = item.instance() {
+            ui.horizontal(|ui| self.speed_field(ui, id, i.speed));
             let mut looping = i.looping;
             if ui.checkbox(&mut looping, "Loop").on_hover_text("Start over when the scene runs out. Otherwise its last frame stays.").changed() {
                 self.run(&Command::SetLooping { item: id, looping });
@@ -524,7 +525,7 @@ impl App {
         for (label, edit, help) in [
             ("Move", Edit::Move, "Move and trim items (A)"),
             ("Split", Edit::Split, "Click an item to split it (C). Hold Command to split between frames."),
-            ("Stretch", Edit::Stretch, "Drag a clip's edge to change its speed (Shift+T)"),
+            ("Stretch", Edit::Stretch, "Drag an edge to make it play faster or slower. Drawings and keyframes spread out to fit (Shift+T)"),
         ] {
             if ui.selectable_label(self.edit == edit, label).on_hover_text(help).clicked() {
                 self.edit = edit;

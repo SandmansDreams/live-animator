@@ -12,8 +12,10 @@ pub struct Inside {
     pub scene: Id,
     /// The instance it was opened through. Opened from the library, it has none.
     pub instance: Option<Id>,
-    /// Where the timeline outside was left.
+    /// Where the timeline outside is. It moves along with this one.
     pub outer_playhead: Tick,
+    /// How many times the scene has gone around since its very start.
+    lap: i64,
     outer_layer: Id,
 }
 
@@ -24,15 +26,17 @@ impl App {
         let p = self.project().clone();
         let Some((_, item)) = self.timeline().item(instance) else { return };
         let Some(i) = item.instance() else { return };
-        let (scene, t) = (i.scene, i.scene_time(self.playhead - item.start, p.scene_len(i.scene), p.rate.frame()));
-        self.go_inside(Inside { scene, instance: Some(instance), outer_playhead: self.playhead, outer_layer: self.layer }, t);
+        let len = p.scene_len(i.scene);
+        let (scene, t) = (i.scene, i.scene_time(self.playhead - item.start, len, p.rate.frame()));
+        let lap = if i.looping { (i.offset + i.covers(self.playhead - item.start)).0.div_euclid(len.0) } else { 0 };
+        self.go_inside(Inside { scene, instance: Some(instance), outer_playhead: self.playhead, lap, outer_layer: self.layer }, t);
     }
 
     /// Opens a scene by itself, on its own timeline.
     pub(crate) fn open_scene(&mut self, scene: Id) {
         self.finish_merging();
         self.leave_to(0);
-        self.go_inside(Inside { scene, instance: None, outer_playhead: self.playhead, outer_layer: self.layer }, Tick::ZERO);
+        self.go_inside(Inside { scene, instance: None, outer_playhead: self.playhead, lap: 0, outer_layer: self.layer }, Tick::ZERO);
     }
 
     fn go_inside(&mut self, inside: Inside, playhead: Tick) {
@@ -46,6 +50,51 @@ impl App {
         self.picked = None;
         self.view.left = 0.0;
         self.view.follow = true;
+    }
+
+    /// Moves the timelines around this one to the moment that goes with the playhead, so what's
+    /// around a scene keeps going while the scene plays.
+    pub(crate) fn follow_outside(&mut self) {
+        let mut t = self.playhead;
+        for n in (self.first_in_place()..self.inside.len()).rev() {
+            let Some(outer) = self.outer_time(n, self.inside[n].lap, t) else { return };
+            self.inside[n].outer_playhead = outer;
+            t = outer;
+        }
+    }
+
+    /// When the timeline outside the scene at `n` in `inside` shows moment `t` of the scene, the
+    /// `lap`th time around. Stays where the instance can be seen.
+    fn outer_time(&self, n: usize, lap: i64, t: Tick) -> Option<Tick> {
+        let item = self.instance_of(n)?;
+        let i = item.instance()?;
+        let rate = self.project().rate;
+        let whole = Tick(lap * self.project().scene_len(i.scene).0) + t;
+        let outer = (item.start + i.takes(whole - i.offset)).max(item.start).min(item.end() - Tick(1));
+        // On the frame it's in. Being a hair early is only rounding.
+        Some(rate.frames(rate.frame_at(outer + Tick(1000).min(item.end() - Tick(1) - outer))))
+    }
+
+    /// The instance that the scene at `n` in `inside` was opened through.
+    fn instance_of(&self, n: usize) -> Option<&engine::Item> {
+        let which = n.checked_sub(1).map(|n| self.inside[n].scene);
+        Some(self.project().timeline(which)?.item(self.inside[n].instance?)?.1)
+    }
+
+    /// The scene has played to its end and starts over. Around it, time goes on for as long as the
+    /// instance does, and then goes back to where it began.
+    pub(crate) fn next_lap(&mut self) {
+        for n in (self.first_in_place()..self.inside.len()).rev() {
+            let Some(item) = self.instance_of(n) else { return };
+            let Some(i) = item.instance() else { return };
+            let len = self.project().scene_len(i.scene).0;
+            let lap = self.inside[n].lap + 1;
+            if i.looping && item.start + i.takes(Tick(lap * len) - i.offset) < item.end() {
+                self.inside[n].lap = lap;
+                return;
+            }
+            self.inside[n].lap = if i.looping { i.offset.0.div_euclid(len) } else { 0 };
+        }
     }
 
     /// Goes back out of the scene that's open, if there is one.
