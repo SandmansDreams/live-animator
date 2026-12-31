@@ -28,16 +28,22 @@ Where you get stuck is the most useful thing you can tell us.
 FINDING YOUR WAY AROUND
 
   B, E             Brush, eraser
+  P                Pixel brush. It paints soft or hard-edged pixels, where the
+                   brush draws shapes. A cel can have one or the other
   V                Select and move
-  R, O, Shift+L    Rectangle, oval, line
+  W                Lasso. Draw around something to select it
+  R, O, L          Rectangle, oval, line
   G, I, T          Paint bucket, eyedropper, text
   N, D             New blank cel, copy of this cel (F7 and F6 work too)
-  L or F5          Hold what's selected, or what's under the playhead, for a
+  Shift+L or F5    Hold what's selected, or what's under the playhead, for a
                    frame longer. Everything after it moves along
-  Alt              With the line tool: snap to other lines and corners
+  Alt              With the line tool: snap to other lines and corners. On the
+                   line width slider: slide smoothly, not by whole pixels
   Shift+N          Hold the last cel up to the playhead
   J or Shift+F5    Take a frame away. Everything after it moves back
   Delete           Delete what's selected. Its frames stay, empty
+  Shift+click      Select more things on the stage, also on other layers. Click
+                   one again to leave it out
   Double-click     On the timeline: add a keyframe, or open a scene. On a line
                    or a fill: select everything of its color that it touches
   [ and ]          Make the brush, eraser or line smaller or bigger. The pointer
@@ -55,12 +61,15 @@ FINDING YOUR WAY AROUND
   Right-click a layer's name
                    New Mask Layer adds a layer that decides which parts of the
                    one under it show. Pick another layer to see the result
+  , and .          Go to the cel before or after this one on your layer. With
+                   Shift, or with the arrow keys, go one frame at a time
   Space            Play or pause
   Shift+O          Onion skin
   Ctrl+I           Import a video, sound or picture. You can also drop
                    files onto the window
   Ctrl+Z           Undo
-  Ctrl+Enter       Quick preview
+  Ctrl+Enter       Quick preview. Makes a video and plays that, for heavy
+                   scenes. Space always plays the artwork itself
   Ctrl+E           Export
   Ctrl+/           The list of every shortcut
 
@@ -89,6 +98,7 @@ One Huion tablet has been tested on Windows, and no Wacom has. Please try:
   - Does a light touch make a thin line, and a hard one a thick line?
   - Does each stroke stay separate, and start where the pen touched?
   - Does the eraser end erase, if your pen has one?
+  - Does the pixel brush (P) keep up with the pen?
   - Does the button on the pen's side open a menu on the stage? Try it while
     the pen hovers, and held down while you tap. If you've set a button to
     do something else, does that work?

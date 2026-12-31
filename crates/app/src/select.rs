@@ -3,7 +3,7 @@
 use crate::app::App;
 use eframe::egui::{self, Pos2, Stroke, pos2, vec2};
 use engine::art::{self, Grab};
-use engine::{Change, Command, Drawing, Id, Kind, Place, Shape, groups};
+use engine::{Change, Command, Drawing, Id, Kind, Shape, groups};
 use geom::{Affine, Rect, Vec2};
 use std::sync::Arc;
 
@@ -20,11 +20,34 @@ pub struct Picked {
     pub by: Affine,
     /// The drawing in the project that shows all this. If it's another one now, this is stale.
     pub now: Id,
+    /// What's picked on other layers along with this. Those have nothing in here themselves.
+    pub others: Vec<Picked>,
+    /// Scenes, tweens and other whole items that are selected along with it.
+    pub items: Vec<Id>,
 }
 
 impl Picked {
-    pub fn bounds(&self) -> Rect {
-        self.shapes.iter().filter_map(|n| self.from.shapes().get(*n)).fold(Rect::EMPTY, |r, s| r.union(&s.bounds()))
+    /// The box around them, before `by` has been done to it.
+    pub fn bounds(&self, by: &Affine) -> Rect {
+        self.shapes.iter().filter_map(|n| self.from.shapes().get(*n)).fold(Rect::EMPTY, |r, s| r.union(&s.bounds_before(by)))
+    }
+    /// How far to scale their points so that the box around them, which is `whole`, gets scaled `by`
+    /// around `fixed`. Lines don't get any thicker, so it isn't quite the same.
+    pub fn resized(&self, whole: &Rect, by: Vec2, fixed: Vec2, keep: bool) -> (Vec2, Vec2) {
+        let paths = self.shapes.iter().filter_map(|n| self.from.shapes().get(*n)).fold(Rect::EMPTY, |r, s| r.union(&s.path.bounds()));
+        // One way at a time: the box and the points in it, each as where it begins and how wide it is.
+        let one = |(box_from, box_wide): (f32, f32), (from, wide): (f32, f32), by: f32, fixed: f32| {
+            if wide < 1e-3 || box_wide < 1e-3 {
+                return (1.0, fixed);
+            }
+            let points = (box_wide * by.abs() - (box_wide - wide)).max(wide * 0.01);
+            (points.copysign(by) / wide, from + (fixed - box_from) / box_wide * wide)
+        };
+        let (x, at_x) = one((whole.min.x, whole.width()), (paths.min.x, paths.width()), by.x, fixed.x);
+        let (y, at_y) = one((whole.min.y, whole.height()), (paths.min.y, paths.height()), by.y, fixed.y);
+        let most = if whole.width() > whole.height() { x.abs() } else { y.abs() };
+        let by = if keep { Vec2::new(most.copysign(x), most.copysign(y)) } else { Vec2::new(x, y) };
+        (by, Vec2::new(at_x, at_y))
     }
     /// The same shapes, taking where they've been moved to as where they are.
     pub fn put_down(mut self) -> Picked {
@@ -38,7 +61,7 @@ impl Picked {
     }
     /// The shapes where they are now.
     pub fn moved(&self) -> impl Iterator<Item = Shape> {
-        self.shapes.iter().filter_map(|n| self.from.shapes().get(*n)).map(|s| s.transformed(&self.by))
+        self.shapes.iter().filter_map(|n| self.from.shapes().get(*n)).map(|s| s.moved(&self.by))
     }
     pub fn command(&self, change: Change) -> Command {
         Command::ChangeShapes { layer: self.layer, frame: self.frame, from: self.from.clone(), shapes: self.shapes.clone(), change }
@@ -215,11 +238,106 @@ impl App {
         if self.trying.is_none() && self.shaping.is_some_and(|id| !self.selection.is_empty() || !there(id)) {
             self.shaping = None;
         }
-        let Some(p) = &self.picked else { return };
         // While they're being dragged the drawing keeps changing.
-        if self.trying.is_none() && (p.frame != self.frame() || self.drawing_on(p.layer).is_none_or(|d| d.id != p.now)) {
-            self.picked = None;
+        if self.picked.is_none() || self.trying.is_some() {
+            return;
         }
+        let stale = |p: &Picked| p.frame != self.frame() || self.drawing_on(p.layer).is_none_or(|d| d.id != p.now);
+        let gone = |id: &Id| self.timeline().item(*id).is_none_or(|(_, i)| !i.contains(self.playhead));
+        if self.picks().any(stale) || self.picked.iter().flat_map(|p| &p.items).any(gone) {
+            let (mut picks, mut items) = (self.picks().cloned().collect::<Vec<_>>(), self.picked_items());
+            picks.retain(|p| !stale(p));
+            items.retain(|id| !gone(id));
+            self.set_picks(picks, items);
+        }
+    }
+
+    // ----- things on several layers ---------------------------------------------------------------
+
+    /// What's picked on each layer. The first is the one that's worked on, where it can only be one.
+    pub(crate) fn picks(&self) -> impl Iterator<Item = &Picked> {
+        self.picked.iter().flat_map(|p| std::iter::once(p).chain(&p.others))
+    }
+    /// The whole items selected on the stage, with or without shapes.
+    pub(crate) fn picked_items(&self) -> Vec<Id> {
+        self.picked.as_ref().map_or_else(|| self.selection.clone(), |p| p.items.clone())
+    }
+    fn set_picks(&mut self, picks: Vec<Picked>, items: Vec<Id>) {
+        let mut picks = picks.into_iter().filter(|p| !p.shapes.is_empty()).map(|p| Picked { others: Vec::new(), items: Vec::new(), ..p });
+        let first = picks.next();
+        self.selection = if first.is_none() { items.clone() } else { Vec::new() };
+        self.picked = first.map(|p| Picked { others: picks.collect(), items, ..p });
+    }
+    /// Whether shapes are selected along with something on another layer.
+    pub(crate) fn picked_several(&self) -> bool {
+        self.picked.as_ref().is_some_and(|p| !p.others.is_empty() || !p.items.is_empty())
+    }
+    /// For what only works on one layer. It says so if there are more.
+    pub(crate) fn on_several_layers(&mut self) -> bool {
+        let several = self.picked_several();
+        if several {
+            self.say("That only works on one layer at a time. Things on several layers can be moved, recolored and deleted together.");
+        }
+        several
+    }
+    /// Selects one more whole item, or none if it already is.
+    pub(crate) fn add_item(&mut self, id: Id) {
+        let items = self.picked.as_mut().map_or(&mut self.selection, |p| &mut p.items);
+        if !items.contains(&id) {
+            items.push(id);
+        }
+    }
+    pub(crate) fn drop_item(&mut self, id: Id) {
+        self.selection.retain(|i| *i != id);
+        if let Some(p) = &mut self.picked {
+            p.items.retain(|i| *i != id);
+        }
+    }
+
+    /// Which of the shapes picked on one layer is at a place, wherever they've been moved to.
+    fn shape_of(&self, p: &Picked, at: Vec2, reach: f32) -> Option<usize> {
+        let lies = self.drawing_lies(p.layer);
+        let back = lies.mul(&p.by).inverse()?;
+        art::hit(p.from.shapes(), back.apply(at), reach / lies.mean_scale().max(1e-3))
+    }
+    pub(crate) fn on_picked(&self, at: Vec2, reach: f32) -> bool {
+        self.picks().any(|p| self.shape_of(p, at, reach).is_some_and(|n| p.shapes.contains(&n)))
+    }
+    /// Takes the shape under the pointer out of those picked.
+    pub(crate) fn unpick(&mut self, at: Vec2, reach: f32) {
+        let mut picks: Vec<Picked> = self.picks().cloned().collect();
+        let on = |p: &Picked| self.shape_of(p, at, reach).filter(|n| p.shapes.contains(n));
+        let Some((p, n)) = picks.iter_mut().find_map(|p| on(p).map(|n| (p, n))) else { return };
+        let whole = groups::unit(p.from.shapes(), n, self.opened_on(p.layer));
+        p.shapes.retain(|s| !whole.contains(s));
+        self.set_picks(picks, self.picked_items());
+    }
+    /// Adds a shape to what's selected, on whichever layer it is, or takes it out.
+    pub(crate) fn pick_more(&mut self, layer: Id, drawing: &Arc<Drawing>, shape: usize, at: Vec2, reach: f32) {
+        let open = self.opened_on(layer).to_vec();
+        let whole = self.whole(layer, drawing, shape);
+        // Going out of a group starts again on its layer.
+        let same = self.opened.1 == open;
+        let (mut picks, items) = (self.picks().cloned().collect::<Vec<_>>(), self.picked_items());
+        let old = picks.iter().position(|p| p.layer == layer).map(|n| picks.remove(n)).filter(|p| same && p.now == drawing.id);
+        self.pick(layer, drawing.clone(), whole);
+        let Some(mut new) = self.picked.take() else { return self.set_picks(picks, items) };
+        if let Some(old) = old {
+            // Where they've been moved to, which may be over something else.
+            let old = old.put_down();
+            if let Some(n) = self.shape_of(&old, at, reach) {
+                let whole = groups::unit(old.from.shapes(), n, &open);
+                let mut shapes = old.shapes.clone();
+                if shapes.contains(&n) {
+                    shapes.retain(|s| !whole.contains(s));
+                } else {
+                    shapes.extend(whole.into_iter().filter(|s| !old.shapes.contains(s)));
+                }
+                new = Picked { shapes, ..old };
+            }
+        }
+        picks.insert(0, new);
+        self.set_picks(picks, items);
     }
 
     pub(crate) fn pick(&mut self, layer: Id, from: Arc<Drawing>, shapes: Vec<usize>) {
@@ -234,39 +352,92 @@ impl App {
         if !shapes.is_empty() {
             self.shaping = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead)).filter(|i| i.tween.is_some()).map(|i| i.id);
         }
-        self.picked = (!shapes.is_empty()).then(|| Picked { layer, frame: self.frame(), from, shapes, by: Affine::IDENTITY, now: now.id });
+        self.picked = (!shapes.is_empty()).then(|| Picked { layer, frame: self.frame(), from, shapes, by: Affine::IDENTITY, now: now.id, others: Vec::new(), items: Vec::new() });
     }
 
     /// Shows what a change to the picked shapes would do, without making it yet.
     pub(crate) fn try_picked(&mut self, change: Change) {
-        let Some(p) = self.picked.take() else { return };
-        let p = if matches!(change, Change::Move(_)) { p } else { p.put_down() };
-        self.try_out(p.command(change));
-        self.picked = Some(p);
+        let (picks, items) = self.ready_for(&change);
+        self.try_together(changes(&picks, &change));
+        self.set_picks(picks, items);
+    }
+    /// What's picked, taking where it's been moved to as where it is.
+    fn ready_for(&self, change: &Change) -> (Vec<Picked>, Vec<Id>) {
+        let down = |p: &Picked| if matches!(change, Change::Move(_)) { p.clone() } else { p.clone().put_down() };
+        (self.picks().map(down).collect(), self.picked_items())
+    }
+    pub(crate) fn try_together(&mut self, mut all: Vec<Command>) {
+        match all.len() {
+            0 => self.trying = None,
+            1 => self.try_out(all.remove(0)),
+            _ => self.try_out(Command::Together(all)),
+        }
+    }
+    /// The change to the picked shapes that's being shown.
+    pub(crate) fn trying_change(&self) -> Option<&Change> {
+        let of = |c: &'_ Command| matches!(c, Command::ChangeShapes { .. });
+        let command = match &self.trying.as_ref()?.0 {
+            Command::Together(all) => all.iter().find(|c| of(c))?,
+            one => one,
+        };
+        if let Command::ChangeShapes { change, .. } = command { Some(change) } else { None }
     }
 
     /// Changes the picked shapes. Moves are remembered, so a later one starts from the original.
     pub(crate) fn change_picked(&mut self, change: Change) {
-        let Some(mut p) = self.picked.take() else { return };
-        let (moved, deleted) = (matches!(change, Change::Move(_)), matches!(change, Change::Delete));
-        if let Change::Move(by) = &change {
-            p.by = *by;
-        } else {
-            p = p.put_down();
+        let (picks, items) = self.ready_for(&change);
+        let mut commands = changes(&picks, &change);
+        // Whole items only take part in being moved, which comes with its own commands, and deleted.
+        if matches!(change, Change::Delete) && !items.is_empty() {
+            commands.push(Command::Empty(items.clone()));
         }
-        let Some(done) = self.run_for(&p.command(change)) else { return };
-        let Some(now) = self.drawing_on(p.layer).filter(|_| !deleted) else { return };
-        if !moved {
-            (p.from, p.shapes) = (now.clone(), done.shapes);
+        self.set_picks(picks, items);
+        self.change_together(commands);
+    }
+
+    /// Makes changes to the picked shapes and what's selected with them, as one step.
+    pub(crate) fn change_together(&mut self, mut commands: Vec<Command>) {
+        let (mut picks, items) = (self.picks().cloned().collect::<Vec<_>>(), self.picked_items());
+        let mut deleted = false;
+        for c in &commands {
+            let Command::ChangeShapes { layer, change, from, shapes, .. } = c else { continue };
+            let Some(p) = picks.iter_mut().find(|p| p.layer == *layer) else { continue };
+            match change {
+                Change::Move(by) => p.by = *by,
+                Change::Delete => deleted = true,
+                // Where they end up in the new drawing.
+                _ => {
+                    (p.from, p.shapes, p.by) = (from.clone(), shapes.clone(), Affine::IDENTITY);
+                    p.shapes = c.apply(self.editor.project()).map(|d| d.shapes).unwrap_or_default();
+                }
+            }
         }
-        p.now = now.id;
-        self.picked = Some(p);
+        let changed: Vec<(Id, bool)> = commands.iter().filter_map(|c| if let Command::ChangeShapes { layer, change, .. } = c { Some((*layer, matches!(change, Change::Move(_)))) } else { None }).collect();
+        let command = match commands.len() {
+            0 => return,
+            1 => commands.remove(0),
+            _ => Command::Together(commands),
+        };
+        if self.run_for(&command).is_none() || deleted {
+            return if deleted { (self.picked, self.selection) = (None, Vec::new()) } else { self.picked = None };
+        }
+        for (layer, moved) in changed {
+            let (Some(now), Some(p)) = (self.drawing_on(layer), picks.iter_mut().find(|p| p.layer == layer)) else { continue };
+            if !moved {
+                p.from = now.clone();
+            }
+            p.now = now.id;
+        }
+        self.set_picks(picks, items);
     }
 
     /// The box around whatever is selected on the stage.
     pub(crate) fn selection_frame(&self) -> Option<Frame> {
+        if self.picked_several() {
+            return None;
+        }
         if let Some(p) = &self.picked {
-            let rect = p.bounds();
+            let rect = p.bounds(&p.by);
             return (rect.width() + rect.height() > 0.0).then_some(Frame { rect, at: self.drawing_lies(p.layer).mul(&p.by) });
         }
         let [one] = self.selection.as_slice() else { return None };
@@ -277,7 +448,10 @@ impl App {
         let p = self.project();
         let timeline = self.timeline();
         let (n, item) = timeline.item(id)?;
-        item.motion().filter(|_| item.contains(self.playhead) && !timeline.layers[n].hidden)?;
+        let moves = item.motion().is_some() || self.is_loose_pixels(item);
+        if !moves || !item.contains(self.playhead) || timeline.layers[n].hidden {
+            return None;
+        }
         let now = p.rate.frames(self.frame());
         let t = now - item.start;
         let rect = match &item.kind {
@@ -302,12 +476,6 @@ impl App {
         is_clip && self.instance_frame(id).is_some_and(|f| corners.into_iter().all(|c| inside(&f, c)))
     }
 
-    /// The places of the selected items at the playhead.
-    pub(crate) fn selected_places(&self) -> Vec<(Id, Place)> {
-        let now = self.project().rate.frames(self.frame());
-        self.selected().filter_map(|i| Some((i.id, i.motion().filter(|_| i.contains(now))?.place_at(now - i.start)))).collect()
-    }
-
     /// The topmost thing at a place on the timeline being edited.
     pub(crate) fn under(&self, at: Vec2, reach: f32) -> Option<Under> {
         let picture = self.shown_now();
@@ -319,9 +487,10 @@ impl App {
             let layer = timeline.layers[n].id;
             let open = self.opened_on(layer);
             let hit = groups::hit(p.drawing.shapes(), local, reach, open);
-            if item.motion().is_some() && self.shaping != Some(item.id) {
+            let painted = p.drawing.pixels().is_some_and(|p| p.color_at(local).is_some());
+            if (item.motion().is_some() && self.shaping != Some(item.id)) || p.drawing.pixels().is_some() {
                 let title = item.title().is_some_and(|t| t.bounds().contains(local));
-                if hit.is_some() || title || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
+                if hit.is_some() || title || painted || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
                     return Some(Under::Item(item.id));
                 }
                 continue;
@@ -340,28 +509,38 @@ impl App {
         None
     }
 
-    /// Picks what a selection box covers, cutting any shapes that cross it.
-    pub(crate) fn pick_box(&mut self, area: Rect) {
+    /// Picks what a selection box or a lasso covers, cutting any shapes that cross it. The current
+    /// layer goes first. If nothing there is inside, it's whole items on any layer, or else the shapes
+    /// on the topmost layer that has some.
+    pub(crate) fn pick_inside(&mut self, along: &geom::Path) {
         self.picked = None;
         self.selection.clear();
-        if area.is_empty() {
+        if along.bounds().is_empty() || self.pick_shapes_inside(self.layer, along) {
             return;
         }
-        let whole = self.moves_whole(self.layer);
-        let within = geom::Path::rect(area.min.x, area.min.y, area.width(), area.height()).transformed(&self.drawing_from(self.layer));
-        if let Some(d) = self.drawing_on(self.layer).filter(|_| !whole && self.timeline().layer(self.layer).is_some_and(|l| !l.hidden))
-            && let Some((shapes, inside)) = art::cut(d.shapes(), &within, self.opened())
-            && !inside.is_empty()
-        {
-            return self.pick(self.layer, Arc::new(Drawing::new(shapes)), inside);
-        }
+        let touched = |f: Frame| {
+            let its = geom::Path::rect(f.rect.min.x, f.rect.min.y, f.rect.width(), f.rect.height()).transformed(&f.at);
+            geom::planar::intersect(&its, art::RULE, along).is_none_or(|both| !both.is_empty())
+        };
         let timeline = self.timeline().clone();
         let showing = timeline.layers.iter().filter(|l| !l.hidden).filter_map(|l| l.item_at(self.playhead));
         self.selection = showing
             .filter(|i| !self.is_backdrop(i.id))
-            .filter(|i| self.instance_frame(i.id).is_some_and(|f| !f.rect.transformed(&f.at).intersect(&area).is_empty()))
+            .filter(|i| self.instance_frame(i.id).is_some_and(touched))
             .map(|i| i.id)
             .collect();
+        if self.selection.is_empty() {
+            let _ = timeline.layers.iter().any(|l| self.pick_shapes_inside(l.id, along));
+        }
+    }
+    /// `false` if none of the shapes on a layer are inside.
+    fn pick_shapes_inside(&mut self, layer: Id, along: &geom::Path) -> bool {
+        let shows = self.timeline().layer(layer).is_some_and(|l| !l.hidden) && !self.moves_whole(layer);
+        let Some(d) = self.drawing_on(layer).filter(|_| shows) else { return false };
+        let within = along.transformed(&self.drawing_from(layer));
+        let Some((shapes, inside)) = art::cut(d.shapes(), &within, self.opened_on(layer)).filter(|c| !c.1.is_empty()) else { return false };
+        self.pick(layer, Arc::new(Drawing::new(shapes)), inside);
+        true
     }
 
     /// The shape at a place, and the layer and drawing it's in. Its edges count too.
@@ -376,6 +555,18 @@ impl App {
             }
         }
     }
+}
+
+/// A change to everything that's picked and can have it.
+fn changes(picks: &[Picked], change: &Change) -> Vec<Command> {
+    let can = |s: &Shape| match change {
+        Change::Paint { lines, .. } | Change::Regrade { lines, .. } => s.width.is_some() == *lines,
+        Change::Width(_) | Change::Fill => s.width.is_some(),
+        _ => true,
+    };
+    // One alone still says why if it can't.
+    let some = |p: &&Picked| picks.len() == 1 || p.shapes.iter().filter_map(|n| p.from.shapes().get(*n)).any(can);
+    picks.iter().filter(some).map(|p| p.command(change.clone())).collect()
 }
 
 pub fn screen(p: Vec2) -> Pos2 {

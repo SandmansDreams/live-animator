@@ -120,6 +120,28 @@ fn shapes_can_be_selected_moved_and_deleted() {
 }
 
 #[test]
+fn a_resized_line_stays_as_thick_as_it_was() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::L);
+    w.state_mut().set(engine::settings::LINE, engine::settings::Value::Number(20));
+    drag_stage(&mut w, (500.0, 300.0), (700.0, 500.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 600.0, 400.0);
+    // By its bottom right corner, which is half the line's thickness out from its end. Twice, as the
+    // second time starts from where the first one left it.
+    for (from, to) in [((710.0, 510.0), (1010.0, 810.0)), ((1010.0, 810.0), (810.0, 710.0))] {
+        drag_stage(&mut w, from, to, Modifiers::NONE);
+        let d = w.state().project().drawings().next().unwrap().clone();
+        let [line] = d.shapes() else { panic!("there should be one line") };
+        assert_eq!(line.width, Some(20.0));
+        let b = line.bounds();
+        assert!((b.min.x - 490.0).abs() < 3.0 && (b.min.y - 290.0).abs() < 3.0 && (b.max.x - to.0).abs() < 4.0 && (b.max.y - to.1).abs() < 4.0, "{b:?}");
+    }
+    picture(&mut w, "line-resized");
+}
+
+#[test]
 fn the_selection_can_be_scaled_and_turned() {
     let dir = folder();
     let mut w = window(&dir, "dark");
@@ -190,7 +212,7 @@ fn edges_and_corners_can_be_pulled() {
 fn lines_ovals_the_bucket_and_the_eyedropper() {
     let dir = folder();
     let mut w = window(&dir, "light");
-    key(&mut w, Modifiers::SHIFT, Key::L);
+    plain(&mut w, Key::L);
     for (a, b) in [((600.0, 300.0), (900.0, 300.0)), ((900.0, 300.0), (900.0, 600.0)), ((900.0, 600.0), (600.0, 600.0)), ((600.0, 600.0), (600.0, 306.0))] {
         drag_stage(&mut w, a, b, Modifiers::NONE);
     }
@@ -392,7 +414,7 @@ fn copies_can_be_pasted_on_another_frame() {
 fn alt_snaps_the_ends_of_a_line() {
     let dir = folder();
     let mut w = window(&dir, "dark");
-    key(&mut w, Modifiers::SHIFT, Key::L);
+    plain(&mut w, Key::L);
     drag_stage(&mut w, (300.0, 300.0), (900.0, 300.0), Modifiers::NONE);
     // On another layer, from near a corner to near the middle of the line.
     key(&mut w, CMD, Key::L);
@@ -421,7 +443,7 @@ fn alt_snaps_the_ends_of_a_line() {
 fn a_dragged_corner_joins_what_its_near() {
     let dir = folder();
     let mut w = window(&dir, "dark");
-    key(&mut w, Modifiers::SHIFT, Key::L);
+    plain(&mut w, Key::L);
     for (a, b) in [((300.0, 300.0), (600.0, 300.0)), ((900.0, 200.0), (900.0, 700.0)), ((300.0, 700.0), (600.0, 800.0))] {
         drag_stage(&mut w, a, b, Modifiers::NONE);
     }
@@ -755,7 +777,7 @@ fn the_pointer_shows_how_big_whats_drawn_will_be() {
     assert!((b.height() - size).abs() < 2.0, "{} for {size}", b.height());
 
     // Lines have a size of their own, which the same keys change.
-    w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+    w.key_press(Key::L);
     w.run_steps(3);
     assert_eq!(w.state().tool, Tool::Line);
     for _ in 0..30 {
@@ -776,7 +798,7 @@ fn double_clicking_takes_everything_joined_and_lines_become_fills() {
     let dir = folder();
     let mut w = window(&dir, "dark");
     let line = |w: &mut Window, a: (f32, f32), b: (f32, f32)| {
-        w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+        w.key_press(Key::L);
         w.run_steps(3);
         drag_stage(w, a, b, Modifiers::NONE);
     };
@@ -819,7 +841,7 @@ fn double_clicking_a_fill_takes_its_neighbors_and_outlines() {
     let mut w = window(&dir, "dark");
     plain(&mut w, Key::R);
     drag_stage(&mut w, (600.0, 300.0), (1000.0, 700.0), Modifiers::NONE);
-    w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+    w.key_press(Key::L);
     w.run_steps(3);
     drag_stage(&mut w, (800.0, 200.0), (800.0, 800.0), Modifiers::NONE);
     plain(&mut w, Key::V);
@@ -828,4 +850,78 @@ fn double_clicking_a_fill_takes_its_neighbors_and_outlines() {
     // Both halves went, and left nothing behind.
     assert_eq!((at(&w, 650.0, 500.0), at(&w, 700.0, 300.0)), (None, None));
     assert_eq!((at(&w, 900.0, 500.0), at(&w, 1150.0, 500.0)), (orange(), orange()));
+}
+
+/// Types into the box with this name one key at a time, and says what's in it after each. Where a
+/// slider has the same name, the box is after it.
+fn type_into(w: &mut Window, name: &str, text: &str) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    let at = w.query_all_by_label(name).map(|n| n.rect()).next_back().unwrap().center();
+    click(w, at);
+    text.chars()
+        .map(|c| {
+            w.input_mut().events.push(Event::Text(c.to_string()));
+            w.run_steps(3);
+            w.query_all_by_label(name).next_back().unwrap().accesskit_node().value().unwrap_or_default()
+        })
+        .collect()
+}
+fn line_width(w: &Window) -> f32 {
+    w.state().project().drawings().next().unwrap().shapes()[0].width.unwrap()
+}
+
+#[test]
+fn numbers_can_be_typed_without_being_overwritten() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::L);
+    // For the next line.
+    assert_eq!(type_into(&mut w, "Line width", "12.5"), ["1", "12", "12.", "12.5"]);
+    plain(&mut w, Key::Enter);
+    drag_stage(&mut w, (500.0, 300.0), (900.0, 300.0), Modifiers::NONE);
+    assert_eq!(line_width(&w), 12.5);
+    // For one that's selected.
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 700.0, 300.0);
+    picture(&mut w, "line-width");
+    assert_eq!(type_into(&mut w, "Line width", "34.5"), ["3", "34", "34.", "34.5"]);
+    plain(&mut w, Key::Enter);
+    assert_eq!((line_width(&w), w.state().editor.can_undo()), (34.5, Some("Change Line Width")));
+    // Clicking somewhere else keeps what was typed too.
+    type_into(&mut w, "Line width", "50");
+    click_stage(&mut w, 200.0, 900.0);
+    assert_eq!(line_width(&w), 50.0);
+    // And the ones that turn it into another unit.
+    click_stage(&mut w, 700.0, 300.0);
+    plain(&mut w, Key::F8);
+    for (name, typed) in [("Width", "129.7"), ("Height", "57.3"), ("Turn", "33.3"), ("X", "701.9"), ("Speed", "114.7")] {
+        let all: Vec<String> = (1..=typed.len()).map(|n| typed[..n].to_owned()).collect();
+        assert_eq!(type_into(&mut w, name, typed), all, "{name}");
+        plain(&mut w, Key::Enter);
+    }
+}
+
+#[test]
+fn the_line_width_slider_goes_by_whole_pixels_or_smoothly_with_option() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::L);
+    drag_stage(&mut w, (500.0, 300.0), (900.0, 300.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 700.0, 300.0);
+    let slider = w.query_all_by_label("Line width").map(|n| n.rect()).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
+    let mut widths = |held: Modifiers| {
+        let mut all = Vec::new();
+        for part in [0.3, 0.41, 0.47, 0.56] {
+            let at = slider.left_center() + vec2(slider.width() * part, 0.0);
+            press(&mut w, slider.left_center() + vec2(slider.width() * 0.2, 0.0), at, held);
+            button(&mut w, at, false, held);
+            w.run_steps(2);
+            all.push(line_width(&w));
+        }
+        all
+    };
+    let (snapped, smooth) = (widths(Modifiers::NONE), widths(Modifiers::ALT));
+    assert!(snapped.iter().all(|w| w.fract() == 0.0) && snapped.is_sorted() && snapped[3] > snapped[0], "{snapped:?}");
+    assert!(smooth.iter().any(|w| w.fract() != 0.0) && smooth.iter().zip(&snapped).all(|(a, b)| (a - b).abs() <= 0.51), "{smooth:?} {snapped:?}");
 }

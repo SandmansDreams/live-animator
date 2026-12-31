@@ -1,12 +1,13 @@
 //! Turns a [`Picture`] into pixels with Vello. Never changes the project.
 
 mod effects;
+mod pixels;
 pub mod studio;
 mod video;
 
 use engine::palette::color_of;
 use effects::{Effects, needs_pixels, reach};
-use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Placed, Still, Swatch, Tick, Tone};
+use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Pixels, Placed, Still, Swatch, Tick, Tone};
 pub use filmcraft_frame::VideoFrame;
 use geom::PathCmd;
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ pub struct Painter {
     held: usize,
     palette: Arc<Vec<Swatch>>,
     pictures: video::Pictures,
+    sheets: pixels::Sheets,
     effects: Effects,
 }
 
@@ -72,6 +74,8 @@ struct Canvas<'a> {
     to_pixels: geom::Affine,
     size: (u32, u32),
     gpu: &'a Gpu<'a>,
+    /// The stage as it's worked on, which can be zoomed in to see every pixel.
+    zoomed: bool,
     /// Without the effects that need pixels.
     plain: bool,
     /// What the tints around this do to its colors.
@@ -97,7 +101,7 @@ impl Painter {
         // Only the smoothing that's used. The other kinds take a while to get ready on Windows.
         let options = RendererOptions { antialiasing_support: AaSupport::area_only(), ..RendererOptions::default() };
         let renderer = Renderer::new(device, options).map_err(|e| e.to_string())?;
-        Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device), effects: Effects::new(device) })
+        Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device), sheets: pixels::Sheets::new(device), effects: Effects::new(device) })
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Picture, view: &View, find: Find) -> Result<(), String> {
@@ -107,6 +111,7 @@ impl Painter {
             self.target = Some(Target::new(device, width, height));
         }
         self.pictures.begin(&mut self.renderer);
+        self.sheets.begin(&mut self.renderer);
         self.effects.begin(&mut self.renderer);
         self.build(picture, &View { size: (width, height), ..*view }, &Gpu { device, queue, find })?;
         let Some(target) = &self.target else { return Ok(()) };
@@ -124,7 +129,7 @@ impl Painter {
         }
         let mut scene = std::mem::take(&mut self.scene);
         scene.reset();
-        let on = Canvas { picture, to_pixels: view.to_pixels, size: view.size, gpu, plain: false, tone: Tone::SAME };
+        let on = Canvas { picture, to_pixels: view.to_pixels, size: view.size, gpu, zoomed: view.around.is_some(), plain: false, tone: Tone::SAME };
         let (to_pixels, stage) = (affine(&view.to_pixels), on.stage());
         scene.fill(Fill::NonZero, to_pixels, color(picture.background), None, &stage);
         let whole = picture.groups.iter().take_while(|g| g.background).count();
@@ -260,6 +265,9 @@ impl Painter {
         if let Some(still) = p.drawing.still() {
             self.still(scene, still, at, on.gpu);
         }
+        if let Some(pixels) = p.drawing.pixels() {
+            self.painted(scene, pixels, p, on);
+        }
         if !p.drawing.shapes().is_empty() || p.cut.is_some() {
             // The eraser only rubs out what's drawn, and not the picture underneath.
             let own_layer = p.cut.is_some() && p.drawing.still().is_some();
@@ -308,6 +316,29 @@ impl Painter {
         scene.draw_image(&ImageBrush::new(image).with_quality(ImageQuality::Medium), at * fit);
     }
 
+    fn painted(&mut self, scene: &mut Scene, pixels: &Pixels, p: &Placed, on: &Canvas) {
+        let at = on.to_pixels.mul(&p.at).mul(&pixels.place);
+        let (device, queue) = (on.gpu.device, on.gpu.queue);
+        let Some(sheet) = self.sheets.sheet(device, queue, &mut self.renderer, p.drawing.id, pixels, &at, on.size, p.live) else { return };
+        let everything = &on.everything();
+        if p.tint.is_some() {
+            scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, Affine::IDENTITY, everything);
+        }
+        // Zooming in shows the pixels there are. What's been made bigger itself is smoothed, as it is in
+        // an export, unless all of it has hard edges.
+        let as_painted = on.zoomed && pixels::enlarged(&p.at.mul(&pixels.place)) < 1.01;
+        let blocky = pixels::enlarged(&at) > 1.0 && (pixels.crisp || as_painted);
+        let quality = if blocky { ImageQuality::Low } else { ImageQuality::Medium };
+        scene.draw_image(&ImageBrush::new(sheet.image).with_quality(quality), affine(&at.mul(&sheet.place)));
+        if let Some(tint) = p.tint {
+            // The color goes only where there's paint.
+            scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::SrcAtop), 1.0, Affine::IDENTITY, everything);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color(tint), None, everything);
+            scene.pop_layer();
+            scene.pop_layer();
+        }
+    }
+
     /// What was last drawn.
     pub fn view(&self) -> Option<&wgpu::TextureView> {
         self.target.as_ref().map(|t| &t.view)
@@ -336,7 +367,7 @@ impl Target {
 /// only mix colors with each other, so it doesn't matter which of the two happens first.
 fn tones_paint(picture: &Picture, (from, to): (usize, usize), inner: &[Group]) -> bool {
     let mixes = |g: &Group| matches!(g.look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Blur { .. } | Look::Tone(_) | Look::Masked { .. });
-    picture.drawings[from..to].iter().all(|p| p.drawing.still().is_none()) && inner.iter().all(mixes)
+    picture.drawings[from..to].iter().all(|p| p.drawing.still().is_none() && p.drawing.pixels().is_none()) && inner.iter().all(mixes)
 }
 
 fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>, tone: &Tone, rule: Fill) -> Scene {

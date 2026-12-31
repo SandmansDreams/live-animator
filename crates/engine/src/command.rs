@@ -11,6 +11,7 @@ use crate::masks::{self, Masking};
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
+use crate::pixels::Pixels;
 use crate::gradient::Gradient;
 use crate::project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
 use crate::scene::{Bend, Ease, Instance, Key, Motion, Place, Scene};
@@ -27,8 +28,19 @@ pub enum Edge {
     End,
 }
 
+/// Where new pixels came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brushed {
+    Painted,
+    Erased,
+    Filled,
+    Moved,
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Several changes as one step, each made to what the one before it left.
+    Together(Vec<Command>),
     /// Goes just above or below another layer, or on top of them all.
     AddLayer { beside: Option<Id>, below: bool, guide: bool },
     DeleteLayer(Id),
@@ -113,6 +125,8 @@ pub enum Command {
     Draw { layer: Id, frame: i64, hold: i64, shapes: Vec<Shape> },
     /// Here and below, `inside` is the shape group that's being worked in, as all the groups on the way to it.
     Erase { layer: Id, frame: i64, along: Path, inside: Vec<Id> },
+    /// Puts new pixels in place of the ones showing at `frame`, making a cel if there's none.
+    Paint { layer: Id, frame: i64, hold: i64, pixels: Pixels, how: Brushed },
     /// The paint bucket. Crosses openings up to `gap` wide.
     Fill { layer: Id, frame: i64, at: Vec2, paint: Paint, gap: f32, inside: Vec<Id> },
     /// Changes some shapes of a drawing. `from` can be an earlier version of it, so shapes
@@ -253,6 +267,7 @@ impl Command {
             Command::MoveItems { .. } => "Move",
             Command::ResizeItem { .. } => "Change Length",
             Command::Extend { .. } | Command::ExtendTo { .. } => "Extend",
+            Command::Together(all) => all.first().map_or("Change", |c| c.name()),
             Command::Stretch { .. } | Command::SetSpeed { .. } => "Change Speed",
             Command::Split { .. } => "Split",
             Command::Link(_) => "Link",
@@ -281,7 +296,10 @@ impl Command {
             Command::RenameGroup { .. } => "Rename Group",
             Command::Draw { .. } => "Draw",
             Command::Erase { .. } => "Erase",
-            Command::Fill { .. } => "Fill",
+            Command::Fill { .. } | Command::Paint { how: Brushed::Filled, .. } => "Fill",
+            Command::Paint { how: Brushed::Painted, .. } => "Paint",
+            Command::Paint { how: Brushed::Erased, .. } => "Erase",
+            Command::Paint { how: Brushed::Moved, .. } => "Move",
             Command::ChangeShapes { change, .. } => match change {
                 Change::Move(_) => "Move",
                 Change::Paint { .. } => "Change Color",
@@ -334,7 +352,7 @@ impl Command {
         if can_draw(layer, rate, *frame)? {
             items.push(cel_in_space(layer, rate, *frame, *hold, None)?);
         }
-        let d = drawing_mut(layer, rate, *frame)?;
+        let d = shapes_mut(layer, rate, *frame)?;
         *d = Arc::new(d.with(art::lay(d.shapes(), shapes)));
         Ok(Done { project: p, items, frame: None, shapes: Vec::new(), layer: None })
     }
@@ -369,6 +387,7 @@ impl Command {
             | Command::NewCel { layer, .. }
             | Command::Draw { layer, .. }
             | Command::Erase { layer, .. }
+            | Command::Paint { layer, .. }
             | Command::Fill { layer, .. }
             | Command::ChangeShapes { layer, .. }
             | Command::Reshape { layer, .. }
@@ -407,6 +426,11 @@ impl Command {
     }
 
     pub fn apply(&self, project: &Project) -> Outcome {
+        if let Command::Together(all) = self {
+            let nothing = Done { project: project.clone(), items: Vec::new(), frame: None, shapes: Vec::new(), layer: None };
+            // Which items and shapes changed only means something for one change at a time.
+            return all.iter().try_fold(nothing, |done, c| Ok(Done { project: c.apply(&done.project)?.project, ..done }));
+        }
         let mut p = project.clone();
         let rate = p.rate;
         let home = match self.subject() {
@@ -675,7 +699,7 @@ impl Command {
                 if can_draw(layer, rate, *frame)? {
                     cel_in_space(layer, rate, *frame, *hold, None)?;
                 }
-                let d = drawing_mut(layer, rate, *frame)?;
+                let d = shapes_mut(layer, rate, *frame)?;
                 let (all, new) = art::add(d.shapes(), shapes);
                 *d = Arc::new(d.with(all));
                 done.shapes = new;
@@ -683,11 +707,27 @@ impl Command {
             Command::Erase { layer, frame, along, inside } => {
                 let layer = layer_mut(t, *layer)?;
                 if !can_draw(layer, rate, *frame)? {
-                    let d = drawing_mut(layer, rate, *frame)?;
+                    let d = shapes_mut(layer, rate, *frame)?;
                     let left = art::erase(d.shapes(), along, inside)?;
                     if left != d.shapes() {
                         *d = Arc::new(d.with(left));
                     }
+                }
+            }
+            Command::Paint { layer, frame, hold, pixels, how } => {
+                let layer = layer_mut(t, *layer)?;
+                if can_draw(layer, rate, *frame)? {
+                    if *how != Brushed::Painted && *how != Brushed::Filled {
+                        return Ok(());
+                    }
+                    cel_in_space(layer, rate, *frame, *hold, None)?;
+                }
+                let d = drawing_mut(layer, rate, *frame)?;
+                if d.pixels().is_none() && !d.is_empty() {
+                    return Err(Refused("This drawing is made of shapes. Use the Brush on it, or start a new cel for pixels."));
+                }
+                if d.pixels() != Some(pixels) {
+                    *d = Arc::new(Drawing::of_pixels(pixels.clone()));
                 }
             }
             Command::Fill { layer, frame, at, paint, gap, inside } => {
@@ -695,7 +735,7 @@ impl Command {
                 if can_draw(layer, rate, *frame)? {
                     return Err(EMPTY);
                 }
-                let d = drawing_mut(layer, rate, *frame)?;
+                let d = shapes_mut(layer, rate, *frame)?;
                 *d = Arc::new(d.with(art::fill(d.shapes(), *at, paint, *gap, inside)?));
             }
             Command::ChangeShapes { layer, frame, from, shapes, change } => {
@@ -714,7 +754,7 @@ impl Command {
                     Change::Group(_) | Change::Ungroup(_) => Vec::new(),
                     Change::Delete => Vec::new(),
                     Change::Move(by) if !by.is_finite() || by.determinant().abs() < 1e-6 => return Err(Refused("That would leave nothing to see.")),
-                    Change::Move(by) => picked.map(|s| s.transformed(by)).collect(),
+                    Change::Move(by) => picked.map(|s| s.moved(by)).collect(),
                     Change::Paint { paint, lines } => {
                         let changed = |s: Shape| match (paint, &s.paint) {
                             _ if s.width.is_some() != *lines => s,
@@ -1022,6 +1062,15 @@ fn drawing_mut(layer: &mut Layer, rate: Rate, frame: i64) -> Result<&mut Arc<Dra
         Kind::Clip(_) => Err(CLIP_HERE),
         Kind::Title(_) => Err(TITLE_HERE),
     }
+}
+
+/// The same, if it can have shapes in it.
+fn shapes_mut(layer: &mut Layer, rate: Rate, frame: i64) -> Result<&mut Arc<Drawing>, Refused> {
+    let d = drawing_mut(layer, rate, frame)?;
+    if d.pixels().is_some() {
+        return Err(Refused("This drawing is made of pixels. Use the Pixel Brush on it, or start a new cel for shapes."));
+    }
+    Ok(d)
 }
 
 // ----- scenes -------------------------------------------------------------------------------------

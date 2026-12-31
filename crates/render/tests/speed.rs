@@ -1,4 +1,5 @@
-//! How long effects take on a 1080p video, which is only worth knowing for a release build:
+//! How long effects take on a 1080p video, and painting on a 4K drawing. That's only worth knowing for
+//! a release build:
 //!
 //! `cargo test --release -p render --test speed -- --ignored --nocapture`
 
@@ -71,4 +72,67 @@ fn effects_on_a_1080p_video() {
         worst = worst.max(times[56]);
     }
     assert!(worst < 1000.0 / 30.0, "the slowest one can't keep up with 30 frames a second");
+}
+
+#[test]
+#[ignore = "measures speed"]
+fn painting_on_a_4k_drawing() {
+    const BIG: (u32, u32) = (3840, 2160);
+    let mut gpu = Gpu::new();
+    let at = |x: f32, y: f32| geom::brush::Sample::new(geom::Vec2::new(x, y), 1.0);
+    let tip = |size: f32, softness: f32| PixelTip { size, softness, opacity: 0.8, crisp: false, press_size: false, press_opacity: false, smoothing: 0.2 };
+    let mut show = |pixels: &Pixels, live: bool| {
+        let placed = Placed { live, ..Placed::new(Arc::new(Drawing::of_pixels(pixels.clone())), geom::Affine::IDENTITY, Id(1)) };
+        let picture = Picture { stage: BIG, background: Color::WHITE, palette: Arc::default(), drawings: vec![placed], groups: vec![] };
+        gpu.finish(&picture, &View::whole(BIG, SIZE), None);
+    };
+    // Something to paint over, everywhere, that doesn't pack to nothing.
+    let mut base = Pixels::default();
+    for row in 0..12 {
+        let mut p = Painting::new(base, tip(260.0, 1.0), Ink::Color(Color([(row * 20) as u8, 90, 200 - (row * 15) as u8, 255])));
+        let y = row as f32 * 190.0 + 30.0;
+        (0..=20).for_each(|n| p.go(&at(n as f32 * 192.0, y + (n % 2) as f32 * 40.0)));
+        p.end(None);
+        base = p.shown().clone();
+    }
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let mut worst = 0.0f64;
+    for (name, size, softness, ink) in [
+        ("20 px, soft", 20.0, 0.2, Ink::Color(Color([0, 0, 0, 255]))),
+        ("200 px, soft", 200.0, 0.5, Ink::Color(Color([0, 0, 0, 255]))),
+        ("1000 px, soft", 1000.0, 1.0, Ink::Color(Color([0, 0, 0, 255]))),
+        ("500 px eraser", 500.0, 0.0, Ink::Eraser),
+    ] {
+        let mut p = Painting::new(base.clone(), tip(size, softness), ink);
+        // A quick circle, with four places from the mouse or pen for each picture.
+        let mut times: Vec<(f64, f64)> = (0..90)
+            .map(|n| {
+                let t = Instant::now();
+                for k in 0..4 {
+                    let turn = (n * 4 + k) as f32 * 0.02;
+                    p.go(&at(1920.0 + turn.cos() * 1200.0, 1080.0 + turn.sin() * 700.0));
+                }
+                let shown = p.shown().clone();
+                let painted = ms(t);
+                show(&shown, true);
+                (painted, ms(t))
+            })
+            .skip(5)
+            .collect();
+        let t = Instant::now();
+        p.end(None);
+        let _ = p.shown();
+        let end = ms(t);
+        times.sort_by(|a, b| a.1.total_cmp(&b.1));
+        println!("{name}: {:.1} ms for a picture ({:.1} of it painting), 95 % under {:.1} ms, letting go {end:.1} ms", times[42].1, times[42].0, times[80].1);
+        worst = worst.max(times[80].1);
+    }
+    let stage = geom::Rect::new(0.0, 0.0, BIG.0 as f32, BIG.1 as f32);
+    for (name, pixels, gap) in [("an empty stage", Pixels::default(), 0.0), ("a painted one", base.clone(), 0.0), ("a painted one, closing gaps", base.clone(), 12.0)] {
+        let t = Instant::now();
+        let _ = pixels.filled(geom::Vec2::new(1000.0, 1000.0), Color([0, 0, 0, 255]), &Reach { range: 0.5, gap }, &stage);
+        println!("the bucket on {name}: {:.0} ms", ms(t));
+    }
+    // The biggest brush there is gets some more time.
+    assert!(worst < 50.0, "painting can't keep up with 20 pictures a second");
 }

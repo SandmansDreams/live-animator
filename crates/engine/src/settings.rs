@@ -10,6 +10,8 @@ use std::path::Path;
 pub enum Value {
     Toggle(bool),
     Number(i64),
+    /// One that isn't whole. It comes after `Number`, so whole ones are read as that.
+    Decimal(f64),
     Text(String),
 }
 
@@ -20,6 +22,8 @@ pub type Values = BTreeMap<String, Value>;
 pub enum Control {
     Toggle(bool),
     Number { default: i64, min: i64, max: i64, unit: &'static str },
+    /// A size in pixels that doesn't have to be whole.
+    Width { default: i64, min: f32, max: f32 },
     /// Pairs of stored value and label. The first is the default.
     Choice(&'static [(&'static str, &'static str)]),
 }
@@ -47,6 +51,12 @@ pub const LINE: &str = "draw.line";
 pub const SMOOTH: &str = "draw.smooth";
 pub const PRESSURE: &str = "draw.pressure";
 pub const GAP: &str = "draw.gap";
+pub const PIXEL_SIZE: &str = "pixels.size";
+pub const PIXEL_SOFT: &str = "pixels.soft";
+pub const PIXEL_OPACITY: &str = "pixels.opacity";
+pub const PIXEL_CRISP: &str = "pixels.crisp";
+pub const PIXEL_PRESS: &str = "pixels.press";
+pub const PIXEL_RANGE: &str = "pixels.range";
 pub const SNAP_POINTS: &str = "draw.snap";
 pub const ONION: &str = "onion.show";
 pub const ONION_BEFORE: &str = "onion.before";
@@ -126,7 +136,7 @@ pub const ALL: &[Setting] = &[
         group: "Drawing",
         name: "Line width",
         help: "How wide new lines and outlines are.",
-        control: Control::Number { default: 4, min: 1, max: 200, unit: "px" },
+        control: Control::Width { default: 4, min: 0.5, max: 200.0 },
         per_project: false,
     },
     Setting {
@@ -151,6 +161,54 @@ pub const ALL: &[Setting] = &[
         name: "Bucket gaps",
         help: "The widest opening the paint bucket treats as closed.",
         control: Control::Number { default: 12, min: 0, max: 48, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_SIZE,
+        group: "Pixels",
+        name: "Pixel brush size",
+        help: "How wide the pixel brush is at full pressure.",
+        control: Control::Number { default: 20, min: 1, max: 1000, unit: "px" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_SOFT,
+        group: "Pixels",
+        name: "Softness",
+        help: "How far the edge of the pixel brush fades. The eraser has the same edge on pixels.",
+        control: Control::Number { default: 20, min: 0, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_OPACITY,
+        group: "Pixels",
+        name: "Opacity",
+        help: "How solid the pixel brush's paint is.",
+        control: Control::Number { default: 100, min: 1, max: 100, unit: "%" },
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_CRISP,
+        group: "Pixels",
+        name: "Hard pixels",
+        help: "Paint only whole pixels, with no smooth edges, for pixel art. A drawing painted only this way stays sharp when it's enlarged.",
+        control: Control::Toggle(false),
+        per_project: true,
+    },
+    Setting {
+        key: PIXEL_PRESS,
+        group: "Pixels",
+        name: "Pressure for opacity",
+        help: "Press harder with a pen for more solid paint.",
+        control: Control::Toggle(false),
+        per_project: false,
+    },
+    Setting {
+        key: PIXEL_RANGE,
+        group: "Pixels",
+        name: "Bucket color range",
+        help: "How different a color can be and still get filled along with the one you click.",
+        control: Control::Number { default: 10, min: 0, max: 100, unit: "%" },
         per_project: false,
     },
     Setting {
@@ -227,7 +285,7 @@ impl Setting {
     pub fn default(&self) -> Value {
         match &self.control {
             Control::Toggle(on) => Value::Toggle(*on),
-            Control::Number { default, .. } => Value::Number(*default),
+            Control::Number { default, .. } | Control::Width { default, .. } => Value::Number(*default),
             Control::Choice(all) => Value::Text(all[0].0.to_owned()),
         }
     }
@@ -235,6 +293,8 @@ impl Setting {
         match (&self.control, v) {
             (Control::Toggle(_), Value::Toggle(_)) => true,
             (Control::Number { min, max, .. }, Value::Number(n)) => (min..=max).contains(&n),
+            (Control::Width { min, max, .. }, Value::Number(n)) => (*min..=*max).contains(&(*n as f32)),
+            (Control::Width { min, max, .. }, Value::Decimal(v)) => (*min..=*max).contains(&(*v as f32)),
             (Control::Choice(all), Value::Text(t)) => all.iter().any(|(k, _)| k == t),
             _ => false,
         }
@@ -253,7 +313,15 @@ pub fn is_on(key: &str, project: &Values, user: &Values) -> bool {
 }
 
 pub fn number(key: &str, project: &Values, user: &Values) -> i64 {
-    if let Value::Number(n) = get(key, project, user) { n } else { 0 }
+    amount(key, project, user).round() as i64
+}
+/// The same for one that doesn't have to be whole.
+pub fn amount(key: &str, project: &Values, user: &Values) -> f64 {
+    match get(key, project, user) {
+        Value::Number(n) => n as f64,
+        Value::Decimal(v) => v,
+        _ => 0.0,
+    }
 }
 
 /// The user's settings. A missing or unreadable file means the defaults.

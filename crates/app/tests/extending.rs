@@ -17,20 +17,20 @@ fn three(w: &mut Window) {
 
 #[test]
 fn l_holds_what_is_under_the_playhead_for_longer() {
-    for k in [Key::L, Key::F5] {
+    for (held, k) in [(Modifiers::SHIFT, Key::L), (Modifiers::NONE, Key::F5)] {
         let dir = folder();
         let mut w = window(&dir, "dark");
         three(&mut w);
         // Adding a cel selects it, but that isn't what the playhead is on any more.
         w.state_mut().go_to(1);
-        plain(&mut w, k);
+        key(&mut w, held, k);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 2), (3, 1)]);
         assert_eq!(w.state().frame(), 1);
-        plain(&mut w, k);
+        key(&mut w, held, k);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 3), (4, 1)]);
         // With nothing there, the last one reaches up to the playhead.
         w.state_mut().go_to(9);
-        plain(&mut w, k);
+        key(&mut w, held, k);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 3), (4, 6)]);
         key(&mut w, CMD, Key::Z);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 3), (4, 1)]);
@@ -46,14 +46,14 @@ fn selected_cels_are_extended_wherever_the_playhead_is() {
     w.run_steps(2);
     let (a, b) = (track(&w, 0, 0), track(&w, 0, 1));
     click(&mut w, a);
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     assert_eq!(spans(&w, 0), [(0, 2), (2, 1), (3, 1)]);
     key(&mut w, CMD, Key::Z);
     press(&mut w, b, b, Modifiers::SHIFT);
     button(&mut w, b, false, Modifiers::SHIFT);
     w.run_steps(3);
     assert_eq!(w.state().selection.len(), 2);
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     assert_eq!(spans(&w, 0), [(0, 2), (2, 2), (4, 1)]);
 }
 
@@ -79,7 +79,7 @@ fn several_layers_can_be_extended_at_once() {
     w.state_mut().go_to(7);
     key(&mut w, Modifiers::SHIFT, Key::N);
     assert_eq!([0, 1, 2].map(|n| spans(&w, n).last().copied().unwrap()), [(0, 8), (0, 8), (2, 6)]);
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     assert_eq!([0, 1, 2].map(|n| spans(&w, n).last().copied().unwrap()), [(0, 9), (0, 9), (2, 7)]);
     // Command takes one out, and a plain click goes back to a single layer.
     let middle = named(&w, 1);
@@ -87,7 +87,7 @@ fn several_layers_can_be_extended_at_once() {
     button(&mut w, middle, false, CMD);
     w.run_steps(3);
     assert_eq!(w.state().layers().len(), 2);
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     assert_eq!([0, 1, 2].map(|n| spans(&w, n).last().copied().unwrap()), [(0, 10), (0, 9), (2, 8)]);
     click(&mut w, middle);
     assert_eq!(w.state().layers(), [w.state().timeline().layers[1].id]);
@@ -130,7 +130,7 @@ fn j_takes_frames_away_and_closes_up() {
         let mut w = window(&dir, "dark");
         three(&mut w);
         w.state_mut().go_to(1);
-        plain(&mut w, Key::L);
+        key(&mut w, Modifiers::SHIFT, Key::L);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 2), (3, 1)]);
         key(&mut w, modifiers, k);
         assert_eq!(spans(&w, 0), [(0, 1), (1, 1), (2, 1)]);
@@ -158,7 +158,7 @@ fn deleting_everything_in_a_frame_keeps_the_frame() {
     let mut w = window(&dir, "dark");
     drag_stage(&mut w, (400.0, 400.0), (800.0, 600.0), Modifiers::NONE);
     plain(&mut w, Key::D);
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     let empty = |w: &Window| w.state().timeline().layers[0].items.iter().map(|i| i.cels()[0].drawing.is_empty()).collect::<Vec<_>>();
     assert_eq!((spans(&w, 0), empty(&w)), (vec![(0, 1), (1, 2)], vec![false, false]));
     // By its frame on the timeline, and by the artwork on the stage.
@@ -188,7 +188,7 @@ fn stretching_has_its_own_cursor() {
     three(&mut w);
     w.state_mut().go_to(2);
     for _ in 0..4 {
-        plain(&mut w, Key::L);
+        key(&mut w, Modifiers::SHIFT, Key::L);
     }
     let edge = track(&w, 0, 6) + vec2(FRAME / 2.0 - 1.0, 0.0);
     w.input_mut().events.push(Event::PointerMoved(edge));

@@ -451,6 +451,31 @@ fn a_tint_stays_a_tint_in_an_swf() {
 }
 
 #[test]
+fn a_painted_drawing_is_one_picture_in_an_swf() {
+    let paint = |crisp, points: &[(f32, f32)]| {
+        let tip = engine::PixelTip { size: 30.0, softness: 0.0, opacity: 1.0, crisp, press_size: false, press_opacity: false, smoothing: 0.0 };
+        let mut p = engine::Painting::new(engine::Pixels::default(), tip, engine::Ink::Color(RED));
+        points.iter().for_each(|(x, y)| p.go(&geom::brush::Sample::new(geom::Vec2::new(*x, *y), 1.0)));
+        p.end(None);
+        p.shown().clone()
+    };
+    for (crisp, points) in [(false, [(100.0, 100.0), (300.0, 200.0)]), (true, [(100.0, 100.0), (300.0, 200.0)]), (false, [(100.0, 100.0), (6000.0, 200.0)])] {
+        let mut s = Set::new();
+        let layer = s.layer();
+        s.run(Command::Paint { layer, frame: 0, hold: 10, pixels: paint(crisp, &points), how: engine::Brushed::Painted });
+        let file = read(&s.make(SWF, "a.swf"));
+        let tags = file.tags();
+        // Held for ten frames, it's still only there once.
+        assert_eq!((count(&tags, is_bitmap), count(&tags, |t| matches!(t, swf::Tag::PlaceObject(_)))), (1, 1));
+        let exact = count(&tags, |t| matches!(t, swf::Tag::DefineBitsLossless(b) if b.width <= 4096));
+        let shape = tags.iter().find_map(|t| if let swf::Tag::DefineShape(s) = t { Some(s) } else { None }).unwrap();
+        assert!(matches!(shape.styles.fill_styles[0], swf::FillStyle::Bitmap { is_smoothed, .. } if is_smoothed != crisp));
+        assert_eq!(exact, 1);
+        assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
+    }
+}
+
+#[test]
 fn a_mask_stays_a_mask_in_an_swf() {
     let mut s = Set::new();
     s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 10);

@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::icons;
 use crate::panels::color_button;
-use crate::parts::{button, grid};
+use crate::parts::{button, grid, number};
 use crate::select::Under;
 use crate::theme::colors;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -54,7 +54,7 @@ impl App {
     /// What the line or fill color is: that of the shapes picked on the stage or the selected title,
     /// or else what's drawn with next.
     pub(crate) fn painting(&self, lines: bool) -> Paint {
-        if let Some((Command::ChangeShapes { change: Change::Paint { paint, lines: l }, .. }, _)) = &self.trying
+        if let Some(Change::Paint { paint, lines: l }) = self.trying_change()
             && *l == lines
         {
             return paint.clone();
@@ -173,7 +173,7 @@ impl App {
             let mut percent = |ui: &mut egui::Ui, name: &str, help: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
                 let label = ui.label(name).on_hover_text(help).id;
                 let mut shown = (*v * 100.0).round();
-                let r = ui.add(egui::DragValue::new(&mut shown).range(range).speed(0.5).max_decimals(0).suffix(" %")).labelled_by(label);
+                let r = number(ui, &mut shown, label, |d| d.range(range).speed(0.5).max_decimals(0).suffix(" %"));
                 if r.changed() {
                     *v = shown / 100.0;
                     trying = true;

@@ -1,6 +1,8 @@
 //! Project files. A project file is an SQLite database: the project's structure as text in one
-//! row, and each drawing in a row of its own.
+//! row, and each drawing in a row of its own. The pixels of a painted drawing are in rows of their own
+//! too, so drawings can share them.
 
+use crate::pixels::{Pixels, Tile};
 use crate::project::{Art, Drawing, Id, Project};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::collections::{HashMap, HashSet};
@@ -11,7 +13,7 @@ pub const EXTENSION: &str = "live";
 /// Marks an SQLite file as ours ("Live").
 const OURS: i32 = 0x4C69_7665;
 /// Goes up whenever the format changes. [`upgrade`] brings older files up to date.
-const VERSION: i32 = 12;
+const VERSION: i32 = 13;
 
 #[derive(Debug)]
 pub enum Error {
@@ -51,15 +53,18 @@ impl From<std::io::Error> for Error {
 /// A database holding one project, open for writing.
 pub(crate) struct Store {
     pub(crate) db: Connection,
-    /// Drawings already in the file. They never change, so they're only written once.
-    written: HashSet<Id>,
+    /// Drawings already in the file, with the tiles they're made of. They never change, so they're
+    /// only written once.
+    written: HashMap<Id, Box<[Id]>>,
+    /// How many of those drawings use each tile. The ones nobody uses anymore are taken out.
+    tiles: HashMap<Id, usize>,
     /// Nothing is in the file yet, not even its tables.
     empty: bool,
 }
 
 impl Store {
     pub(crate) fn create(path: &Path) -> Result<Store, Error> {
-        Ok(Store { db: Connection::open(path)?, written: HashSet::new(), empty: true })
+        Ok(Store { db: Connection::open(path)?, written: HashMap::new(), tiles: HashMap::new(), empty: true })
     }
 
     /// Writes a project, and whatever `also` adds. All of it goes in at once: if anything stops it
@@ -72,21 +77,40 @@ impl Store {
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS project (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
-                 CREATE TABLE IF NOT EXISTS drawing (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+                 CREATE TABLE IF NOT EXISTS drawing (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS tile (id INTEGER PRIMARY KEY, body BLOB NOT NULL);",
             )?;
         }
         also(&tx)?;
         let mut used = HashSet::new();
-        let mut added = Vec::new();
+        let mut added: Vec<(Id, Box<[Id]>)> = Vec::new();
+        // How many drawings use each tile, for the ones where that has changed.
+        let mut counts: HashMap<Id, usize> = HashMap::new();
         for d in project.drawings() {
-            if used.insert(d.id) && !self.written.contains(&d.id) {
+            if used.insert(d.id) && !self.written.contains_key(&d.id) {
                 tx.execute("INSERT OR REPLACE INTO drawing (id, body) VALUES (?1, ?2)", params![d.id.0, text(&d.art)?])?;
-                added.push(d.id);
+                let mut tiles = Vec::new();
+                for (_, t) in d.pixels().into_iter().flat_map(Pixels::tiles) {
+                    let count = counts.entry(t.id).or_insert_with(|| self.tiles.get(&t.id).copied().unwrap_or(0));
+                    if *count == 0 {
+                        tx.prepare_cached("INSERT OR REPLACE INTO tile (id, body) VALUES (?1, ?2)")?.execute(params![t.id.0, t.bytes])?;
+                    }
+                    *count += 1;
+                    tiles.push(t.id);
+                }
+                added.push((d.id, tiles.into()));
             }
         }
-        let gone: Vec<Id> = self.written.difference(&used).copied().collect();
+        let gone: Vec<Id> = self.written.keys().filter(|id| !used.contains(id)).copied().collect();
         for id in &gone {
             tx.execute("DELETE FROM drawing WHERE id = ?1", [id.0])?;
+            for t in self.written.get(id).into_iter().flatten() {
+                let count = counts.entry(*t).or_insert_with(|| self.tiles.get(t).copied().unwrap_or(0));
+                *count = count.saturating_sub(1);
+            }
+        }
+        for (id, _) in counts.iter().filter(|(_, n)| **n == 0) {
+            tx.prepare_cached("DELETE FROM tile WHERE id = ?1")?.execute([id.0])?;
         }
         tx.execute("INSERT OR REPLACE INTO project (id, body) VALUES (1, ?1)", [text(project)?])?;
         tx.commit()?;
@@ -94,6 +118,9 @@ impl Store {
         self.written.extend(added);
         for id in gone {
             self.written.remove(&id);
+        }
+        for (id, n) in counts {
+            if n == 0 { self.tiles.remove(&id) } else { self.tiles.insert(id, n) };
         }
         Ok(())
     }
@@ -118,11 +145,26 @@ pub(crate) fn read(db: &Connection) -> Result<Project, Error> {
     let body = upgrade(version, serde_json::from_str(&body).map_err(damaged)?);
     let mut project: Project = serde_json::from_value(body).map_err(damaged)?;
 
+    let mut tiles: HashMap<Id, Arc<Tile>> = HashMap::new();
+    // From before there were pixels, there's no table for them.
+    if version >= 13 {
+        let mut rows = db.prepare("SELECT id, body FROM tile")?;
+        for row in rows.query_map([], |r| Ok((Id(r.get(0)?), r.get::<_, Vec<u8>>(1)?)))? {
+            let (id, body) = row?;
+            let tile = Tile::read(id, body).ok_or_else(|| Error::Damaged("some pixels can't be read".into()))?;
+            tiles.insert(id, Arc::new(tile));
+        }
+    }
     let mut drawings: HashMap<Id, Arc<Drawing>> = HashMap::new();
     let mut rows = db.prepare("SELECT id, body FROM drawing")?;
     for row in rows.query_map([], |r| Ok((Id(r.get(0)?), r.get::<_, String>(1)?)))? {
         let (id, body) = row?;
-        let art: Art = serde_json::from_str(&body).map_err(damaged)?;
+        let mut art: Art = serde_json::from_str(&body).map_err(damaged)?;
+        if let Art::Pixels(p) = &mut art {
+            for t in p.tiles.values_mut() {
+                *t = tiles.get(&t.id).cloned().ok_or_else(|| Error::Damaged("some pixels are missing".into()))?;
+            }
+        }
         drawings.insert(id, Arc::new(Drawing { id, art }));
     }
     for d in project.drawings_mut() {

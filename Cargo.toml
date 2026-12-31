@@ -24,5 +24,6 @@ opt-level = 2
 # Merging shapes is ten times slower without this.
 [profile.dev.package.geom]
 opt-level = 2
+# So is painting pixels.
 [profile.dev.package.engine]
-opt-level = 1
+opt-level = 2

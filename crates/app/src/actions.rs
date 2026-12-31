@@ -6,7 +6,7 @@ use crate::menus::{can_start, tweened};
 use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
-use engine::settings::{BRUSH, ERASER, HOLD, LINE, ONION, SCENES, Value};
+use engine::settings::{BRUSH, ERASER, HOLD, LINE, ONION, PIXEL_SIZE, SCENES, Value};
 use engine::{Change, Command, Id, Item, Layer, Masking};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,10 +136,12 @@ pub const ALL: &[Entry] = &[
     entry(Action::LinesToFills, "Edit", "Convert Lines to Fills", &[], false),
     entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
+    entry(Action::Tool(Tool::Lasso), "Tools", "Lasso", &[key(Key::W)], false),
     entry(Action::Tool(Tool::Points), "Tools", "Points", &[key(Key::Q)], false),
     entry(Action::Tool(Tool::Brush), "Tools", "Brush", &[key(Key::B)], true),
+    entry(Action::Tool(Tool::PixelBrush), "Tools", "Pixel Brush", &[key(Key::P)], false),
     entry(Action::Tool(Tool::Eraser), "Tools", "Eraser", &[key(Key::E)], false),
-    entry(Action::Tool(Tool::Line), "Tools", "Line", &[shift(Key::L)], false),
+    entry(Action::Tool(Tool::Line), "Tools", "Line", &[key(Key::L)], false),
     entry(Action::Tool(Tool::Rectangle), "Tools", "Rectangle", &[key(Key::R)], false),
     entry(Action::Tool(Tool::Oval), "Tools", "Oval", &[key(Key::O)], false),
     entry(Action::Tool(Tool::Bucket), "Tools", "Bucket", &[key(Key::G)], false),
@@ -160,7 +162,7 @@ pub const ALL: &[Entry] = &[
     // The F keys are for hands that know Flash.
     entry(Action::NewCel, "Timeline", "New Cel", &[key(Key::N), key(Key::F7)], false),
     entry(Action::DuplicateCel, "Timeline", "Duplicate Cel", &[key(Key::D), key(Key::F6)], false),
-    entry(Action::Extend, "Timeline", "Extend by One Frame", &[key(Key::L), key(Key::F5)], true),
+    entry(Action::Extend, "Timeline", "Extend by One Frame", &[shift(Key::L), key(Key::F5)], true),
     entry(Action::ExtendTo, "Timeline", "Extend to Playhead", &[shift(Key::N)], false),
     entry(Action::RemoveFrame, "Timeline", "Remove Frame", &[key(Key::J), shift(Key::F5)], false),
     entry(Action::SplitHere, "Timeline", "Split at Playhead", &[key(Key::S)], true),
@@ -182,10 +184,10 @@ pub const ALL: &[Entry] = &[
     entry(Action::Play, "Playback", "Play or Pause", &[key(Key::Space)], false),
     entry(Action::Preview, "Playback", "Quick Preview", &[cmd(Key::Enter)], false),
     entry(Action::Record, "Playback", "Record Voice", &[shift(Key::R)], false),
-    entry(Action::PreviousFrame, "Playback", "Previous Frame", &[key(Key::ArrowLeft), key(Key::Comma)], true),
-    entry(Action::NextFrame, "Playback", "Next Frame", &[key(Key::ArrowRight), key(Key::Period)], false),
-    entry(Action::PreviousItem, "Playback", "Previous Cel", &[alt(Key::ArrowLeft)], false),
-    entry(Action::NextItem, "Playback", "Next Cel", &[alt(Key::ArrowRight)], false),
+    entry(Action::PreviousFrame, "Playback", "Previous Frame", &[key(Key::ArrowLeft), shift(Key::Comma)], true),
+    entry(Action::NextFrame, "Playback", "Next Frame", &[key(Key::ArrowRight), shift(Key::Period)], false),
+    entry(Action::PreviousItem, "Playback", "Previous Cel", &[key(Key::Comma), alt(Key::ArrowLeft)], false),
+    entry(Action::NextItem, "Playback", "Next Cel", &[key(Key::Period), alt(Key::ArrowRight)], false),
     entry(Action::Start, "Playback", "Go to Start", &[key(Key::Home)], true),
     entry(Action::End, "Playback", "Go to End", &[key(Key::End)], false),
     entry(Action::FullScreen, "View", "Full Screen", &[key(Key::F)], false),
@@ -259,7 +261,7 @@ impl App {
             Action::Redo => self.editor.can_redo().is_some(),
             Action::RemoveItems => !self.selection.is_empty(),
             Action::Delete | Action::Cut | Action::Copy | Action::MakeScene => !self.selection.is_empty() || self.picked.is_some(),
-            Action::LinesToFills => self.picked.as_ref().is_some_and(|p| p.moved().any(|s| s.width.is_some())),
+            Action::LinesToFills => self.picks().any(|p| p.moved().any(|s| s.width.is_some())),
             Action::Paste => self.copied.is_some(),
             Action::Link => self.selection.len() > 1,
             Action::Unlink => self.selected().any(|i| i.link.is_some()),
@@ -294,6 +296,10 @@ impl App {
         // Whatever is being dragged is dropped where it is.
         self.commit();
         self.finish_merging();
+        let one_layer = matches!(action, Action::Cut | Action::Copy | Action::MakeScene | Action::Tween | Action::TweenWhole | Action::Group | Action::Ungroup);
+        if one_layer && self.on_several_layers() {
+            return;
+        }
         match action {
             Action::New => self.unless_unsaved(Then::New, ctx),
             Action::Open => self.unless_unsaved(Then::Open, ctx),
@@ -355,6 +361,7 @@ impl App {
             Action::Smaller | Action::Bigger => {
                 let (key, most) = match self.tool {
                     Tool::Eraser => (ERASER, 500),
+                    Tool::PixelBrush => (PIXEL_SIZE, 1000),
                     Tool::Line | Tool::Rectangle | Tool::Oval => (LINE, 200),
                     _ => (BRUSH, 500),
                 };
@@ -437,7 +444,7 @@ impl App {
             }
             Action::Tool(tool) => {
                 (self.tool, self.edit) = (tool, Edit::Move);
-                if tool == Tool::Select {
+                if tool.selects() {
                     self.pick_whole_groups();
                 }
             }
@@ -552,7 +559,11 @@ impl App {
             return self.pick_every_point();
         }
         self.tool = Tool::Select;
-        if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer)) {
+        let here = self.timeline().layer(self.layer).and_then(|l| l.item_at(self.playhead));
+        if let Some(id) = here.filter(|i| self.is_loose_pixels(i)).map(|i| i.id) {
+            self.picked = None;
+            self.selection = vec![id];
+        } else if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer)) {
             let all = (0..d.shapes().len()).filter(|n| d.shapes()[*n].groups.starts_with(self.opened())).collect();
             self.pick(self.layer, d, all);
         } else {

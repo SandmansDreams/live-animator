@@ -3,6 +3,7 @@
 
 use crate::app::{App, Tool};
 use crate::gradients::leveled;
+use crate::painting::PixelStroke;
 use crate::pen;
 use crate::select::{Frame, Handle, Pull, Under};
 use crate::theme::colors;
@@ -11,8 +12,8 @@ use eframe::wgpu;
 use engine::art::Grab;
 use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
-use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer, evaluate_open, groups};
+use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PIXEL_SIZE, PRESSURE, SMOOTH, SNAP_POINTS};
+use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Pixels, Place, Shape, Tick, evaluate_in, evaluate_layer, evaluate_open, groups};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
@@ -92,10 +93,14 @@ const SCALE_HINT: &str = if cfg!(target_os = "macos") { "Hold Option to scale fr
 /// Something being done with the pointer held down. Places are on the timeline being edited.
 enum Gesture {
     Stroke { samples: Vec<Sample>, erase: bool },
+    /// The same with pixels.
+    Paint(Box<PixelStroke>),
     /// A line, rectangle or oval.
     Span { from: Vec2 },
     /// A selection box. Letting go without moving selects `or`.
     Box { from: Vec2, or: Option<Id> },
+    /// A loop around what should be selected. The keys are for if it turns out to be a click.
+    Lasso { points: Vec<Vec2>, keys: egui::Modifiers },
     /// Moving what's selected. With `unpick`, letting go without moving takes what's under the
     /// pointer out of the selection.
     Move { from: Vec2, start: Start, unpick: bool },
@@ -138,9 +143,12 @@ fn nearly_straight(c: &raw::Cubic, reach: f32) -> bool {
 
 /// Where the selection was when a drag began.
 #[derive(Clone)]
-enum Start {
-    Shapes(Affine),
-    Instances(Vec<(Id, Place)>),
+struct Start {
+    /// How far the shapes picked on each layer had been moved already.
+    shapes: Vec<Affine>,
+    places: Vec<(Id, Place)>,
+    /// Whole painted drawings, and their layers.
+    pixels: Vec<(Id, Pixels)>,
 }
 
 impl App {
@@ -327,7 +335,12 @@ impl App {
         }
         // Where new artwork goes: under any groups, or right on top of what's loose in the open one.
         let under_groups = self.show_split(&mut picture, FADED);
-        if let Some(drawing) = &self.stage.live {
+        let from = if let Some(Gesture::Paint(p)) = &self.stage.gesture { p.from() } else { None };
+        let repainted = picture.drawings.iter().position(|p| Some(p.drawing.id) == from && p.tint.is_none());
+        if let (Some(n), Some(drawing)) = (repainted, &self.stage.live) {
+            let old = &mut picture.drawings[n];
+            (old.drawing, old.live) = (drawing.clone(), true);
+        } else if let Some(drawing) = &self.stage.live {
             // On top of its own layer, under the ones above.
             let timeline = self.timeline();
             let n = timeline.layers.iter().position(|l| l.id == self.layer).unwrap_or(0);
@@ -336,7 +349,9 @@ impl App {
             // It gets the effects of the drawing it's going into.
             let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
             let (at, joins) = under_groups.map_or((at, joins), |at| (at, true));
-            picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), Affine::IDENTITY, self.layer) }], joins);
+            // Shapes are still where they were drawn on the stage.
+            let lies = if drawing.pixels().is_some() { self.drawing_lies(self.layer) } else { Affine::IDENTITY };
+            picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), lies, self.layer) }], joins);
             if timeline.mask_of(n).is_some()
                 && let Some(g) = picture.groups.iter_mut().find(|g| g.from == at + 1 && matches!(g.look, Look::Masked { .. }))
             {
@@ -533,7 +548,7 @@ impl App {
         let scale = to_screen.mean_scale().max(1e-3);
         let (events, at, keys) = ui.input(|i| (i.events.clone(), i.pointer.interact_pos(), i.modifiers));
         let pressures = self.pen.take();
-        let pressures = if self.is_on(PRESSURE) { pressures } else { Vec::new() };
+        let pressures = if self.is_on(PRESSURE) || self.presses_for_opacity() { pressures } else { Vec::new() };
         let over = response.contains_pointer();
 
         for e in &events {
@@ -570,7 +585,7 @@ impl App {
             self.right_click(place(at), REACH / scale);
         }
         if response.double_clicked()
-            && matches!(self.tool, Tool::Select | Tool::Points)
+            && (self.tool.selects() || self.tool == Tool::Points)
             && let Some(at) = at
         {
             self.double_click(place(at), REACH / scale, keys);
@@ -580,12 +595,17 @@ impl App {
     fn press(&mut self, at: Vec2, on_screen: Pos2, pressure: f32, reach: f32, keys: egui::Modifiers, onto: &impl Fn(Vec2) -> Pos2) {
         self.commit();
         self.on_stage = true;
-        let erase = self.tool == Tool::Eraser || (self.tool == Tool::Brush && self.pen.is_eraser());
-        if self.tool != Tool::Select {
+        let erase = self.tool == Tool::Eraser || (matches!(self.tool, Tool::Brush | Tool::PixelBrush) && self.pen.is_eraser());
+        if !self.tool.selects() {
             if self.tool != Tool::Gradient {
                 self.picked = None;
             }
             self.selection.clear();
+        }
+        if self.tool == Tool::PixelBrush || (erase && self.pixels_here().is_some()) {
+            let stroke = self.start_painting(Sample::new(at, pressure), erase);
+            self.stage.gesture = stroke.map(|s| Gesture::Paint(Box::new(s)));
+            return;
         }
         let draws = matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rectangle | Tool::Oval);
         if draws && !self.may_draw() {
@@ -600,6 +620,14 @@ impl App {
                 Some(Gesture::Stroke { samples: vec![Sample::new(at, pressure)], erase })
             }
             Tool::Line | Tool::Rectangle | Tool::Oval => Some(Gesture::Span { from: at }),
+            Tool::Bucket if let Some(d) = self.pixels_here() => {
+                let at = self.drawing_from(self.layer).apply(at);
+                if let Some(pixels) = d.pixels() {
+                    self.fill_pixels(pixels, at);
+                }
+                None
+            }
+            Tool::PixelBrush => None,
             Tool::Bucket => {
                 let into = self.drawing_from(self.layer);
                 let (at, gap) = (into.apply(at), self.setting(GAP) as f32 * into.mean_scale());
@@ -629,6 +657,14 @@ impl App {
                 let picked = self.press_point(at, reach, keys.shift || keys.command);
                 Some(picked.map_or(Gesture::Box { from: at, or: None }, |(point, or)| Gesture::Points { point, from: at, or }))
             }
+            Tool::Lasso => {
+                self.finish_merging();
+                if self.grabs(at, on_screen, reach, onto) {
+                    self.press_select(at, on_screen, reach, keys, onto)
+                } else {
+                    Some(Gesture::Lasso { points: vec![at], keys })
+                }
+            }
             Tool::Select => {
                 self.finish_merging();
                 self.press_select(at, on_screen, reach, keys, onto)
@@ -652,8 +688,8 @@ impl App {
         }
         match self.under(at, reach) {
             Some(Under::Item(id)) => {
-                self.picked = None;
-                if !self.selection.contains(&id) {
+                if !self.picked_items().contains(&id) {
+                    self.picked = None;
                     self.selection = vec![id];
                 }
                 self.follow_selected_layer();
@@ -672,27 +708,40 @@ impl App {
         }
     }
 
-    /// Which of the picked shapes' drawing is at a place, wherever they've been moved to.
-    fn picked_at(&self, at: Vec2, reach: f32) -> Option<usize> {
-        let p = self.picked.as_ref()?;
-        let lies = self.drawing_lies(p.layer);
-        let back = lies.mul(&p.by).inverse()?;
-        engine::art::hit(p.from.shapes(), back.apply(at), reach / lies.mean_scale().max(1e-3))
-    }
-    fn on_picked(&self, at: Vec2, reach: f32) -> bool {
-        self.picked_at(at, reach).is_some_and(|n| self.picked.as_ref().is_some_and(|p| p.shapes.contains(&n)))
+    fn start(&self) -> Start {
+        let now = self.project().rate.frames(self.frame());
+        let items = self.picked_items();
+        let all: Vec<&Item> = items.iter().filter_map(|id| self.timeline().item(*id)).map(|(_, i)| i).filter(|i| i.contains(now)).collect();
+        let pixels = |i: &&Item| {
+            let layer = self.timeline().item(i.id).map(|(n, _)| self.timeline().layers[n].id)?;
+            Some((layer, i.drawing_at(self.playhead).filter(|_| self.is_loose_pixels(i))?.pixels()?.clone()))
+        };
+        Start {
+            shapes: self.picks().map(|p| p.by).collect(),
+            places: all.iter().filter_map(|i| Some((i.id, i.motion()?.place_at(now - i.start)))).collect(),
+            pixels: all.iter().filter_map(pixels).collect(),
+        }
     }
 
-    fn start(&self) -> Start {
-        self.picked.as_ref().map_or_else(|| Start::Instances(self.selected_places()), |p| Start::Shapes(p.by))
+    /// Whether a press takes hold of what's selected already, by a handle or anywhere on it.
+    fn grabs(&self, at: Vec2, on_screen: Pos2, reach: f32, onto: &impl Fn(Vec2) -> Pos2) -> bool {
+        let frame = self.selection_frame().filter(|_| self.selected_pixels().is_none());
+        frame.is_some_and(|f| f.handle_at(on_screen, onto).is_some())
+            || self.on_picked(at, reach)
+            || matches!(self.under(at, reach), Some(Under::Item(id)) if self.picked_items().contains(&id))
     }
 
     fn press_select(&mut self, at: Vec2, on_screen: Pos2, reach: f32, keys: egui::Modifiers, onto: &impl Fn(Vec2) -> Pos2) -> Option<Gesture> {
-        if let Some(frame) = self.selection_frame()
+        if let Some(frame) = self.selection_frame().filter(|_| self.selected_pixels().is_none())
             && let Some(handle) = frame.handle_at(on_screen, onto)
         {
             return Some(Gesture::Handle { handle, from: at, frame, start: self.start() });
         }
+        self.press_on(at, reach, keys)
+    }
+
+    /// Selects what's at a place, or gets ready to.
+    fn press_on(&mut self, at: Vec2, reach: f32, keys: egui::Modifiers) -> Option<Gesture> {
         if let Some(way) = self.path_at(at, reach, keys.alt)
             && let Some(path) = self.timeline().item(way.item).and_then(|(_, i)| i.motion()?.path(way.key))
         {
@@ -704,7 +753,7 @@ impl App {
             return Some(Gesture::Move { from: at, start: self.start(), unpick: more });
         }
         match self.under(at, reach) {
-            Some(Under::Item(id)) if !self.selection.contains(&id) && self.is_backdrop(id) => {
+            Some(Under::Item(id)) if !self.picked_items().contains(&id) && self.is_backdrop(id) => {
                 if !more {
                     self.picked = None;
                     self.selection.clear();
@@ -712,17 +761,17 @@ impl App {
                 Some(Gesture::Box { from: at, or: Some(id) })
             }
             Some(Under::Item(id)) => {
-                self.picked = None;
-                if let Some((n, _)) = self.timeline().item(id) {
-                    self.layer = self.timeline().layers[n].id;
-                }
-                let had = self.selection.contains(&id);
+                let had = self.picked_items().contains(&id);
                 if !had && !more {
+                    self.picked = None;
                     self.selection.clear();
                 }
-                if !had {
-                    self.selection.push(id);
+                if self.picked.is_none()
+                    && let Some((n, _)) = self.timeline().item(id)
+                {
+                    self.layer = self.timeline().layers[n].id;
                 }
+                self.add_item(id);
                 Some(Gesture::Move { from: at, start: self.start(), unpick: had && more })
             }
             Some(Under::Edge { layer, grab, .. }) => {
@@ -733,7 +782,7 @@ impl App {
             }
             Some(Under::Shape { layer, drawing, shape }) => {
                 if more {
-                    self.pick_more(layer, &drawing, shape);
+                    self.pick_more(layer, &drawing, shape, at, reach);
                     return None;
                 }
                 let whole = self.whole(layer, &drawing, shape);
@@ -750,32 +799,6 @@ impl App {
                 Some(Gesture::Box { from: at, or: None })
             }
         }
-    }
-
-    /// Takes the shape under the pointer out of those picked.
-    fn unpick(&mut self, at: Vec2, reach: f32) {
-        let (n, open) = (self.picked_at(at, reach), self.opened().to_vec());
-        let Some(p) = &mut self.picked else { return };
-        let whole = n.map(|n| groups::unit(p.from.shapes(), n, &open)).unwrap_or_default();
-        p.shapes.retain(|s| !whole.contains(s));
-        if p.shapes.is_empty() {
-            self.picked = None;
-        }
-    }
-
-    /// Adds a shape to those picked, or takes it away.
-    fn pick_more(&mut self, layer: Id, drawing: &Arc<Drawing>, shape: usize) {
-        let open = self.opened().to_vec();
-        let whole = self.whole(layer, drawing, shape);
-        // Going out of a group starts again.
-        let same = self.picked.as_ref().filter(|p| p.from.id == drawing.id && p.by == Affine::IDENTITY && self.opened.1 == open);
-        let mut shapes = same.map(|p| p.shapes.clone()).unwrap_or_default();
-        if shapes.contains(&shape) {
-            shapes.retain(|n| !whole.contains(n));
-        } else {
-            shapes.extend(whole);
-        }
-        self.pick(layer, drawing.clone(), shapes);
     }
 
     fn double_click(&mut self, at: Vec2, reach: f32, keys: egui::Modifiers) {
@@ -824,12 +847,23 @@ impl App {
                     self.stage.live = Some(Arc::new(Drawing::new(vec![self.filled(path)])));
                 }
             }
+            Gesture::Paint(stroke) => {
+                stroke.go(moved);
+                self.stage.live = Some(stroke.shown());
+            }
             Gesture::Span { from } => {
                 let (start, end) = self.line_ends(*from, at, scale, keys);
                 let shapes = if from.distance(at) * scale < STILL { Vec::new() } else { self.span(start, end, keys) };
                 self.stage.live = Some(Arc::new(Drawing::new(shapes)));
             }
             Gesture::Box { .. } => {}
+            Gesture::Lasso { points, .. } => {
+                for s in moved {
+                    if points.last().is_none_or(|l| l.distance(s.at) * scale > 1.0) {
+                        points.push(s.at);
+                    }
+                }
+            }
             Gesture::Move { from, start, .. } => {
                 let mut by = at - *from;
                 if keys.shift {
@@ -848,6 +882,7 @@ impl App {
                 }
                 Pull::Scale { by, fixed } => {
                     self.say(SCALE_HINT);
+                    let (by, fixed) = self.picked.as_ref().map_or((by, fixed), |p| p.resized(&frame.rect, by, fixed, keys.shift));
                     let local = Affine::translate(fixed.x, fixed.y).mul(&Affine::scale(by.x, by.y)).mul(&Affine::translate(-fixed.x, -fixed.y));
                     let whole = frame.at.mul(&local).mul(&frame.at.inverse().unwrap_or(Affine::IDENTITY));
                     self.try_moving(start, &whole, |p| Place { scale: Vec2::new(p.scale.x * by.x, p.scale.y * by.y), at: whole.apply(p.at), ..*p });
@@ -929,24 +964,23 @@ impl App {
     }
 
     fn try_moving(&mut self, start: &Start, by: &Affine, place: impl Fn(&Place) -> Place) {
-        match start {
-            Start::Shapes(was) => {
-                if let Some(p) = &self.picked {
-                    let within = self.drawing_from(p.layer).mul(by).mul(&self.drawing_lies(p.layer));
-                    self.try_out(p.command(Change::Move(within.mul(was))));
-                }
-            }
-            Start::Instances(all) => {
-                // Effects can move an item too, and the drag is about where it's seen.
-                let seen = |(id, p): &(Id, Place)| {
-                    let moved = self.moved(*id);
-                    let new = place(&Place { at: moved.apply(p.at), ..*p });
-                    (*id, Place { at: moved.inverse().map_or(p.at, |back| back.apply(new.at)), ..new })
-                };
-                let places = all.iter().map(seen).collect();
-                self.try_out(Command::SetPlaces { places, frame: self.frame() });
-            }
+        let shapes = self.picks().zip(&start.shapes).map(|(p, was)| {
+            let within = self.drawing_from(p.layer).mul(by).mul(&self.drawing_lies(p.layer));
+            p.command(Change::Move(within.mul(was)))
+        });
+        let mut all: Vec<Command> = shapes.collect();
+        all.extend(start.pixels.iter().map(|(layer, was)| self.moved_pixels(*layer, was, by)));
+        if !start.places.is_empty() {
+            // Effects can move an item too, and the drag is about where it's seen.
+            let seen = |(id, p): &(Id, Place)| {
+                let moved = self.moved(*id);
+                let new = place(&Place { at: moved.apply(p.at), ..*p });
+                (*id, Place { at: moved.inverse().map_or(p.at, |back| back.apply(new.at)), ..new })
+            };
+            let places = start.places.iter().map(seen).collect();
+            all.push(Command::SetPlaces { places, frame: self.frame() });
         }
+        self.try_together(all);
     }
 
     /// Puts new shapes on the current layer.
@@ -1005,7 +1039,7 @@ impl App {
     /// The shapes a drag with the line, rectangle or oval tool makes.
     fn span(&self, from: Vec2, to: Vec2, keys: egui::Modifiers) -> Vec<Shape> {
         let mut by = to - from;
-        let width = self.setting(LINE) as f32;
+        let width = self.amount(LINE);
         if self.tool == Tool::Line {
             if keys.shift {
                 by = leveled(by);
@@ -1039,6 +1073,10 @@ impl App {
                 let path = self.outline(&samples, false);
                 self.draw(vec![self.filled(path)], ctx);
             }
+            Some(Gesture::Paint(stroke)) => {
+                self.stage.live = None;
+                self.finish_painting(*stroke);
+            }
             Some(Gesture::Span { .. }) => {
                 self.stage.snapped = None;
                 if let Some(drawing) = self.stage.live.take() {
@@ -1048,13 +1086,25 @@ impl App {
             Some(Gesture::Box { from, or }) => {
                 if from.distance(at) * scale >= STILL {
                     let area = geom::Rect::from_points(from, at);
-                    if self.tool == Tool::Points { self.pick_points_in(area) } else { self.pick_box(area) }
+                    if self.tool == Tool::Points { self.pick_points_in(area) } else { self.pick_inside(&Path::rect(area.min.x, area.min.y, area.width(), area.height())) }
                 } else if let Some(id) = or {
-                    self.selection.push(id);
-                    if let Some((n, _)) = self.timeline().item(id) {
+                    self.add_item(id);
+                    if self.picked.is_none()
+                        && let Some((n, _)) = self.timeline().item(id)
+                    {
                         self.layer = self.timeline().layers[n].id;
                     }
                 }
+            }
+            Some(Gesture::Lasso { points, keys }) => {
+                if points.iter().all(|p| p.distance(points[0]) * scale < STILL) {
+                    // Only a click.
+                    self.stage.gesture = self.press_on(points[0], REACH / scale, keys);
+                    return self.release(at, scale, ctx);
+                }
+                let along = geom::fit_curve(&points, 1.0 / scale, 8.0 / scale, true);
+                // Where the loop crosses itself is inside it too.
+                self.pick_inside(&geom::planar::union(&[(&along, geom::FillRule::NonZero)]).unwrap_or(along));
             }
             Some(Gesture::Move { unpick, .. }) if self.trying.is_none() => match self.under(at, REACH / scale) {
                 // A click on nothing, inside the selection's box.
@@ -1062,7 +1112,7 @@ impl App {
                     self.picked = None;
                     self.selection.clear();
                 }
-                Some(Under::Item(id)) if unpick => self.selection.retain(|i| *i != id),
+                Some(Under::Item(id)) if unpick => self.drop_item(id),
                 Some(_) if unpick => self.unpick(at, REACH / scale),
                 Some(_) => {}
             },
@@ -1083,7 +1133,7 @@ impl App {
                 if self.trying.is_some() {
                     self.commit();
                 } else if let Some((layer, drawing, shape)) = self.shape_under(at, REACH / scale) {
-                    if more { self.pick_more(layer, &drawing, shape) } else { self.pick(layer, drawing, vec![shape]) }
+                    if more { self.pick_more(layer, &drawing, shape, at, REACH / scale) } else { self.pick(layer, drawing, vec![shape]) }
                 }
             }
             Some(Gesture::Pan { .. }) | None => {}
@@ -1096,6 +1146,9 @@ impl App {
             let local = p.at.inverse()?.apply(at);
             if let Some(s) = engine::art::hit(p.drawing.shapes(), local, reach).and_then(|n| p.drawing.shapes().get(n)) {
                 return Some((s.paint.off(&s.bounds()), s.width.is_some()));
+            }
+            if let Some(Color([r, g, b, _])) = p.drawing.pixels().and_then(|p| p.color_at(local)) {
+                return Some((Paint::Color(Color([r, g, b, 255])), self.coloring_lines));
             }
             let still = p.drawing.still()?;
             let within = still.within(local)?;
@@ -1122,9 +1175,8 @@ impl App {
         if self.playing.is_some() {
             return;
         }
-        if let Some(p) = &self.picked
-            && !matches!(self.stage.gesture, Some(Gesture::Move { .. } | Gesture::Handle { .. }))
-        {
+        let dragged = matches!(self.stage.gesture, Some(Gesture::Move { .. } | Gesture::Handle { .. }));
+        for p in self.picks().filter(|_| !dragged) {
             for s in p.shapes.iter().filter_map(|n| p.from.shapes().get(*n)) {
                 for l in s.path.flatten(&self.drawing_lies(p.layer).mul(&p.by), 0.5 / scale) {
                     let points: Vec<Pos2> = l.points.iter().map(|q| onto(*q)).collect();
@@ -1140,11 +1192,11 @@ impl App {
         if self.tool == Tool::Points {
             self.draw_points(&paint, c.accent, at.map(place), REACH / scale, onto);
         }
-        if self.tool == Tool::Select {
-            let handles = !matches!(self.stage.gesture, Some(Gesture::Move { .. }));
-            if self.selection.len() > 1 {
+        if self.tool.selects() {
+            let handles = !matches!(self.stage.gesture, Some(Gesture::Move { .. })) && self.selected_pixels().is_none();
+            if self.selection.len() > 1 || self.picked_several() {
                 // Only what's under the playhead has a place on the stage.
-                for (id, _) in self.selected_places() {
+                for id in self.picked_items() {
                     if let Some(f) = self.instance_frame(id) {
                         f.draw(&paint, c.accent, false, onto);
                     }
@@ -1152,6 +1204,7 @@ impl App {
             } else if let Some(mut f) = self.selection_frame() {
                 if let Some((Command::ChangeShapes { change: Change::Move(by), .. }, _)) = &self.trying {
                     f.at = self.picked.as_ref().map_or(Affine::IDENTITY, |p| self.drawing_lies(p.layer)).mul(by);
+                    f.rect = self.picked.as_ref().map_or(f.rect, |p| p.bounds(by));
                 }
                 f.draw(&paint, c.accent, handles, onto);
             }
@@ -1160,6 +1213,15 @@ impl App {
             && let Some(at) = at
         {
             paint.rect(Rect::from_two_pos(onto(*from), at), 0, c.accent.gamma_multiply(0.12), Stroke::new(1.0, c.accent), StrokeKind::Inside);
+        }
+
+        if let Some(Gesture::Lasso { points, .. }) = &self.stage.gesture {
+            let line: Vec<Pos2> = points.iter().map(|p| onto(*p)).collect();
+            // It will be closed straight across.
+            if let [first, .., last] = line.as_slice() {
+                paint.line_segment([*first, *last], Stroke::new(1.0, c.accent.gamma_multiply(0.5)));
+            }
+            paint.add(egui::Shape::line(line, Stroke::new(1.5, c.accent)));
         }
 
         // Before a line is started, where it would start.
@@ -1172,6 +1234,7 @@ impl App {
         let Some(at) = at else { return };
         let cursor = match self.tool {
             Tool::Brush => if self.show_size(&paint, at, BRUSH, Some(&self.fill), scale) < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None },
+            Tool::PixelBrush => if self.show_size(&paint, at, PIXEL_SIZE, Some(&self.fill), scale) < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None },
             Tool::Eraser => if self.show_size(&paint, at, ERASER, None, scale) < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None },
             Tool::Text => CursorIcon::Text,
             Tool::Gradient => self.grip_cursor(at, onto),
@@ -1185,8 +1248,9 @@ impl App {
             Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
             Tool::Points if self.stage.gesture.is_none() && self.on_point(place(at), REACH / scale) => CursorIcon::PointingHand,
             Tool::Points => CursorIcon::Default,
-            Tool::Select if self.stage.gesture.is_some() => return,
-            Tool::Select => match self.selection_frame().and_then(|f| f.handle_at(at, onto)) {
+            Tool::Select | Tool::Lasso if self.stage.gesture.is_some() => return,
+            Tool::Lasso if !self.grabs(place(at), at, REACH / scale, onto) => CursorIcon::Crosshair,
+            Tool::Select | Tool::Lasso => match self.selection_frame().filter(|_| self.selected_pixels().is_none()).and_then(|f| f.handle_at(at, onto)) {
                 Some(Handle::Turn) => CursorIcon::Grab,
                 Some(Handle::Scale(x, y)) => match (x, y) {
                     (0, _) => CursorIcon::ResizeVertical,
@@ -1223,7 +1287,7 @@ impl App {
     /// Shows how big what's drawn next will be, in the color it'll have. Says how far it reaches from
     /// the pointer on screen.
     fn show_size(&self, paint: &egui::Painter, at: Pos2, setting: &str, color: Option<&Paint>, scale: f32) -> f32 {
-        let size = self.setting(setting) as f32 * scale / 2.0;
+        let size = self.amount(setting) * scale / 2.0;
         let shown = size.max(1.5);
         // Once it's drawing, the drawing itself shows this.
         if let Some(color) = color.filter(|_| self.stage.gesture.is_none()) {

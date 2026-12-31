@@ -50,14 +50,16 @@ pub fn about(action: Action) -> &'static str {
         Action::MaskLayer => "The layers under a mask only show where the mask has artwork.",
         Action::MaskedLayer => "A masked layer only shows where the mask over it has artwork.",
         Action::HideLayer => "Hide the current layer, picture and sound.",
-        Action::Preview => "Make a quick video of this timeline and play it, to see it at full speed.",
+        Action::Preview => "Make a quick video of this timeline and play it, to see it at full speed. Play shows the artwork itself.",
         Action::Record => "Record your voice from the playhead.",
         Action::Shortcuts => "Everything you can do from the keyboard.",
         Action::ShowLog => "What went wrong, for sending to whoever can fix it.",
         Action::Tool(tool) => match tool {
             Tool::Select => "Select, move, resize and turn things.",
+            Tool::Lasso => "Draw a loop to select what's inside it. Shapes that cross it are cut.",
             Tool::Points => "Move the points of shapes and lines, or group points to move them together.",
             Tool::Brush => "Draw with the fill color.",
+            Tool::PixelBrush => "Paint with pixels, with a soft or a hard edge. A drawing is made of either shapes or pixels.",
             Tool::Eraser => "Rub out parts of a drawing.",
             Tool::Line => "Draw a straight line.",
             Tool::Rectangle => "Draw a rectangle or a square.",
@@ -87,9 +89,11 @@ impl App {
             Edit::Move => {}
         }
         let words = match self.tool {
-            Tool::Select if self.picked_groups() == (1, 0) => "Double-click the group to change what's inside. Drag to move it, or drag a handle to resize or turn it.",
-            Tool::Select if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
-            Tool::Select => match self.selection.as_slice() {
+            Tool::Select | Tool::Lasso if self.picked_groups() == (1, 0) => "Double-click the group to change what's inside. Drag to move it, or drag a handle to resize or turn it.",
+            Tool::Select | Tool::Lasso if self.picked_several() => "Drag to move them all. Shift-click takes one out or adds another.",
+            Tool::Select | Tool::Lasso if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
+            Tool::Lasso if self.selection.is_empty() => "Draw around something to select it. Then drag it to move it, or draw another loop.",
+            Tool::Select | Tool::Lasso => match self.selection.as_slice() {
                 [] if !self.opened().is_empty() => "You're inside a group. Press Esc, or double-click an empty place, to go back out.",
                 [] if !self.inside.is_empty() => "You're inside a scene. Press Esc to go back out.",
                 [] => "Click something to select it, or double-click a line or fill for everything of its color that it's joined to.",
@@ -98,12 +102,13 @@ impl App {
                 }
                 [_] if self.selected_instance().is_some() => "Double-click the scene to go inside it. Right-click for everything you can do with it.",
                 [_] => "Right-click it for everything you can do with it.",
-                _ => "Drag to move them all. L holds each one for a frame longer. Shift-click takes one out or adds another.",
+                _ => "Drag to move them all. Shift+L holds each one for a frame longer. Shift-click takes one out or adds another.",
             },
             Tool::Points if self.points.is_some() && self.can_group() => return format!("Drag to move these points together. {command}+G keeps them together from now on."),
             Tool::Points if self.points.is_some() => "Drag to move it. Shift-click more points, or drag a box around them, to select them together.",
             Tool::Points => "Click a point to select it, or drag a box around several. A ring means it's in a group.",
-            Tool::Brush => "Drag on the stage to draw. [ and ] change the size, N starts a new cel, and L holds it longer.",
+            Tool::Brush => "Drag on the stage to draw. [ and ] change the size, N starts a new cel, and Shift+L holds it longer.",
+            Tool::PixelBrush => "Drag on the stage to paint. [ and ] change the size, and N starts a new cel.",
             Tool::Eraser => "Drag over a drawing to erase it. [ and ] change the size.",
             Tool::Line => "Drag to draw a line. [ and ] change the width. Hold Alt to snap to other lines, or Shift to keep it level, upright or diagonal.",
             Tool::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",

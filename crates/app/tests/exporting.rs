@@ -188,11 +188,11 @@ fn a_quick_preview_plays_until_something_changes() {
     assert!(is_orange([r, g, b, 255]), "{:?}", [r, g, b]);
     let previews = || std::fs::read_dir(dir.path().join("previews")).unwrap().count();
     assert_eq!(previews(), 1);
-    // Paused, the stage is the real thing again. Playing uses the preview.
+    // Paused, the stage is the real thing again, and so it is when it's played.
     plain(&mut w, Key::Space);
     assert!(!w.state().is_previewing());
     plain(&mut w, Key::Space);
-    assert!(w.state().is_previewing());
+    assert!(w.state().playing.is_some() && !w.state().is_previewing());
     plain(&mut w, Key::Space);
     // The same one is used again.
     key(&mut w, CMD, Key::Enter);
@@ -204,8 +204,8 @@ fn a_quick_preview_plays_until_something_changes() {
     plain(&mut w, Key::Space);
     // Undoing brings back exactly what it shows.
     key(&mut w, CMD, Key::Z);
-    plain(&mut w, Key::Space);
-    assert!(w.state().is_previewing());
+    key(&mut w, CMD, Key::Enter);
+    assert!(!w.state().is_exporting() && w.state().is_previewing());
 }
 
 #[test]
@@ -229,8 +229,8 @@ fn a_preview_stops_where_the_film_does() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(w.state().frame(), end - 1);
-    // Playing it again starts from the beginning.
-    plain(&mut w, Key::Space);
+    // Previewing it again starts from the beginning.
+    key(&mut w, CMD, Key::Enter);
     assert!(w.state().is_previewing() && w.state().frame() < end - 1);
 }
 

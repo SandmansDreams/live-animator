@@ -50,9 +50,13 @@ impl Folders {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    /// Selects whatever is inside a loop drawn by hand.
+    Lasso,
     /// Picks and drags single points.
     Points,
     Brush,
+    /// Paints pixels, where the brush draws shapes.
+    PixelBrush,
     Eraser,
     Line,
     Rectangle,
@@ -159,6 +163,13 @@ pub struct App {
     pub(crate) may_close: bool,
 }
 
+impl Tool {
+    /// Whether it selects whole things, and moves and resizes them.
+    pub fn selects(self) -> bool {
+        matches!(self, Tool::Select | Tool::Lasso)
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, folders: Folders, open: Option<PathBuf>) -> App {
         if let Some(gpu) = &cc.wgpu_render_state {
@@ -263,11 +274,15 @@ impl App {
     pub fn setting(&self, key: &str) -> i64 {
         settings::number(key, &self.editor.project().settings, &self.user)
     }
+    /// The same for one that doesn't have to be whole.
+    pub fn amount(&self, key: &str) -> f32 {
+        settings::amount(key, &self.editor.project().settings, &self.user) as f32
+    }
     pub fn is_on(&self, key: &str) -> bool {
         settings::is_on(key, &self.editor.project().settings, &self.user)
     }
 
-    pub(crate) fn set(&mut self, key: &str, value: Value) {
+    pub fn set(&mut self, key: &str, value: Value) {
         self.user.insert(key.to_owned(), value);
         self.unsaved_settings = true;
     }
@@ -323,6 +338,7 @@ impl App {
     pub(crate) fn commit(&mut self) {
         self.drag = None;
         match self.trying.take() {
+            Some((Command::Together(all), _)) if self.picked.is_some() => self.change_together(all),
             Some((Command::ChangeShapes { change, .. }, _)) => self.change_picked(change),
             Some((command, _)) => self.run(&command),
             None => {}
@@ -407,7 +423,14 @@ impl App {
     pub(crate) fn neighbor(&self, forward: bool) -> i64 {
         let p = self.project();
         let Some(layer) = self.timeline().layer(self.layer) else { return self.frame() };
-        let starts = layer.items.iter().flat_map(|i| i.cels().into_iter().map(move |c| p.rate.frame_at(i.start + c.at)));
+        // Every cel in a group is one, and so are the keyframes of a tween.
+        let within = |i: &engine::Item| {
+            let cels = i.cels().into_iter().map(|c| c.at);
+            let keys = i.motion().into_iter().flat_map(|m| m.keys.iter().map(|k| k.at));
+            let all: Vec<Tick> = cels.chain(keys).chain([Tick::ZERO]).filter(|at| *at < i.len).map(|at| i.start + at).collect();
+            all
+        };
+        let starts = layer.items.iter().flat_map(within).map(|t| p.rate.frame_at(t));
         let now = self.frame();
         let found = if forward { starts.filter(|f| *f > now).min() } else { starts.filter(|f| *f < now).max() };
         found.unwrap_or(now)

@@ -478,7 +478,7 @@ fn random_editing_never_breaks_the_timeline() {
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
             let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
             let edge = if r.bool() { Edge::Start } else { Edge::End };
-            let c = match r.u8(..46) {
+            let c = match r.u8(..48) {
                 0 => Command::AddLayer { beside: Some(l), below: r.bool(), guide: r.bool() },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
@@ -526,6 +526,13 @@ fn random_editing_never_breaks_the_timeline() {
                     Command::BendPath { item: one, key: r.usize(..3), bend }
                 }
                 43 => Command::AddMask { over: l },
+                45 | 46 => {
+                    let how = [Brushed::Painted, Brushed::Erased, Brushed::Filled, Brushed::Moved][r.usize(..4)];
+                    let mut stroke = Painting::new(Pixels::default(), PixelTip { size: 9.0, softness: 0.5, opacity: 1.0, crisp: false, press_size: false, press_opacity: false, smoothing: 0.0 }, Ink::Color(Color::WHITE));
+                    stroke.go(&geom::brush::Sample::new(place.at, 1.0));
+                    let pixels = if r.u8(..4) == 0 { Pixels::default() } else { stroke.shown().clone() };
+                    Command::Paint { layer: l, frame, hold: r.i64(1..4), pixels, how }
+                }
                 44 => Command::SetMasking { layer: l, masking: [Masking::Mask, Masking::Masked, Masking::None][r.usize(..3)] },
                 37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
@@ -643,4 +650,18 @@ fn what_was_on_a_guide_is_pasted_onto_a_new_guide() {
     e.run(&Command::Paste { layer: bottom, frame: 10, items }).unwrap();
     let all: Vec<_> = e.project().main.layers.iter().map(|l| (l.guide, l.items.len())).collect();
     assert_eq!(all, [(false, 1), (true, 2), (false, 0), (true, 1)]);
+}
+
+#[test]
+fn changes_made_together_are_one_step_or_none() {
+    let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (100, 100)));
+    let layer = e.project().main.layers[0].id;
+    let cel = |frame| Command::NewCel { layer, frame, hold: 1, copy: false };
+    e.run(&Command::Together(vec![cel(0), cel(5)])).unwrap();
+    assert_eq!(e.project().main.layers[0].items.len(), 2);
+    let before = e.project().clone();
+    assert!(e.run(&Command::Together(vec![cel(9), Command::DeleteLayer(layer)])).is_err());
+    assert_eq!(*e.project(), before);
+    e.undo();
+    assert!(e.project().main.layers[0].items.is_empty() && e.can_undo().is_none());
 }

@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::convert::Converting;
 use crate::exporting::Sheet;
 use crate::icons;
-use crate::parts::{heading, modal, primary};
+use crate::parts::{heading, modal, primary, width_field};
 use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
@@ -383,6 +383,17 @@ pub fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id, 
             }
             let field = egui::DragValue::new(&mut n).range(*min..=*max).suffix(format!(" {unit}")).speed(0.2);
             ui.add(field).labelled_by(name).changed().then_some(Value::Number(n))
+        }
+        (Control::Width { min, max, .. }, Value::Number(_) | Value::Decimal(_)) => {
+            let mut v = match current {
+                Value::Decimal(v) => *v as f32,
+                Value::Number(n) => *n as f32,
+                _ => *min,
+            };
+            let (changed, _) = width_field(ui, &mut v, *min..=*max, name);
+            // To a hundredth, so the file doesn't say 4.300000190734863.
+            let v = (f64::from(v) * 100.0).round() / 100.0;
+            changed.then_some(if v.fract() == 0.0 { Value::Number(v as i64) } else { Value::Decimal(v) })
         }
         (Control::Choice(all), Value::Text(t)) => {
             let mut picked = t.clone();

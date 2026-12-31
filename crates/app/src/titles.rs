@@ -3,6 +3,7 @@
 use crate::app::{App, Tool};
 use crate::panels::color_button;
 use crate::select::Under;
+use crate::parts::number;
 use eframe::egui::{self, Ui};
 use engine::title::{Align, Words, font_names};
 use engine::palette::color_of;
@@ -85,7 +86,7 @@ impl App {
             ui.end_row();
             let name = ui.label("Text size").id;
             let mut size = words.size;
-            let r = ui.add(egui::DragValue::new(&mut size).range(Words::SIZES).speed(0.5).max_decimals(1).suffix(" px")).labelled_by(name);
+            let r = number(ui, &mut size, name, |d| d.range(Words::SIZES).speed(0.5).max_decimals(1).suffix(" px"));
             self.settle(&r, || Command::SetTitle { item: id, words: Words { size, ..words.clone() } });
             ui.end_row();
             let name = ui.label("Text color").on_hover_text("Or click a swatch").id;

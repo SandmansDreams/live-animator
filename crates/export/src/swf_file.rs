@@ -6,7 +6,8 @@
 use crate::reel::Reel;
 use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
-use engine::{Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, Tone, What};
+use engine::pixels::Area;
+use engine::{Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Pixels, Placed, Project, Shape, Still, Tick, Tone, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -63,7 +64,7 @@ pub fn limits(project: &Project, hidden: bool) -> Limits {
             baked.insert(e.what.about().name.to_lowercase());
         }
         for l in t.layers.iter().filter(|l| l.masking == Masking::Mask && !l.hidden) {
-            let see_through = |i: &Item| i.cels().iter().any(|c| c.drawing.shapes().iter().any(|s| !s.paint.is_solid(&project.palette)));
+            let see_through = |i: &Item| i.cels().iter().any(|c| c.drawing.pixels().is_some() || c.drawing.shapes().iter().any(|s| !s.paint.is_solid(&project.palette)));
             let fades = |e: &Effect| !e.off && matches!(e.what, What::Opacity | What::Fade);
             if l.items.iter().any(|i| see_through(i) || i.clip().is_some_and(|_| i.motion().is_some()) || i.effects.iter().any(fades)) || l.effects.iter().any(fades) {
                 baked.insert("masks with pictures or see-through parts in them".to_owned());
@@ -93,7 +94,7 @@ pub(crate) fn write(reel: &mut Reel, video: bool, count: i64, to: &Path, progres
     let project = reel.project.clone();
     let mut sound = Sound::new(reel, count)?;
     let videos: HashSet<Id> = project.media.iter().filter(|m| m.kind == MediaKind::Video).map(|m| m.id).collect();
-    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), masks: HashMap::new(), baked: VecDeque::new(), showing: Vec::new() };
+    let mut book = Book { reel, tags: vec![Vec::new()], packing: VecDeque::new(), last: 0, shapes: HashMap::new(), stills: HashMap::new(), painted: HashMap::new(), masks: HashMap::new(), baked: VecDeque::new(), showing: Vec::new() };
     book.put(&Tag::FileAttributes(FileAttributes::empty()))?;
     let Color([r, g, b, _]) = project.background;
     book.put(&Tag::SetBackgroundColor(swf::Color { r, g, b, a: 255 }))?;
@@ -177,6 +178,8 @@ struct Book<'a> {
     /// Drawings that are in the file already, by how finely they were written.
     shapes: HashMap<(Id, u32), u16>,
     stills: HashMap<(Id, Tick, (u32, u32)), u16>,
+    /// Painted drawings, and how much bigger each has to be shown.
+    painted: HashMap<Id, (u16, f32)>,
     /// Masks that had to be put together from several drawings, or from lines.
     masks: HashMap<Vec<(Id, [u32; 6])>, Arc<Drawing>>,
     baked: VecDeque<(Picture, Option<Baked>)>,
@@ -292,7 +295,7 @@ impl Book<'_> {
 
     /// A mask as a single drawing, which is all SWF can have. `None` if it can't be one.
     fn mask(&mut self, picture: &Picture, drawings: &[Placed], groups: &[Group]) -> Option<Placed> {
-        let solid = |p: &Placed| p.drawing.still().is_none() && p.alpha >= 1.0 && p.drawing.shapes().iter().all(|s| s.paint.is_solid(&picture.palette));
+        let solid = |p: &Placed| p.drawing.still().is_none() && p.drawing.pixels().is_none() && p.alpha >= 1.0 && p.drawing.shapes().iter().all(|s| s.paint.is_solid(&picture.palette));
         if groups.iter().any(|g| !matches!(g.look, Look::Tone(_))) || !drawings.iter().all(solid) {
             return None;
         }
@@ -322,6 +325,18 @@ impl Book<'_> {
             let fit = Affine::scale(still.size.0 as f32 / size.0 as f32, still.size.1 as f32 / size.1 as f32);
             out.push(around.thing(id, matrix(&at.mul(&fit), 1)));
         }
+        if let Some((pixels, area)) = p.drawing.pixels().and_then(|p| Some((p, p.area()?))) {
+            let (id, by) = match self.painted.get(&p.drawing.id) {
+                Some(had) => *had,
+                None => {
+                    let made = self.painted(&p.drawing, pixels, &area)?;
+                    self.painted.insert(p.drawing.id, made);
+                    made
+                }
+            };
+            let fit = Affine::translate(area.left as f32, area.top as f32).mul(&Affine::scale(by, by));
+            out.push(around.thing(id, matrix(&p.at.mul(&pixels.place).mul(&fit), 1)));
+        }
         if !p.drawing.shapes().is_empty() {
             // Places are whole twentieths of a pixel, which shows once something is enlarged.
             let fine = match stretch(&p.at) {
@@ -344,6 +359,28 @@ impl Book<'_> {
         Ok(())
     }
 
+    /// Adds a painted drawing as a picture. The number that comes with it is how much bigger it has to
+    /// be shown.
+    fn painted(&mut self, drawing: &Arc<Drawing>, pixels: &Pixels, area: &Area) -> Result<(u16, f32), Stopped> {
+        let size = area.size();
+        let look = if pixels.crisp { Kept::Hard } else { Kept::Drawn };
+        let by = size.0.max(size.1) as f32 / LARGEST_BITMAP;
+        if by <= 1.0 {
+            return Ok((self.bitmap(pixels.copy(area).into_flattened(), size, look)?, 1.0));
+        }
+        let small = ((size.0 as f32 / by).round().max(1.0) as u32, (size.1 as f32 / by).round().max(1.0) as u32);
+        let to = Affine::scale(1.0 / by, 1.0 / by).mul(&Affine::translate(-area.left as f32, -area.top as f32)).mul(&pixels.place.inverse().unwrap_or(Affine::IDENTITY));
+        let picture = Picture {
+            stage: small,
+            background: Color([0; 4]),
+            palette: Arc::default(),
+            drawings: vec![Placed::new(drawing.clone(), to, drawing.id)],
+            groups: Vec::new(),
+        };
+        let rgba = self.reel.draw(&picture, small)?;
+        Ok((self.bitmap(rgba, small, look)?, by))
+    }
+
     /// How big to store a picture from a file: no bigger than it's shown, or than it is.
     fn size_of(&self, still: &Still, at: &Affine) -> (u32, u32) {
         let video = self.reel.project.media(still.media).is_some_and(|m| m.kind == MediaKind::Video);
@@ -352,7 +389,7 @@ impl Book<'_> {
         // Only in steps, so that one that's growing doesn't need another for every frame. Images
         // are stored once, at full size.
         let step = [0.125, 0.25, 0.5, 0.75].into_iter().find(|s| video && *s >= shown).unwrap_or(1.0);
-        let scale = step.min(4096.0 / largest);
+        let scale = step.min(f64::from(LARGEST_BITMAP) / largest);
         let side = |n: u32| (f64::from(n) * scale).round().max(1.0) as u32;
         (side(still.size.0), side(still.size.1))
     }
@@ -373,7 +410,7 @@ impl Book<'_> {
         };
         let pixels = self.reel.draw(&picture, size)?;
         let video = self.reel.project.media(still.media).is_some_and(|m| m.kind == MediaKind::Video);
-        let id = self.bitmap(pixels, size, video)?;
+        let id = self.bitmap(pixels, size, if video { Kept::Video } else { Kept::Drawn })?;
         self.stills.insert(key, id);
         Ok(id)
     }
@@ -386,7 +423,7 @@ impl Book<'_> {
             None => {
                 let pixels = self.reel.draw(&picture, picture.stage)?;
                 let baked = match crop(&pixels, picture.stage) {
-                    Some(Cut { corner, size, pixels }) => Some(Baked { id: self.bitmap(pixels, size, false)?, corner }),
+                    Some(Cut { corner, size, pixels }) => Some(Baked { id: self.bitmap(pixels, size, Kept::Drawn)?, corner }),
                     None => None,
                 };
                 self.baked.truncate(REMEMBER - 1);
@@ -398,12 +435,12 @@ impl Book<'_> {
     }
 
     /// Adds a picture, and a rectangle filled with it to put on the stage.
-    fn bitmap(&mut self, rgba: Vec<u8>, size: (u32, u32), video: bool) -> Result<u16, Stopped> {
+    fn bitmap(&mut self, rgba: Vec<u8>, size: (u32, u32), kept: Kept) -> Result<u16, Stopped> {
         let (picture, rectangle) = (self.number()?, self.number()?);
         if self.packing.len() >= PACKING {
             self.unpack()?;
         }
-        let work = std::thread::spawn(move || pack(picture, rectangle, rgba, size, video));
+        let work = std::thread::spawn(move || pack(picture, rectangle, rgba, size, kept));
         self.packing.push_back((self.tags.len(), work));
         // One for the picture, and one for whatever comes next.
         self.tags.extend([Vec::new(), Vec::new()]);
@@ -411,8 +448,22 @@ impl Book<'_> {
     }
 }
 
+/// The widest and tallest picture that every player can show.
+const LARGEST_BITMAP: f32 = 4096.0;
+
+/// How a picture is kept in the file.
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    /// Always as a JPEG.
+    Video,
+    /// Exactly, if it's mostly flat colors.
+    Drawn,
+    /// Exactly, and not smoothed when it's enlarged.
+    Hard,
+}
+
 /// The tags for a picture and for the rectangle it fills.
-fn pack(id: u16, rectangle: u16, mut rgba: Vec<u8>, (w, h): (u32, u32), video: bool) -> Result<Vec<u8>, String> {
+fn pack(id: u16, rectangle: u16, mut rgba: Vec<u8>, (w, h): (u32, u32), kept: Kept) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut put = |tag: &Tag| write_tag(tag, VERSION, &mut out).map_err(|e| e.to_string());
     let see_through: Vec<u8> = rgba.iter().skip(3).step_by(4).copied().collect();
@@ -426,7 +477,7 @@ fn pack(id: u16, rectangle: u16, mut rgba: Vec<u8>, (w, h): (u32, u32), video: b
             }
         }
     }
-    if !video && is_flat(&rgba, w) {
+    if kept == Kept::Hard || (kept == Kept::Drawn && is_flat(&rgba, w)) {
         // Flat colors are smaller this way, and stay exact.
         let data = squeeze(&rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect::<Vec<u8>>());
         let version = if solid { 1 } else { 2 };
@@ -441,7 +492,7 @@ fn pack(id: u16, rectangle: u16, mut rgba: Vec<u8>, (w, h): (u32, u32), video: b
     }
     let area = Rect::new(0.0, 0.0, w as f32, h as f32);
     let per_pixel = Fixed16::from_f32(20.0);
-    let fill = FillStyle::Bitmap { id, matrix: Matrix::scale(per_pixel, per_pixel), is_smoothed: true, is_repeating: false };
+    let fill = FillStyle::Bitmap { id, matrix: Matrix::scale(per_pixel, per_pixel), is_smoothed: kept != Kept::Hard, is_repeating: false };
     let mut lines = Lines::new(1.0);
     lines.style(Some(fill), None);
     lines.go(Vec2::ZERO);

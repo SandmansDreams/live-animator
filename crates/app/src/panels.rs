@@ -6,7 +6,7 @@ use crate::app::{App, Tool};
 use crate::gradients::ramp;
 use crate::icons;
 use crate::menus::tweened;
-use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, primary, section, tip};
+use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, number, primary, section, settled, tip, width_field};
 use crate::theme::colors;
 use crate::timeline::Edit;
 use eframe::egui::{self, RichText};
@@ -20,8 +20,8 @@ use std::time::Duration;
 /// Below this width, the buttons over the timeline are only icons.
 const NARROW: f32 = 1040.0;
 /// How big each tool's button is, and how much room they all need in one column.
-const TOOL: egui::Vec2 = egui::vec2(82.0, 36.0);
-const TOOLS_TALL: f32 = 488.0;
+const TOOL: egui::Vec2 = egui::vec2(82.0, 33.0);
+const TOOLS_TALL: f32 = 490.0;
 
 const MESSAGE_LASTS: Duration = Duration::from_secs(5);
 
@@ -50,8 +50,8 @@ impl App {
         // A color picker stays open while it's used, so its change settles when the mouse is let go.
         let coloring = matches!(
             self.trying,
-            Some((Command::SetBackground(_) | Command::ChangeSwatch(_) | Command::SetTitle { .. } | Command::ChangeShapes { change: Change::Paint { .. }, .. }, _))
-        );
+            Some((Command::SetBackground(_) | Command::ChangeSwatch(_) | Command::SetTitle { .. }, _))
+        ) || matches!(self.trying_change(), Some(Change::Paint { .. }));
         if coloring && !ui.input(|i| i.pointer.any_down()) && !ui.ctx().text_edit_focused() {
             self.commit();
         }
@@ -139,7 +139,7 @@ impl App {
     }
 
     fn tools(&mut self, ui: &mut egui::Ui, columns: usize) {
-        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
         ui.add_space(4.0);
         let all: Vec<_> = ALL.iter().filter(|e| matches!(e.action, Action::Tool(_))).collect();
         for some in all.chunks(columns) {
@@ -161,13 +161,13 @@ impl App {
         ui.add_space(4.0);
         self.tool_options(ui);
         // Colors matter most while drawing, and what's selected matters most otherwise.
-        let drawing = self.tool != Tool::Select;
+        let drawing = !self.tool.selects();
         if drawing {
             self.colors(ui);
         }
         match self.selection.as_slice() {
             _ if self.picked.is_some() => self.shape_properties(ui),
-            [] if self.tool == Tool::Select => self.project_properties(ui),
+            [] if self.tool.selects() => self.project_properties(ui),
             [] => {}
             [one] => self.item_properties(ui, *one),
             many => {
@@ -197,13 +197,14 @@ impl App {
 
     fn tool_options(&mut self, ui: &mut egui::Ui) {
         let keys: &[&str] = match self.tool {
-            Tool::Select if !self.selection.is_empty() => return,
-            Tool::Select | Tool::Points => &[SNAP_POINTS],
+            _ if self.pixel_options().is_some() => self.pixel_options().unwrap_or_default(),
+            Tool::Select | Tool::Lasso if !self.selection.is_empty() => return,
+            Tool::Select | Tool::Lasso | Tool::Points => &[SNAP_POINTS],
             Tool::Brush => &[BRUSH, SMOOTH, PRESSURE],
             Tool::Eraser => &[ERASER, SMOOTH, PRESSURE],
             Tool::Line | Tool::Rectangle | Tool::Oval => &[LINE],
             Tool::Bucket => &[GAP],
-            Tool::Gradient | Tool::Dropper | Tool::Text => &[],
+            Tool::Gradient | Tool::Dropper | Tool::Text | Tool::PixelBrush => &[],
         };
         let e = entry_of(Action::Tool(self.tool));
         heading(ui, icons::of(e.action), e.name);
@@ -275,7 +276,7 @@ impl App {
 
     /// Sets the fill or line color, and recolors what's selected on the stage. `trying` shows it
     /// without making it a step until the mouse is let go.
-    pub(crate) fn paint_with(&mut self, paint: Paint, trying: bool) {
+    pub fn paint_with(&mut self, paint: Paint, trying: bool) {
         let lines = self.coloring_lines;
         *if lines { &mut self.line } else { &mut self.fill } = paint.clone();
         if self.picked.is_none() {
@@ -364,27 +365,31 @@ impl App {
 
     fn shape_properties(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.picked else { return };
-        let count = p.shapes.len();
+        let count: usize = self.picks().map(|p| p.shapes.len()).sum();
         let (icon, name) = match (self.picked_groups(), count) {
+            _ if self.picked_several() => (Action::EditShapes, format!("{} things selected", count + p.items.len())),
             ((1, 0), _) => (Action::Group, "Group".to_owned()),
             (_, 1) => (Action::EditShapes, "Shape".to_owned()),
             _ => (Action::EditShapes, format!("{count} shapes")),
         };
         heading(ui, icons::of(icon), &name);
-        let width = p.moved().find_map(|s| s.width);
+        // While it's being changed the shapes still have the old one.
+        let trying = if let Some(Change::Width(w)) = self.trying_change() { Some(*w) } else { None };
+        let width = self.picks().find_map(|p| p.moved().find_map(|s| s.width)).map(|w| trying.unwrap_or(w));
         if let Some(mut w) = width {
             ui.horizontal(|ui| {
                 let name = ui.label("Line width").id;
-                let r = ui.add(egui::DragValue::new(&mut w).range(0.5..=200.0).speed(0.2).max_decimals(1).suffix(" px")).labelled_by(name);
-                if r.changed() {
+                let (changed, done) = width_field(ui, &mut w, 0.5..=200.0, name);
+                if changed {
                     self.try_picked(Change::Width(w));
                 }
-                if (r.drag_stopped() || r.lost_focus()) && self.trying.is_some() {
+                if done && self.trying.is_some() {
                     self.commit();
                 }
             });
         }
-        self.action_buttons(ui, &[Action::Tween, Action::TweenWhole, Action::MakeScene, Action::Group, Action::Ungroup, Action::LinesToFills]);
+        let one_layer = [Action::Tween, Action::TweenWhole, Action::MakeScene, Action::Group, Action::Ungroup, Action::LinesToFills];
+        self.action_buttons(ui, if self.picked_several() { &one_layer[5..] } else { &one_layer });
     }
 
     fn item_properties(&mut self, ui: &mut egui::Ui, id: engine::Id) {
@@ -413,13 +418,13 @@ impl App {
             }
             let name = ui.label("Starts on frame").id;
             let mut start = rate.frame_at(item.start) + 1;
-            let r = ui.add(egui::DragValue::new(&mut start).range(1..=1_000_000).speed(0.1)).labelled_by(name);
+            let r = number(ui, &mut start, name, |d| d.range(1..=1_000_000).speed(0.1));
             self.settle(&r, || Command::MoveItems { items: vec![id], by: rate.frames(start - 1) - start0, layers: 0, insert: false });
             ui.end_row();
             let name = ui.label(if matches!(item.kind, Kind::Cel(_)) { "Hold" } else { "Length" }).id;
             let mut len = rate.count(item.len);
             let unit = if len == 1 { " frame" } else { " frames" };
-            let r = ui.add(egui::DragValue::new(&mut len).range(1..=1_000_000).speed(0.1).suffix(unit)).labelled_by(name);
+            let r = number(ui, &mut len, name, |d| d.range(1..=1_000_000).speed(0.1).suffix(unit));
             self.settle(&r, || Command::ResizeItem { item: id, edge: Edge::End, by: rate.frames(len) - len0 });
             ui.end_row();
         });
@@ -467,7 +472,7 @@ impl App {
                 let mut field = |ui: &mut egui::Ui, name: &str, v: &mut f32, per: f32, unit: &str, last: bool| {
                     let label = ui.label(name).id;
                     let mut shown = *v * per;
-                    let r = ui.add(egui::DragValue::new(&mut shown).speed(0.5).max_decimals(1).suffix(unit)).labelled_by(label);
+                    let r = number(ui, &mut shown, label, |d| d.speed(0.5).max_decimals(1).suffix(unit));
                     if r.changed() {
                         *v = shown / per;
                     }
@@ -530,11 +535,11 @@ impl App {
         grid("project").show(ui, |ui| {
             let (mut w, mut h) = project.stage;
             let name = ui.label("Stage width").id;
-            let r = ui.add(egui::DragValue::new(&mut w).range(1..=16_384).suffix(" px")).labelled_by(name);
+            let r = number(ui, &mut w, name, |d| d.range(1..=16_384).suffix(" px"));
             self.settle(&r, || Command::SetStage(w, h));
             ui.end_row();
             let name = ui.label("Stage height").id;
-            let r = ui.add(egui::DragValue::new(&mut h).range(1..=16_384).suffix(" px")).labelled_by(name);
+            let r = number(ui, &mut h, name, |d| d.range(1..=16_384).suffix(" px"));
             self.settle(&r, || Command::SetStage(w, h));
             ui.end_row();
             let name = ui.label("Frame rate").id;
@@ -577,7 +582,7 @@ impl App {
         if r.changed() {
             self.try_out(command());
         }
-        if (r.drag_stopped() || r.lost_focus()) && self.trying.is_some() {
+        if settled(r) && self.trying.is_some() {
             self.commit();
         }
     }

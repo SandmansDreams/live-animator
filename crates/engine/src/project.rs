@@ -8,6 +8,7 @@ use crate::effects::{Effect, Transition};
 use crate::gradient::Gradient;
 use crate::masks::Masking;
 use crate::palette::{Swatch, starters};
+use crate::pixels::Pixels;
 use crate::scene::{Instance, Motion, Scene};
 use crate::settings::Values;
 use crate::time::{Rate, Tick};
@@ -142,6 +143,7 @@ pub enum Art {
     Vector(Vec<Shape>),
     /// Shapes on top of a picture from a media file.
     Over { still: Still, shapes: Vec<Shape> },
+    Pixels(Pixels),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,6 +182,18 @@ impl Shape {
     pub fn transformed(&self, by: &Affine) -> Shape {
         let ties = self.ties.iter().map(|t| Tie { at: by.apply(t.at), ..*t }).collect();
         Shape { path: self.path.transformed(by), paint: self.paint.transformed(by), width: self.width.map(|w| w * by.mean_scale()), groups: self.groups.clone(), ties }
+    }
+    /// Moved, turned or resized by hand. A line stays as thick as it was, and only its points move.
+    pub fn moved(&self, by: &Affine) -> Shape {
+        Shape { width: self.width, ..self.transformed(by) }
+    }
+    /// The box that will be around it once it's been [`Shape::moved`], before that's been done to the
+    /// box itself.
+    pub fn bounds_before(&self, by: &Affine) -> Rect {
+        let [a, b, c, d, ..] = by.m;
+        let half = |scale: f32| self.width.unwrap_or(0.0) / 2.0 / scale.max(1e-3);
+        let (r, x, y) = (self.path.bounds(), half(a.hypot(b)), half(c.hypot(d)));
+        if r.is_empty() && self.path.is_empty() { r } else { Rect { min: r.min - Vec2::new(x, y), max: r.max + Vec2::new(x, y) } }
     }
     /// A line as a fill that covers the same place. Fills stay as they are. `None` if the line is too
     /// tangled.
@@ -254,36 +268,46 @@ impl Drawing {
     pub fn shapes(&self) -> &[Shape] {
         match &self.art {
             Art::Vector(shapes) | Art::Over { shapes, .. } => shapes,
+            Art::Pixels(_) => &[],
         }
+    }
+    /// One made of pixels. With nothing painted on it, it's as empty as any other.
+    pub fn of_pixels(pixels: Pixels) -> Drawing {
+        if pixels.is_empty() { Drawing::new(Vec::new()) } else { Drawing { id: Id::new(), art: Art::Pixels(pixels) } }
+    }
+    pub fn pixels(&self) -> Option<&Pixels> {
+        if let Art::Pixels(p) = &self.art { Some(p) } else { None }
     }
     /// The picture under the shapes, if there is one.
     pub fn still(&self) -> Option<&Still> {
         if let Art::Over { still, .. } = &self.art { Some(still) } else { None }
     }
-    /// The same drawing with other shapes in it.
+    /// The same drawing with other shapes in it. One made of pixels can't have any.
     pub fn with(&self, shapes: Vec<Shape>) -> Drawing {
-        match self.still() {
-            Some(still) => Drawing { id: Id::new(), art: Art::Over { still: *still, shapes } },
-            None => Drawing::new(shapes),
+        match &self.art {
+            Art::Over { still, .. } => Drawing { id: Id::new(), art: Art::Over { still: *still, shapes } },
+            Art::Vector(_) => Drawing::new(shapes),
+            Art::Pixels(_) => self.clone(),
         }
     }
     pub fn of_still(still: Still) -> Drawing {
         Drawing { id: Id::new(), art: Art::Over { still, shapes: Vec::new() } }
     }
     pub fn is_empty(&self) -> bool {
-        self.shapes().is_empty() && self.still().is_none()
+        self.shapes().is_empty() && self.still().is_none() && self.pixels().is_none()
     }
     /// The same artwork moved, scaled or turned.
     pub fn transformed(&self, by: &Affine) -> Drawing {
         let shapes = self.shapes().iter().map(|s| s.transformed(by)).collect();
-        match self.still() {
-            Some(s) => Drawing { id: Id::new(), art: Art::Over { still: Still { place: by.mul(&s.place), ..*s }, shapes } },
-            None => Drawing::new(shapes),
+        match &self.art {
+            Art::Over { still: s, .. } => Drawing { id: Id::new(), art: Art::Over { still: Still { place: by.mul(&s.place), ..*s }, shapes } },
+            Art::Vector(_) => Drawing::new(shapes),
+            Art::Pixels(p) => Drawing::of_pixels(Pixels { place: by.mul(&p.place), ..p.clone() }),
         }
     }
     /// The area of each thing in it.
     pub fn bounds(&self) -> impl Iterator<Item = Rect> {
-        self.still().map(Still::bounds).into_iter().chain(self.shapes().iter().map(Shape::bounds))
+        self.still().map(Still::bounds).into_iter().chain(self.pixels().map(Pixels::bounds)).chain(self.shapes().iter().map(Shape::bounds))
     }
 }
 

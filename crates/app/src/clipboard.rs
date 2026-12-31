@@ -28,6 +28,9 @@ impl App {
 
     pub(crate) fn copy(&mut self, ctx: &egui::Context) {
         self.finish_merging();
+        if self.on_several_layers() {
+            return;
+        }
         let copied = if let Some(p) = &self.picked {
             // Out of the group that's open, but still in their own.
             let depth = self.opened().len();
@@ -49,8 +52,10 @@ impl App {
     }
 
     pub(crate) fn cut(&mut self, ctx: &egui::Context) {
-        self.copy(ctx);
-        self.delete_selected();
+        if !self.on_several_layers() {
+            self.copy(ctx);
+            self.delete_selected();
+        }
     }
 
     pub(crate) fn paste(&mut self) {

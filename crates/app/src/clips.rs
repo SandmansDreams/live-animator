@@ -2,6 +2,7 @@
 
 use crate::actions::Action;
 use crate::app::App;
+use crate::parts::number;
 use crate::theme::{Colors, colors};
 use crate::timeline::{Drag, Map, diamond};
 use eframe::egui::{self, Align2, Color32, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
@@ -216,7 +217,7 @@ impl App {
         let name = ui.label("Speed").on_hover_text("Or drag its edges with the Stretch tool. Sounds keep their pitch.").id;
         let mut speed = speed * 100.0;
         let range = Clip::SPEEDS.start() * 100.0..=Clip::SPEEDS.end() * 100.0;
-        let r = ui.add(egui::DragValue::new(&mut speed).range(range).speed(0.5).max_decimals(1).suffix(" %")).labelled_by(name);
+        let r = number(ui, &mut speed, name, |d| d.range(range).speed(0.5).max_decimals(1).suffix(" %"));
         self.settle(&r, || Command::SetSpeed { items: vec![id], speed: speed / 100.0 });
     }
 
@@ -236,8 +237,7 @@ impl App {
                 let at = (self.playhead - item.start).max(Tick::ZERO).min(item.len);
                 let now = level_at(&s.levels, at);
                 let mut db = now;
-                let field = egui::DragValue::new(&mut db).range(Level::SILENT..=Level::LOUDEST).speed(0.1).max_decimals(1).suffix(" dB");
-                let r = ui.add(field).labelled_by(name);
+                let r = number(ui, &mut db, name, |d| d.range(Level::SILENT..=Level::LOUDEST).speed(0.1).max_decimals(1).suffix(" dB"));
                 self.settle(&r, || {
                     let mut levels = s.levels.clone();
                     if levels.is_empty() {

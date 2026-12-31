@@ -42,7 +42,7 @@ fn a_bouncing_ball() {
     let dir = folder();
     let mut w = window(&dir, "dark");
     // The ground, on its own layer, held for the whole second.
-    key(&mut w, Modifiers::SHIFT, Key::L);
+    plain(&mut w, Key::L);
     drag_stage(&mut w, (100.0, 950.0), (1820.0, 950.0), Modifiers::SHIFT);
     let cel = find(&w, "Cel on Layer 1, frame 1, 1 long");
     let edge = cel.right_center() - vec2(1.0, 0.0);

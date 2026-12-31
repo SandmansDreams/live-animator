@@ -153,6 +153,13 @@ _Avoid_: Motion capture, performance recording
 The artwork inside a cel, either vector or pixel.
 _Avoid_: Frame, image, sketch
 
+**Pixel drawing**:
+A drawing made of colored dots, painted with the pixel brush. A drawing is made of either pixels or shapes, never both.
+_Avoid_: Raster, bitmap, image
+
+**Tile**:
+A small square of a pixel drawing, 64 pixels on each side. It's what gets stored and shared between drawings, and nobody sees it in the app.
+
 **Shape**:
 A filled or outlined area in a vector drawing. Shapes in the same drawing merge with and cut into each other.
 _Avoid_: Object, path

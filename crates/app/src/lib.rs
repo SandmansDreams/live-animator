@@ -18,6 +18,7 @@ mod import;
 pub mod log;
 mod menus;
 mod merging;
+mod painting;
 mod panels;
 mod parts;
 mod pen;

@@ -45,6 +45,8 @@ pub struct Playing {
     began: Instant,
     /// Whether the speaker keeps the time.
     by_sound: bool,
+    /// Whether the quick preview shows, and not the artwork itself.
+    pub(crate) preview: bool,
     /// What the speaker was last given.
     project: Arc<Project>,
 }
@@ -114,7 +116,7 @@ impl App {
     /// would, however long the guide layers are.
     pub(crate) fn end(&self) -> Tick {
         let t = self.timeline();
-        self.project().rate.round_up(if self.preview_now().is_some() { t.end() } else { t.last_end() })
+        self.project().rate.round_up(if self.is_previewing() { t.end() } else { t.last_end() })
     }
 
     /// The last frame that plays.
@@ -126,7 +128,18 @@ impl App {
         !self.silent && self.project().items().any(|i| i.sound().is_some())
     }
 
+    /// Plays the artwork itself. The quick preview only plays when that's asked for.
     pub fn play(&mut self) {
+        self.play_from_here(false);
+    }
+
+    /// Plays the quick preview from the beginning.
+    pub(crate) fn play_preview(&mut self) {
+        self.playhead = Tick::ZERO;
+        self.play_from_here(true);
+    }
+
+    fn play_from_here(&mut self, preview: bool) {
         if self.end() == Tick::ZERO {
             return self.say("There's nothing to play yet.");
         }
@@ -134,30 +147,28 @@ impl App {
             self.playhead = Tick::ZERO;
             self.follow_outside();
         }
-        self.start_playing();
+        self.start_playing(preview);
     }
 
     /// Plays from the playhead.
-    fn start_playing(&mut self) {
+    fn start_playing(&mut self, preview: bool) {
         let project = self.project().clone();
         let looping = self.is_on(LOOP) && self.recording.is_none();
-        let previewing = self.recording.is_none() && self.preview_now().is_some();
-        let heard = if previewing { Arc::new(project.finished(false)) } else { project.clone() };
+        let speaker_ready = self.has_sound() && self.sources.speaker().is_some();
+        self.playing = Some(Playing { playback: Playback { from: self.playhead }, began: Instant::now(), by_sound: speaker_ready, preview, project: project.clone() });
+        let heard = if self.is_previewing() { Arc::new(project.finished(false)) } else { project.clone() };
         let job = Job { project: heard, which: self.which(), from: self.playhead, end: self.end(), looping, only: None };
-        let speaker = if self.has_sound() { self.sources.speaker() } else { None };
-        if let Some(s) = speaker {
+        if speaker_ready && let Some(s) = self.sources.speaker() {
             s.play(job);
         }
-        let by_sound = speaker.is_some();
-        self.playing = Some(Playing { playback: Playback { from: self.playhead }, began: Instant::now(), by_sound, project });
     }
 
     /// Carries on from wherever the playhead has been put.
     pub(crate) fn jumped(&mut self) {
         if self.recording.is_some() {
             self.stop();
-        } else if self.playing.is_some() {
-            self.start_playing();
+        } else if let Some(p) = &self.playing {
+            self.start_playing(p.preview);
         }
     }
 
@@ -199,7 +210,8 @@ impl App {
                     s.update(project.clone(), self.end());
                 }
             } else if self.has_sound() && self.recording.is_none() {
-                return self.start_playing();
+                let preview = playing.preview;
+                return self.start_playing(preview);
             }
             if let Some(p) = &mut self.playing {
                 p.project = project;
@@ -224,8 +236,10 @@ impl App {
         }
         let looping = self.is_on(LOOP) && self.recording.is_none();
         let Some(t) = self.playing.as_ref().and_then(|p| p.playback.at(passed, end, looping)) else {
+            // Before it stops, as a preview can end sooner than the timeline.
+            let last = self.end_frame();
             self.stop();
-            return self.go_to(self.end_frame());
+            return self.go_to(last);
         };
         if t < self.playhead {
             self.next_lap();
@@ -284,7 +298,7 @@ impl App {
         match Mic::start(&path) {
             Ok(mic) => {
                 self.recording = Some(Recording { mic, from: self.playhead });
-                self.start_playing();
+                self.start_playing(false);
             }
             Err(why) => {
                 let _ = std::fs::remove_file(&path);

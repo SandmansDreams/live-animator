@@ -83,7 +83,7 @@ impl Placed {
     /// Whether there's any of it in a place on the stage.
     fn covers(&self, at: Vec2) -> bool {
         let Some(at) = self.at.inverse().map(|back| back.apply(at)) else { return false };
-        self.drawing.still().is_some_and(|s| s.within(at).is_some()) || art::hit(self.drawing.shapes(), at, 0.0).is_some()
+        self.drawing.still().is_some_and(|s| s.within(at).is_some()) || self.drawing.pixels().is_some_and(|p| p.color_at(at).is_some()) || art::hit(self.drawing.shapes(), at, 0.0).is_some()
     }
 }
 

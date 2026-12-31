@@ -85,8 +85,8 @@ pub struct Preview {
     media: Option<Media>,
 }
 
-/// The longest side of a preview, in pixels.
-const PREVIEW_SIZE: f32 = 960.0;
+/// The longest that a side of a preview can be, in pixels. Up to there it's as big as the stage.
+const PREVIEW_SIZE: f32 = 1920.0;
 
 impl Drop for Preview {
     fn drop(&mut self) {
@@ -268,8 +268,7 @@ impl App {
         self.stop();
         self.finish_merging();
         if self.preview_now().is_some() {
-            self.playhead = Tick::ZERO;
-            return self.play();
+            return self.play_preview();
         }
         self.drop_preview();
         let project = self.editor.project().clone();
@@ -309,8 +308,7 @@ impl App {
         // Not in the middle of something else.
         if self.dialog.is_none() && !self.drawing_now() && self.recording.is_none() {
             self.stop();
-            self.playhead = Tick::ZERO;
-            self.play();
+            self.play_preview();
         }
     }
 
@@ -328,7 +326,7 @@ impl App {
 
     /// Whether the stage is showing a preview.
     pub fn is_previewing(&self) -> bool {
-        self.playing.is_some() && self.recording.is_none() && self.preview_now().is_some()
+        self.playing.as_ref().is_some_and(|p| p.preview) && self.recording.is_none() && self.preview_now().is_some()
     }
 
     /// The preview's picture for a moment.

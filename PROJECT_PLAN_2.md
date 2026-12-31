@@ -250,11 +250,11 @@ Before anyone outside your friends gets it:
 
 **First, painting:**
 
-- [ ] Pixel drawings next to vector ones, on the same timeline. A cel is one or the other, and a layer can hold both
-- [ ] A pixel brush with a size, softness, opacity and pressure, and a hard-edged setting for pixel art
-- [ ] An eraser, an eyedropper and a bucket that work on pixels
-- [ ] Onion skin, tweens, masks, effects and scenes work on them as they do on other drawings
-- [ ] MP4 and SWF exports, where a pixel drawing is a picture
+- [x] Pixel drawings next to vector ones, on the same timeline. A cel is one or the other, and a layer can hold both
+- [x] A pixel brush with a size, softness, opacity and pressure, and a hard-edged setting for pixel art
+- [x] An eraser, an eyedropper and a bucket that work on pixels
+- [x] Onion skin, tweens, masks, effects and scenes work on them as they do on other drawings
+- [x] MP4 and SWF exports, where a pixel drawing is a picture
 
 **Then, brushes with character:**
 
@@ -262,13 +262,19 @@ Before anyone outside your friends gets it:
 - [ ] A few good brushes to start with, and saving your own
 - [ ] Importing `.abr` (Photoshop) brushes
 
-**How:** a pixel drawing is stored as small square tiles, and only the ones with paint on them. A stroke only saves the tiles it changed, so undo and autosave stay small. The brush is painted on the graphics card, as effects are, and read back once the stroke ends. craft-libs has a reader for `.abr`.
+**How:** a pixel drawing is stored as small square tiles, and only the ones with paint on them. A stroke only saves the tiles it changed, so undo and autosave stay small. The brush is painted by the processor, a tile at a time, and only the tiles that changed go to the graphics card. That was quick enough, and there's nothing to read back. On a 4K drawing a picture takes 3 to 9 ms with brushes up to 500 px, and about 33 ms with the biggest one, 1000 px (measured on the Mac it's built on). craft-libs has a reader for `.abr`.
+
+**Watch out for:**
+
+- Paint is one color for now. With a gradient picked, the brush uses its middle color and says so.
+- A whole painted drawing can be moved, but only resized or turned as a tween or a scene. Handles for it belong with selecting pixels, in M15b.
+- The graphics card can hold about five or six full 4K drawings at once at 100 %. With more than that on screen they're shown with less detail.
 
 **Pass:** a 4K drawing keeps up with the pen, and a brush pack you already use looks right.
 
 ### M15b. The rest of pixels
 
-- [ ] Basic image editing: selecting, moving, adjusting color, and drawing on imported pictures
+- [ ] Basic image editing: selecting part of a painting with a box or the lasso (which only select a whole one for now), moving, adjusting color, and drawing on imported pictures
 - [ ] Grouping pixels: a selected part of a pixel drawing can be kept as its own piece, so it doesn't paint over what's under it
 - [ ] Turning textures into brushes
 - [ ] Importing brushes: `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita)

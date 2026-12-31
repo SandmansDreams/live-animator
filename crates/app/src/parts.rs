@@ -39,6 +39,55 @@ pub fn tip(r: Response, name: &str, keys: &str, about: &str) -> Response {
     if r.enabled() { r.on_hover_ui(show) } else { r.on_disabled_hover_ui(show) }
 }
 
+/// How thick a line is: a slider that goes by whole pixels, or smoothly with Option held, and a box
+/// to type any number in. Returns whether it changed, and whether that's done with for now.
+pub fn width_field(ui: &mut Ui, width: &mut f32, range: std::ops::RangeInclusive<f32>, name: egui::Id) -> (bool, bool) {
+    let was = *width;
+    ui.horizontal(|ui| {
+        // Thin lines matter most, so they get most of the room.
+        let slider = egui::Slider::new(width, range.clone()).logarithmic(true).show_value(false);
+        let hint = if cfg!(target_os = "macos") { "Hold Option to slide smoothly." } else { "Hold Alt to slide smoothly." };
+        let slid = ui.add(slider).labelled_by(name).on_hover_text(hint);
+        if slid.changed() {
+            *width = if ui.input(|i| i.modifiers.alt) { (*width * 10.0).round() / 10.0 } else { whole(*width, was, slid.dragged()) };
+            *width = width.clamp(*range.start(), *range.end());
+        }
+        let typed = number(ui, width, name, |d| d.range(range).speed(0.2).max_decimals(1).suffix(" px"));
+        (slid.changed() || typed.changed(), settled(&slid) || settled(&typed))
+    })
+    .inner
+}
+/// Whether someone has just finished dragging or typing a value.
+pub fn settled(r: &Response) -> bool {
+    r.drag_stopped() || r.lost_focus()
+}
+/// The whole number nearest to where a slider is. An arrow key always gets to the next one.
+fn whole(now: f32, was: f32, dragged: bool) -> f32 {
+    if dragged || now.round() != was.round() {
+        now.round()
+    } else if now > was {
+        was.floor() + 1.0
+    } else {
+        was.ceil() - 1.0
+    }
+}
+/// A box to type a number in, or to drag. While someone is typing it keeps what they typed, even
+/// where that gets changed to something that's possible: egui would start the box over then.
+pub fn number<N: egui::emath::Numeric>(ui: &mut Ui, v: &mut N, name: egui::Id, set_up: impl for<'a> FnOnce(egui::DragValue<'a>) -> egui::DragValue<'a>) -> Response {
+    let key = name.with("typed");
+    let typed = ui.data(|d| d.get_temp::<f64>(key));
+    if let Some(typed) = typed {
+        *v = N::from_f64(typed);
+    }
+    let r = ui.add(set_up(egui::DragValue::new(v))).labelled_by(name);
+    if r.has_focus() && (r.changed() || typed.is_some()) {
+        ui.data_mut(|d| d.insert_temp(key, v.to_f64()));
+    } else if typed.is_some() {
+        ui.data_mut(|d| d.remove::<f64>(key));
+    }
+    r
+}
+
 /// A button with an icon before its name.
 pub fn button(ui: &mut Ui, icon: &str, name: &str) -> Response {
     let r = ui.button(format!("{icon}  {name}"));
@@ -245,12 +294,12 @@ impl App {
         let paint = ui.painter();
         paint.rect_filled(rect, CornerRadius::same(4), back);
         let family = if on { FontFamily::Name(FILLED.into()) } else { FontFamily::Proportional };
-        paint.text(pos2(rect.center().x, rect.top() + 12.5), Align2::CENTER_CENTER, icons::of(e.action), FontId::new(19.0, family), ink);
+        paint.text(pos2(rect.center().x, rect.top() + 10.5), Align2::CENTER_CENTER, icons::of(e.action), FontId::new(17.0, family), ink);
         let small = FontId::proportional(10.5);
         let mut words = egui::text::LayoutJob::simple_singleline(e.name.to_owned(), small.clone(), ink);
         words.append(&format!("({keys})"), 3.0, egui::TextFormat::simple(small, soft));
         let words = paint.layout_job(words);
-        paint.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - 2.5 - words.size().y), words, ink);
+        paint.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - 1.5 - words.size().y), words, ink);
         if tip(r, e.name, &keys, help::about(e.action)).clicked() {
             self.act(e.action, &ui.ctx().clone());
         }

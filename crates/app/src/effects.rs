@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::panels::color_button;
+use crate::parts::number;
 use crate::theme::{Colors, colors};
 use crate::timeline::{Drag, Map, diamond};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
@@ -130,8 +131,7 @@ impl App {
             _ => 0.5,
         };
         let decimals = if k.unit == " s" { 2 } else { 1 };
-        let field = egui::DragValue::new(&mut v).range(k.min..=k.max).speed(step).max_decimals(decimals).suffix(k.unit);
-        let r = ui.add(field).labelled_by(name);
+        let r = number(ui, &mut v, name, |d| d.range(k.min..=k.max).speed(step).max_decimals(decimals).suffix(k.unit));
         self.settle(&r, || set(v));
         if k.kind == KnobKind::Number {
             self.knob_keys(ui, on, e, k.name, &[k.key]);
@@ -215,7 +215,7 @@ impl App {
         ui.horizontal(|ui| {
             let name = ui.label("Crossfade").on_hover_text("How long the item before it takes to turn into this one").id;
             let mut seconds = into.len.seconds() as f32;
-            let r = ui.add(egui::DragValue::new(&mut seconds).range(0.04..=60.0).speed(0.02).max_decimals(2).suffix(" s")).labelled_by(name);
+            let r = number(ui, &mut seconds, name, |d| d.range(0.04..=60.0).speed(0.02).max_decimals(2).suffix(" s"));
             let id = item.id;
             self.settle(&r, || Command::SetTransition { item: id, len: Some(Tick::from_seconds(f64::from(seconds))) });
             if ui.button("Remove").on_hover_text("Go straight from one to the other").clicked() {
