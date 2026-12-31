@@ -4,7 +4,7 @@
 use crate::actions::{ALL, Action, MENUS};
 use crate::app::{App, Tool};
 use crate::icons;
-use crate::parts::{keys_of, strong};
+use crate::parts::{all_keys_of, strong};
 use crate::timeline::Edit;
 use eframe::egui::{self, RichText, Ui};
 
@@ -27,15 +27,20 @@ pub fn about(action: Action) -> &'static str {
         Action::FitStage => "Show the whole stage in the window.",
         Action::NewCel => "Start a new drawing at the playhead, on the current layer.",
         Action::DuplicateCel => "Start a new cel at the playhead with a copy of the current drawing.",
+        Action::Extend => "Hold what's selected, or what's under the playhead, for one more frame. Everything after it moves along.",
+        Action::ExtendTo => "Hold the closest cel before the playhead until it gets there.",
+        Action::RemoveFrame => "Take a frame away from what's selected, or from what's under the playhead. Everything after it moves back.",
+        Action::RemoveItems => "Take what's selected off the timeline, frames and all.",
+        Action::Delete => "Delete what's selected. Frames with drawings in them stay on the timeline, empty.",
         Action::Group => "Keep these cels together, so they move as one.",
         Action::SplitHere => "Cut the item in two where the playhead is.",
         Action::BreakApart => "Turn it into drawings you can change like any other.",
         Action::Crossfade => "Turn one item into the next one gradually.",
         Action::Link => "Keep these together, so moving one moves them all.",
         Action::Unlink => "Let each part move by itself.",
-        Action::MoveTool => "Move items on the timeline. Drag their edges to make them shorter or longer.",
+        Action::MoveTool => "Move items on the timeline. Drag their edges to make them shorter or longer, or hold Alt to stretch them.",
         Action::SplitTool => "Click an item on the timeline to cut it in two.",
-        Action::StretchTool => "Drag an item's edge to play it faster or slower. Drawings and keyframes spread out to fit.",
+        Action::StretchTool => "Drag an item's edge to make it slower or faster. Select several to stretch them all. Whatever is in the way gets pushed along.",
         Action::NewLayer => "Things on a higher layer cover what's on the ones below.",
         Action::NewGuide => "A layer to work from. It's never in an export.",
         Action::GuideLayer => "Guide layers are only here to work from. They're never in an export.",
@@ -71,7 +76,7 @@ impl App {
         }
         match self.edit {
             Edit::Split => return format!("Click an item on the timeline to split it. Hold {command} to split between frames. Press Esc when you're done."),
-            Edit::Stretch => return "Drag an item's edge on the timeline to play it faster or slower. Press Esc when you're done.".into(),
+            Edit::Stretch => return "Drag an item's edge on the timeline to stretch it, or select several to stretch them all. Press Esc when you're done.".into(),
             Edit::Move => {}
         }
         let words = match self.tool {
@@ -79,13 +84,16 @@ impl App {
             Tool::Select => match self.selection.as_slice() {
                 [] if !self.inside.is_empty() => "You're inside a scene. Press Esc to go back out.",
                 [] => "Click something to select it, or drag a box around several things.",
+                [id] if self.timeline().item(*id).and_then(|(_, i)| i.motion()).is_some_and(|m| m.keys.len() > 1) => {
+                    "Drag the line it moves along to bend it, or double-click the line to make it straight. If something is in the way, hold Alt."
+                }
                 [_] if self.selected_instance().is_some() => "Double-click the scene to go inside it. Right-click for everything you can do with it.",
                 [_] => "Right-click it for everything you can do with it.",
-                _ => "Drag to move them all. Shift-click takes one out or adds another.",
+                _ => "Drag to move them all. L holds each one for a frame longer. Shift-click takes one out or adds another.",
             },
-            Tool::Brush => "Drag on the stage to draw. [ and ] change the size, and N starts a new cel.",
+            Tool::Brush => "Drag on the stage to draw. [ and ] change the size, N starts a new cel, and L holds it longer.",
             Tool::Eraser => "Drag over a drawing to erase it. [ and ] change the size.",
-            Tool::Line => "Drag to draw a line. Hold Shift to keep it level, upright or diagonal.",
+            Tool::Line => "Drag to draw a line. Hold Alt to snap to other lines, or Shift to keep it level, upright or diagonal.",
             Tool::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",
             Tool::Oval => "Drag to draw an oval. Hold Shift for a circle.",
             Tool::Bucket => "Click inside a closed area to fill it.",
@@ -130,7 +138,7 @@ impl App {
                             ui.label(e.name.trim_end_matches('…'));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(8.0);
-                                ui.label(RichText::new(keys_of(ui, e)).weak());
+                                ui.label(RichText::new(all_keys_of(ui, e)).weak());
                             });
                         });
                     }

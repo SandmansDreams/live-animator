@@ -7,7 +7,7 @@ use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use engine::settings::{BRUSH, ERASER, HOLD, ONION, SCENES, Value};
-use engine::{Command, Id, Item, Kind};
+use engine::{Command, Id, Item, Kind, Layer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -43,6 +43,10 @@ pub enum Action {
     Bigger,
     NewCel,
     DuplicateCel,
+    Extend,
+    ExtendTo,
+    RemoveFrame,
+    RemoveItems,
     Group,
     Ungroup,
     MoveTool,
@@ -121,12 +125,13 @@ pub const ALL: &[Entry] = &[
     entry(Action::Copy, "Edit", "Copy", &[cmd(Key::C)], false),
     entry(Action::Paste, "Edit", "Paste", &[cmd(Key::V)], false),
     entry(Action::Delete, "Edit", "Delete", &[key(Key::Backspace), key(Key::Delete)], false),
+    entry(Action::RemoveItems, "Edit", "Remove from Timeline", &[shift(Key::Backspace)], false),
     entry(Action::SelectAll, "Edit", "Select All", &[cmd(Key::A)], false),
     entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
     entry(Action::Tool(Tool::Brush), "Tools", "Brush", &[key(Key::B)], true),
     entry(Action::Tool(Tool::Eraser), "Tools", "Eraser", &[key(Key::E)], false),
-    entry(Action::Tool(Tool::Line), "Tools", "Line", &[key(Key::L)], false),
+    entry(Action::Tool(Tool::Line), "Tools", "Line", &[shift(Key::L)], false),
     entry(Action::Tool(Tool::Rectangle), "Tools", "Rectangle", &[key(Key::R)], false),
     entry(Action::Tool(Tool::Oval), "Tools", "Oval", &[key(Key::O)], false),
     entry(Action::Tool(Tool::Bucket), "Tools", "Bucket", &[key(Key::G)], false),
@@ -143,8 +148,12 @@ pub const ALL: &[Entry] = &[
     entry(Action::AddKey, "Animate", "Add Keyframe", &[key(Key::K)], true),
     entry(Action::DeleteKey, "Animate", "Delete Keyframe", &[shift(Key::K)], false),
     entry(Action::EditShapes, "Animate", "Edit Shapes", &[], true),
-    entry(Action::NewCel, "Timeline", "New Cel", &[key(Key::N)], false),
-    entry(Action::DuplicateCel, "Timeline", "Duplicate Cel", &[key(Key::D)], false),
+    // The F keys are for hands that know Flash.
+    entry(Action::NewCel, "Timeline", "New Cel", &[key(Key::N), key(Key::F7)], false),
+    entry(Action::DuplicateCel, "Timeline", "Duplicate Cel", &[key(Key::D), key(Key::F6)], false),
+    entry(Action::Extend, "Timeline", "Extend by One Frame", &[key(Key::L), key(Key::F5)], true),
+    entry(Action::ExtendTo, "Timeline", "Extend to Playhead", &[shift(Key::N)], false),
+    entry(Action::RemoveFrame, "Timeline", "Remove Frame", &[key(Key::J), shift(Key::F5)], false),
     entry(Action::Group, "Timeline", "Group", &[cmd(Key::G)], true),
     entry(Action::Ungroup, "Timeline", "Ungroup", &[cmd_shift(Key::G)], false),
     entry(Action::SplitHere, "Timeline", "Split at Playhead", &[key(Key::S)], true),
@@ -229,6 +238,7 @@ impl App {
         match action {
             Action::Undo => self.editor.can_undo().is_some(),
             Action::Redo => self.editor.can_redo().is_some(),
+            Action::RemoveItems => !self.selection.is_empty(),
             Action::Delete | Action::Cut | Action::Copy | Action::MakeScene => !self.selection.is_empty() || self.picked.is_some(),
             Action::Paste => self.copied.is_some(),
             Action::Link => self.selection.len() > 1,
@@ -280,6 +290,7 @@ impl App {
             Action::Copy => self.copy(ctx),
             Action::Paste => self.paste(),
             Action::Delete => self.delete_selected(),
+            Action::RemoveItems => self.run(&Command::DeleteItems(self.selection.clone())),
             Action::SelectAll => self.select_all(),
             Action::MakeScene => self.make_scene(),
             Action::OpenScene => {
@@ -323,6 +334,9 @@ impl App {
                 self.stop();
                 self.run(&Command::NewCel { layer, frame, hold, copy: action == Action::DuplicateCel });
             }
+            Action::Extend => self.extend(),
+            Action::ExtendTo => self.extend_to_playhead(),
+            Action::RemoveFrame => self.remove_frame(),
             Action::Group => self.run(&Command::Group(self.selection.clone())),
             Action::Ungroup => self.run(&Command::Ungroup(self.selection.clone())),
             Action::SplitHere => self.split_here(),
@@ -412,6 +426,65 @@ impl App {
             return self.say("Move the playhead to where you want to split.");
         }
         self.run(&Command::Split { items, at });
+    }
+
+    /// What's selected, for changing how long it lasts. A cel that was only just added doesn't count
+    /// once the playhead has left it.
+    fn chosen_to_extend(&self) -> Vec<&Item> {
+        let left_behind = |i: &Item| self.selection.len() == 1 && self.fresh == Some(i.id) && !i.contains(self.playhead);
+        self.selected().filter(|i| !left_behind(i)).collect()
+    }
+
+    /// What changing lengths by a frame is for: what's selected, or else what's under the playhead on
+    /// the selected layers.
+    fn to_lengthen(&self) -> Vec<Id> {
+        let chosen: Vec<Id> = self.chosen_to_extend().iter().map(|i| i.id).collect();
+        if !chosen.is_empty() {
+            return chosen;
+        }
+        self.layers().iter().filter_map(|l| self.timeline().layer(*l)?.item_at(self.playhead)).map(|i| i.id).collect()
+    }
+
+    /// Takes a frame away from those, and from any empty space under the playhead on the selected
+    /// layers if nothing is selected.
+    fn remove_frame(&mut self) {
+        self.stop();
+        let items = self.to_lengthen();
+        let gaps = if self.chosen_to_extend().is_empty() { self.layers() } else { Vec::new() };
+        self.run(&Command::RemoveFrame { items, gaps, frame: self.frame() });
+    }
+
+    /// Holds them for a frame longer. If there's nothing there either, the last cel reaches up to the playhead, like F5 in
+    /// Flash.
+    fn extend(&mut self) {
+        self.stop();
+        let items = self.to_lengthen();
+        if items.is_empty() {
+            return self.extend_to_playhead();
+        }
+        self.run(&Command::Extend { items, frame: self.frame() });
+    }
+
+    /// What ends before the playhead and can be held up to it, one for each layer: the closest
+    /// selected item, or else the closest of any on the selected layers.
+    pub(crate) fn to_reach_playhead(&self) -> Vec<Id> {
+        let chosen: Vec<Id> = self.chosen_to_extend().iter().map(|i| i.id).collect();
+        let layers = self.layers();
+        let reach = self.project().rate.frames(self.frame() + 1);
+        let last = |l: &Layer| {
+            let counts = |i: &&Item| i.start < reach && if chosen.is_empty() { layers.contains(&l.id) } else { chosen.contains(&i.id) };
+            l.items.iter().rfind(counts).filter(|i| i.end() < reach).map(|i| i.id)
+        };
+        self.timeline().layers.iter().filter_map(|l| last(l)).collect()
+    }
+
+    fn extend_to_playhead(&mut self) {
+        self.stop();
+        let items = self.to_reach_playhead();
+        if items.is_empty() {
+            return self.say("Move the playhead past the end of a cel to extend it up to there.");
+        }
+        self.run(&Command::ExtendTo { items, frame: self.frame() });
     }
 
     /// The item a new keyframe goes on: the selected one, or else the one showing on the current

@@ -302,13 +302,13 @@ impl App {
             self.selection.clear();
         }
         under_names.context_menu(|ui| self.empty_menu(ui));
+        let chosen = self.layers();
         for (n, layer) in timeline.layers.iter().enumerate() {
             let row = Rect::from_min_max(pos2(all.left(), m.top(n)), pos2(all.right(), m.top(n + 1)));
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let active = layer.id == self.layer;
-            ui.painter().rect_filled(row, 0, if active { c.row_active } else { c.row });
+            ui.painter().rect_filled(row, 0, if chosen.contains(&layer.id) { c.row_active } else { c.row });
             ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, c.line));
             let track = Rect::from_min_max(pos2(tracks_x, row.top()), row.max);
             self.grid(ui, c, m, track);
@@ -317,7 +317,12 @@ impl App {
             }
             App::draw_crossfades(ui, c, layer, m, track);
             self.split_line(ui, c, m, track);
-            self.name(ui, c, layer, Rect::from_min_max(row.min, pos2(tracks_x, row.bottom())));
+            self.name(ui, c, layer, chosen.contains(&layer.id), Rect::from_min_max(row.min, pos2(tracks_x, row.bottom())));
+            if layer.id == self.layer {
+                // The one that's drawn on, among however many are selected.
+                let edge = Rect::from_min_max(row.min + vec2(0.0, 3.0), pos2(row.left() + 3.0, row.bottom() - 4.0));
+                ui.painter().rect_filled(edge, 2, c.accent);
+            }
         }
         self.empty_space(ui, &empty, &timeline, m);
         self.rename_item(ui, &timeline, m, tracks);
@@ -358,10 +363,10 @@ impl App {
 
     // ----- layer names ----------------------------------------------------------------------------
 
-    fn name(&mut self, ui: &mut Ui, c: &Colors, layer: &Arc<Layer>, rect: Rect) {
+    fn name(&mut self, ui: &mut Ui, c: &Colors, layer: &Arc<Layer>, chosen: bool, rect: Rect) {
         let id = ui.scope_id().with(("layer", layer.id));
         let r = ui.interact(rect, id, Sense::click_and_drag());
-        r.widget_info(|| WidgetInfo::selected(Role::Button, true, self.layer == layer.id, &layer.name));
+        r.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &layer.name));
         ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c.line));
 
         let eye = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, ROW - 4.0));
@@ -389,7 +394,9 @@ impl App {
         }
         ui.painter().with_clip_rect(free.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(12.5), color);
 
-        if r.clicked() || r.secondary_clicked() || r.drag_started() {
+        if r.clicked() {
+            self.choose_layer(layer.id, ui.input(|i| i.modifiers));
+        } else if r.secondary_clicked() || r.drag_started() {
             self.layer = layer.id;
         }
         if r.double_clicked() {
@@ -511,7 +518,7 @@ impl App {
         let on_line = |p: Pos2| near_edge(rect, p.x).is_none() && line.is_some_and(|a| on_volume_line(item, a, m, p));
         let edge = r.hover_pos().or(r.interact_pointer_pos()).and_then(|p| near_edge(rect, p.x));
         if r.hovered() && edge.is_some() && self.drag.is_none() {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            edge_cursor(ui, self.edit == Edit::Stretch || keys.alt);
         } else if self.drag.is_none() && r.hover_pos().is_some_and(on_line) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
@@ -519,6 +526,7 @@ impl App {
         if r.clicked() || r.drag_started() {
             self.on_stage = false;
             self.picked = None;
+            self.fresh = None;
         }
         if r.double_clicked()
             && let Some(p) = r.interact_pointer_pos()
@@ -563,7 +571,7 @@ impl App {
                 self.selection.push(item.id);
             }
             self.drag = Some(match (near_edge(rect, from.x), item.sound(), line) {
-                (Some(edge), ..) => Drag::Edge { item: item.id, edge, from, stretch: self.edit == Edit::Stretch },
+                (Some(edge), ..) => Drag::Edge { item: item.id, edge, from, stretch: self.edit == Edit::Stretch || keys.alt },
                 (None, Some(s), Some(area)) if on_line(from) => {
                     Drag::Volume { item: item.id, was: s.levels.clone(), point: None, at: m.time(from.x) - item.start, from, area }
                 }
@@ -669,8 +677,14 @@ impl App {
         let beside = if under { self.timeline().layers.last().map_or(self.layer, |l| l.id) } else { self.layer };
         self.new_layer_buttons(ui, beside, under);
         ui.separator();
-        let others: &[Action] = if under { &[Action::Import, Action::SelectAll, Action::Fit] } else { &[Action::NewCel, Action::Paste, Action::SelectAll, Action::Fit] };
-        self.menu_actions(ui, others);
+        if under {
+            return self.menu_actions(ui, &[Action::Import, Action::SelectAll, Action::Fit]);
+        }
+        self.menu_actions(ui, &[Action::NewCel]);
+        if !self.to_reach_playhead().is_empty() {
+            self.menu_actions(ui, &[Action::ExtendTo]);
+        }
+        self.menu_actions(ui, &[Action::Paste, Action::SelectAll, Action::Fit]);
     }
 
     /// For adding a layer just above or below another one.
@@ -718,6 +732,7 @@ impl App {
         if r.clicked() {
             if !more {
                 self.selection.clear();
+                self.more_layers.1.clear();
             }
             if let Some(p) = here {
                 self.go_to(m.frame(p.x).floor() as i64);
@@ -762,13 +777,13 @@ impl App {
                 }
             }
             Drag::Edge { item, edge, from, stretch } => {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                edge_cursor(ui, *stretch);
                 let by = self.snapped(m, at.x - from.x, &[*item], *item, Some(*edge), keys);
                 let (item, edge) = (*item, *edge);
                 if by == Tick::ZERO {
                     self.trying = None;
                 } else {
-                    self.try_out(if *stretch { Command::Stretch { item, edge, by } } else { Command::ResizeItem { item, edge, by } });
+                    self.try_out(if *stretch { Command::Stretch { items: self.selection.clone(), item, edge, by } } else { Command::ResizeItem { item, edge, by } });
                 }
             }
             Drag::New { media } => self.drag_new(ui, c, *media, at, keys),
@@ -936,6 +951,30 @@ fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &It
     let y = if i.motion.keys.len() > 1 { rect.top() + 7.0 } else { rect.center().y };
     let size = if i.motion.keys.len() > 1 { 10.0 } else { 11.0 };
     inner.text(pos2(rect.left() + 6.0, y), Align2::LEFT_CENTER, format!("{}  {name}", icons::FILM_SLATE), FontId::proportional(size), fade(c.text));
+}
+
+/// The mouse over an edge that can be dragged. Stretching has its own: the usual arrows, between two
+/// lines they push apart. No system has a cursor like that, so it's drawn.
+fn edge_cursor(ui: &Ui, stretch: bool) {
+    let at = ui.input(|i| i.pointer.latest_pos()).filter(|_| stretch);
+    let Some(at) = at else { return ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal) };
+    ui.ctx().set_cursor_icon(CursorIcon::None);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("stretch cursor")));
+    // The light edge keeps it visible over anything.
+    for (width, color) in [(5.0, Color32::WHITE), (2.0, Color32::BLACK)] {
+        let line = |a: egui::Vec2, b: egui::Vec2| {
+            painter.line_segment([at + a, at + b], Stroke::new(width, color));
+            // Round ends, so the light edge goes all the way around.
+            painter.circle_filled(at + a, width / 2.0, color);
+            painter.circle_filled(at + b, width / 2.0, color);
+        };
+        line(vec2(-7.0, 0.0), vec2(7.0, 0.0));
+        for side in [-1.0, 1.0] {
+            line(vec2(12.0 * side, -7.0), vec2(12.0 * side, 7.0));
+            line(vec2(7.5 * side, 0.0), vec2(4.0 * side, -3.5));
+            line(vec2(7.5 * side, 0.0), vec2(4.0 * side, 3.5));
+        }
+    }
 }
 
 fn near_edge(rect: Rect, x: f32) -> Option<Edge> {

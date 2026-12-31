@@ -1,6 +1,6 @@
 //! Arranging items on layers: moving, trimming, stretching, splitting and linking them.
 
-use crate::command::{Edge, GONE, Refused};
+use crate::command::{Edge, GONE, Refused, blank};
 use crate::clip::{Clip, Media, MediaKind, tidy};
 use crate::effects::Effect;
 use crate::project::{Cel, Id, Item, Kind, Layer, Project, Timeline};
@@ -113,6 +113,28 @@ pub(crate) fn take(t: &mut Timeline, ids: &[Id]) -> Result<Vec<(usize, Item)>, R
     if taken.is_empty() { Err(GONE) } else { Ok(taken) }
 }
 
+/// Deletes what's in these items and whatever they're linked to, but not the frames it was in.
+pub(crate) fn empty(t: &mut Timeline, ids: &[Id]) -> Result<(), Refused> {
+    let ids = linked(t, ids);
+    let gone: Vec<Id> = t.find_all(&ids).iter().filter(|(_, i)| matches!(i.kind, Kind::Clip(_) | Kind::Title(_))).map(|(_, i)| i.id).collect();
+    if t.find_all(&ids).is_empty() {
+        return Err(GONE);
+    }
+    for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(|i| gone.contains(&i.id))) {
+        Arc::make_mut(layer).items.retain(|i| !gone.contains(&i.id));
+    }
+    each(t, &ids, |i| {
+        match &mut i.kind {
+            Kind::Group(cels) => cels.iter_mut().for_each(|c| c.drawing = blank()),
+            kind => *kind = Kind::Cel(blank()),
+        }
+        // Like a new cel, so nothing is left over for the next drawing.
+        (i.tween, i.into) = (None, None);
+        i.effects.clear();
+    });
+    Ok(())
+}
+
 /// Empties a stretch of a layer. An item sticking out of both sides becomes two.
 fn clear(layer: &mut Layer, from: Tick, to: Tick, rate: Rate) {
     let mut kept = Vec::with_capacity(layer.items.len() + 1);
@@ -162,13 +184,19 @@ fn put_all(layer: &mut Layer, mut items: Vec<Item>, rate: Rate) {
     layer.items = kept;
 }
 
-/// Makes room on some layers by moving everything from `at` onwards later. Anything linked to what
-/// moves goes with it, along with everything after that on its own layer. Items across `at` are
+/// Makes room on some layers by moving everything from `at` onwards later. Items across `at` are
 /// split, with whatever they're linked to.
 pub(crate) fn open_gap(t: &mut Timeline, rate: Rate, layers: &[usize], at: Tick, len: Tick) {
     let across: Vec<Id> = layers.iter().filter_map(|n| t.layers[*n].item_at(at)).filter(|i| i.start < at).map(|i| i.id).collect();
     split(t, rate, &across, at, false);
-    let mut from: HashMap<usize, Tick> = layers.iter().map(|n| (*n, at)).collect();
+    push_later(t, rate, layers.iter().map(|n| (*n, at)).collect(), len);
+}
+
+/// Moves everything from a moment onwards later, or earlier if `len` is negative, on each of these
+/// layers. There has to be room for earlier. Anything linked to what
+/// moves goes with it, along with everything after that on its own layer.
+fn push_later(t: &mut Timeline, rate: Rate, mut from: HashMap<usize, Tick>, len: Tick) {
+    let layers: Vec<usize> = from.keys().copied().collect();
     loop {
         let moving = |n: usize, i: &Item| from.get(&n).is_some_and(|f| i.start >= *f);
         let links: HashSet<Id> =
@@ -370,11 +398,265 @@ fn move_edge(item: &mut Item, edge: Edge, by: Tick) {
     }
 }
 
-/// Makes everything about an item happen faster or slower by dragging one of its edges.
-pub(crate) fn stretch(t: &mut Timeline, around: &Around, id: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
-    let item = t.item(id).ok_or(GONE)?.1;
-    let len = if edge == Edge::End { item.len + by } else { item.len - by };
-    set_len(t, around, id, edge, len)
+/// Holds items for `by` longer, and moves what comes after them on their layers later by as much.
+/// The extra time goes in at `at` for the items that are there, so in a frame group it's that cel
+/// that's held. The rest get it at their ends.
+pub(crate) fn extend(t: &mut Timeline, around: &Around, ids: &[Id], at: Tick, by: Tick) -> Result<(), Refused> {
+    let rate = around.rate;
+    // Where in each item the time goes. Earlier ones move the later ones along, but not that.
+    let mut waiting: Vec<(Id, Tick)> = t.find_all(ids).iter().map(|(_, i)| (i.id, if i.contains(at) { at - i.start } else { i.last_frame(rate) })).collect();
+    let mut done: HashSet<Id> = HashSet::new();
+    while !waiting.is_empty() {
+        // One from each layer at a time, so things that are linked across layers move only once.
+        let (mut from, mut now, mut later) = (HashMap::new(), Vec::new(), Vec::new());
+        for (id, inside) in waiting {
+            let edge = same_end(t, id);
+            if edge.iter().any(|(_, i)| done.contains(i)) {
+                continue;
+            }
+            let end = t.item(id).ok_or(GONE)?.1.end();
+            if edge.iter().any(|(n, _)| from.contains_key(n)) {
+                later.push((id, inside));
+            } else if room_to_grow(t, &edge, by, around) == by {
+                from.extend(edge.iter().map(|(n, _)| (*n, end)));
+                done.extend(edge.iter().map(|(_, i)| *i));
+                now.push((id, edge, inside));
+            }
+        }
+        push_later(t, rate, from, by);
+        for (id, edge, inside) in now {
+            grow(t, rate, id, &edge, inside, by);
+        }
+        waiting = later;
+    }
+    if done.is_empty() { Err(NO_MORE) } else { Ok(()) }
+}
+
+/// Takes a frame away from items, or from the empty space on some layers, and closes up after it.
+pub(crate) fn remove_frame(t: &mut Timeline, rate: Rate, ids: &[Id], gaps: &[Id], at: Tick) -> Result<(), Refused> {
+    let mut waiting: Vec<(Id, Tick)> = t.find_all(ids).iter().map(|(_, i)| (i.id, if i.contains(at) { at - i.start } else { i.last_frame(rate) })).collect();
+    let mut done: HashSet<Id> = HashSet::new();
+    let (mut from, mut by) = (HashMap::new(), rate.frame());
+    for (n, layer) in t.layers.iter().enumerate().filter(|(_, l)| gaps.contains(&l.id)) {
+        let next = layer.items.partition_point(|i| i.start <= at);
+        let before = next.checked_sub(1).map_or(Tick::ZERO, |b| layer.items[b].end());
+        if let Some(after) = layer.items.get(next).filter(|_| before <= at) {
+            by = by.min(after.start - before);
+            from.insert(n, at);
+        }
+    }
+    if waiting.is_empty() && from.is_empty() {
+        return Err(Refused("There's no frame here to take away."));
+    }
+    loop {
+        // One from each layer at a time, like extending.
+        let mut later = Vec::new();
+        for (id, inside) in waiting {
+            let edge = same_end(t, id);
+            if edge.iter().any(|(_, i)| done.contains(i)) {
+                continue;
+            }
+            if edge.iter().any(|(n, _)| from.contains_key(n)) {
+                later.push((id, inside));
+                continue;
+            }
+            let item = t.item(id).ok_or(GONE)?.1;
+            let (frame, end) = (item.start + inside, item.end());
+            let ids: Vec<Id> = edge.iter().map(|(_, i)| *i).collect();
+            each(t, &ids, |i| by = by.min(i.drop_frame((frame - i.start).max(Tick::ZERO), rate)));
+            from.extend(edge.iter().map(|(n, _)| (*n, end)));
+            done.extend(ids);
+        }
+        for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(|i| i.len <= Tick::ZERO)) {
+            Arc::make_mut(layer).items.retain(|i| i.len > Tick::ZERO);
+        }
+        push_later(t, rate, std::mem::take(&mut from), Tick::ZERO - by);
+        if t.layers.iter().any(|l| l.items.first().is_some_and(|i| i.start < Tick::ZERO) || l.items.windows(2).any(|w| w[1].start < w[0].end())) {
+            return Err(Refused("Something linked to what comes after this has no room to move back. Unlink it first."));
+        }
+        if later.is_empty() {
+            return Ok(());
+        }
+        (waiting, by) = (later, rate.frame());
+    }
+}
+
+/// Holds items until `to`. What comes after them only moves if it's in the way.
+pub(crate) fn extend_to(t: &mut Timeline, around: &Around, ids: &[Id], to: Tick) -> Result<(), Refused> {
+    let rate = around.rate;
+    let (mut done, mut short) = (false, false);
+    for id in ids {
+        let item = t.item(*id).ok_or(GONE)?.1;
+        let (end, last) = (item.end(), item.last_frame(rate));
+        if end >= to {
+            continue;
+        }
+        let edge = same_end(t, *id);
+        let by = room_to_grow(t, &edge, to - end, around);
+        if by <= Tick::ZERO {
+            short = true;
+            continue;
+        }
+        let next = edge.iter().filter_map(|(n, _)| t.layers[*n].items.iter().map(|i| i.start).find(|s| *s >= end)).min();
+        let push = next.map_or(Tick::ZERO, |s| end + by - s);
+        if push > Tick::ZERO {
+            push_later(t, rate, edge.iter().map(|(n, _)| (*n, end)).collect(), push);
+        }
+        grow(t, rate, *id, &edge, last, by);
+        done = true;
+    }
+    match (done, short) {
+        (true, _) => Ok(()),
+        (_, true) => Err(NO_MORE),
+        _ => Err(Refused("It already lasts until the playhead.")),
+    }
+}
+
+const NO_ROOM: Refused = Refused("There's no room to make it shorter or longer here.");
+const NO_MORE: Refused = Refused("There's no more of that video or sound to play. Stretch it to make it longer.");
+
+/// An item and the ones linked to it that end with it, each with its layer.
+fn same_end(t: &Timeline, id: Id) -> Vec<(usize, Id)> {
+    let Some((_, main)) = t.item(id) else { return Vec::new() };
+    let same = |i: &Item| i.id == id || (i.link.is_some() && i.link == main.link && i.end() == main.end());
+    t.layers.iter().enumerate().flat_map(|(n, l)| l.items.iter().filter(|i| same(i)).map(move |i| (n, i.id))).collect()
+}
+
+/// How much of `by` all of these can grow at their ends.
+fn room_to_grow(t: &Timeline, items: &[(usize, Id)], by: Tick, around: &Around) -> Tick {
+    let items: Vec<&Item> = items.iter().filter_map(|(_, id)| t.item(*id)).map(|(_, i)| i).collect();
+    let most = items.iter().fold(by, |by, i| within(i, Edge::End, by, around));
+    // Drawings only change by whole frames, and so does anything that ends with them.
+    if most < by && items.iter().any(|i| !is_clip(i)) { around.rate.frames(around.rate.frame_at(most)) } else { most }
+}
+
+/// Makes an item longer, with the ones that ended with it before anything was pushed. There has to
+/// be room already.
+fn grow(t: &mut Timeline, rate: Rate, id: Id, with: &[(usize, Id)], inside: Tick, by: Tick) {
+    let Some(at) = t.item(id).map(|(_, i)| i.start + inside) else { return };
+    let ids: Vec<Id> = with.iter().map(|(_, i)| *i).collect();
+    each(t, &ids, |i| i.hold_longer(at - i.start, by, rate));
+}
+
+/// Makes everything about some items happen faster or slower by dragging an edge of one of them. If
+/// there isn't enough room before them, it goes as far as it can.
+pub(crate) fn stretch(t: &mut Timeline, around: &Around, ids: &[Id], grabbed: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
+    let ids = if ids.contains(&grabbed) { ids } else { &[grabbed] };
+    let mut all = t.clone();
+    let Err(why) = stretch_all(&mut all, around, ids, grabbed, edge, by) else {
+        *t = all;
+        return Ok(());
+    };
+    if edge == Edge::End || by >= Tick::ZERO {
+        return Err(why);
+    }
+    let (mut fits, mut short, mut best) = (0, around.rate.count(Tick::ZERO - by), None);
+    while fits + 1 < short {
+        let middle = (fits + short) / 2;
+        let mut all = t.clone();
+        if stretch_all(&mut all, around, ids, grabbed, edge, around.rate.frames(-middle)).is_ok() {
+            (fits, best) = (middle, Some(all));
+        } else {
+            short = middle;
+        }
+    }
+    *t = best.ok_or(why)?;
+    Ok(())
+}
+
+fn stretch_all(t: &mut Timeline, around: &Around, ids: &[Id], grabbed: Id, edge: Edge, by: Tick) -> Result<(), Refused> {
+    let rate = around.rate;
+    let (row, held) = t.item(grabbed).map(|(n, i)| (n, i.clone())).ok_or(GONE)?;
+    let by = if edge == Edge::End { by } else { Tick::ZERO - by };
+    let picked: HashSet<Id> = ids.iter().copied().collect();
+    let mut items: Vec<Item> = t.find_all(ids).into_iter().map(|(_, i)| i.clone()).collect();
+    // The one that stays put comes first. Linked ones that start and end together count once.
+    items.sort_by_key(|i| if edge == Edge::End { (i.start.0, i.end().0) } else { (-i.end().0, -i.start.0) });
+    let mut seen = HashSet::new();
+    items.retain(|i| i.link.is_none_or(|l| seen.insert((l, i.start, i.end()))));
+    if items.len() == 1 {
+        return set_len(t, around, grabbed, edge, held.len + by);
+    }
+    // Everything between the side that stays put and the edge being dragged shares the change, so
+    // that edge stays under the mouse.
+    let counts = |i: &&Item| picked.contains(&i.id) && if edge == Edge::End { i.start <= held.start } else { i.start >= held.start };
+    let shared: i64 = t.layers[row].items.iter().filter(counts).map(|i| i.len.0).sum();
+    let factor = (shared + by.0).max(0) as f64 / shared.max(1) as f64;
+    // What each one touches on the side that stays put.
+    let touches = |i: &Item| {
+        let (n, _) = t.item(i.id)?;
+        let next = |o: &&Item| picked.contains(&o.id) && if edge == Edge::End { o.end() == i.start } else { o.start == i.end() };
+        t.layers[n].items.iter().find(next).map(|o| o.id)
+    };
+    let plan: Vec<(Id, Option<Id>, Tick)> = items.iter().map(|i| (i.id, touches(i), Tick((i.len.0 as f64 * factor).round() as i64))).collect();
+    for (id, beside, len) in plan {
+        if let Some(beside) = beside {
+            close_up(t, rate, id, beside, edge)?;
+        }
+        // In whole frames, so ones that were as long as each other still are.
+        set_len(t, around, id, edge, rate.snap(len).max(rate.frame()))?;
+    }
+    Ok(())
+}
+
+/// Moves an item, and any linked one that starts and ends with it, back next to another after that
+/// one got shorter.
+fn close_up(t: &mut Timeline, rate: Rate, id: Id, beside: Id, edge: Edge) -> Result<(), Refused> {
+    let (item, other) = (t.item(id).ok_or(GONE)?.1, t.item(beside).ok_or(GONE)?.1);
+    let gap = if edge == Edge::End { item.start - other.end() } else { other.start - item.end() };
+    let (start, end, link) = (item.start, item.end(), item.link);
+    let same = |i: &Item| i.id == id || (link.is_some() && i.link == link && i.start == start && i.end() == end);
+    let room = |l: &Arc<Layer>| {
+        let n = l.items.iter().position(same)?;
+        Some(if edge == Edge::End {
+            start - n.checked_sub(1).map_or(Tick::ZERO, |b| l.items[b].end())
+        } else {
+            l.items.get(n + 1).map_or(gap, |a| a.start - end)
+        })
+    };
+    let by = t.layers.iter().filter_map(room).fold(gap, Tick::min);
+    // Beside a clip that ends partway through a frame, a drawing stops at the nearest whole one.
+    let whole = t.layers.iter().flat_map(|l| &l.items).any(|i| same(i) && !is_clip(i));
+    let by = if whole { rate.frames(rate.frame_at(by)) } else { by };
+    if by > Tick::ZERO {
+        let by = if edge == Edge::End { Tick::ZERO - by } else { by };
+        for layer in t.layers.iter_mut().filter(|l| l.items.iter().any(same)) {
+            Arc::make_mut(layer).items.iter_mut().filter(|i| same(i)).for_each(|i| i.start = i.start + by);
+        }
+    }
+    Ok(())
+}
+
+/// Moves everything up to a moment earlier, on each of these layers, along with whatever is linked
+/// to it and everything before that. Returns whether there was room.
+fn push_earlier(t: &mut Timeline, rate: Rate, mut to: HashMap<usize, Tick>, len: Tick) -> bool {
+    let layers: Vec<usize> = to.keys().copied().collect();
+    loop {
+        let moving = |n: usize, i: &Item| to.get(&n).is_some_and(|f| i.end() <= *f);
+        let links: HashSet<Id> =
+            t.layers.iter().enumerate().flat_map(|(n, l)| l.items.iter().filter(move |i| moving(n, i))).filter_map(|i| i.link).collect();
+        let mut more = Vec::new();
+        for (n, l) in t.layers.iter().enumerate().filter(|(n, _)| !layers.contains(n)) {
+            let last = l.items.iter().rfind(|i| i.link.is_some_and(|k| links.contains(&k))).map(Item::end);
+            more.extend(last.filter(|e| to.get(&n).is_none_or(|f| e > f)).map(|e| (n, e)));
+        }
+        if more.is_empty() {
+            break;
+        }
+        to.extend(more);
+    }
+    let moving = |n: usize, i: &Item| to.get(&n).is_some_and(|f| i.end() <= *f);
+    let all: Vec<&Item> = t.layers.iter().enumerate().flat_map(|(n, l)| l.items.iter().filter(move |i| moving(n, i))).collect();
+    let len = if all.iter().any(|i| !is_clip(i)) { rate.round_up(len) } else { len };
+    if all.iter().any(|i| i.start < len) {
+        return false;
+    }
+    for (n, layer) in t.layers.iter_mut().enumerate() {
+        if layer.items.iter().any(|i| moving(n, i)) {
+            Arc::make_mut(layer).items.iter_mut().filter(|i| moving(n, i)).for_each(|i| i.start = i.start - len);
+        }
+    }
+    true
 }
 
 /// Sets how fast something plays, keeping where it starts.
@@ -395,7 +677,7 @@ pub(crate) fn set_speed(t: &mut Timeline, around: &Around, ids: &[Id], speed: f6
 }
 
 /// Gives an item another length by moving one edge, with everything in it spread out to fit. The
-/// ones linked to it that start and end with it do the same.
+/// ones linked to it that start and end with it do the same. Whatever is in the way is pushed along.
 fn set_len(t: &mut Timeline, around: &Around, id: Id, edge: Edge, len: Tick) -> Result<(), Refused> {
     let rate = around.rate;
     let items = take_edge(t, id, &[Edge::Start, Edge::End], |_| true)?;
@@ -427,9 +709,23 @@ fn set_len(t: &mut Timeline, around: &Around, id: Id, edge: Edge, len: Tick) -> 
             len = len - rate.frame();
         }
     }
-    let start = if edge == Edge::End { start } else { end - len };
+    let (was, start) = (start, if edge == Edge::End { start } else { end - len });
     if start < Tick::ZERO {
-        return Err(Refused("There's no room to make it shorter or longer here."));
+        return Err(NO_ROOM);
+    }
+    let rows = || items.iter().map(|(n, _)| *n);
+    if edge == Edge::End {
+        let next = rows().filter_map(|n| t.layers[n].items.iter().map(|i| i.start).find(|s| *s >= end)).min();
+        let over = next.map_or(Tick::ZERO, |s| start + len - s);
+        if over > Tick::ZERO {
+            push_later(t, rate, rows().map(|n| (n, end)).collect(), over);
+        }
+    } else {
+        let before = rows().filter_map(|n| t.layers[n].items.iter().map(Item::end).rfind(|e| *e <= was)).max();
+        let over = before.map_or(Tick::ZERO, |e| e - start);
+        if over > Tick::ZERO && !push_earlier(t, rate, rows().map(|n| (n, was)).collect(), over) {
+            return Err(NO_ROOM);
+        }
     }
     for (n, mut item) in items {
         let has_speed = speed_of(&item, around).is_some();
@@ -451,7 +747,12 @@ fn spread(item: &mut Item, len: Tick, rate: Rate, has_speed: bool) {
     // What happens on the last frame stays on the last frame.
     let last = |len: Tick| rate.round_up(len) - rate.frame();
     let (was_last, now_last) = (last(item.len), last(len));
-    item.move_times(|at| if !clip && at == was_last && at > Tick::ZERO { now_last } else { scaled(at) });
+    item.move_times(|at| match scaled(at) {
+        _ if !clip && at == was_last && at > Tick::ZERO => now_last,
+        // Rounding can't take an earlier one past it.
+        t if !clip && at < was_last => t.min(now_last),
+        t => t,
+    });
     match &mut item.kind {
         Kind::Clip(c) if has_speed => c.speed = tidy(c.speed / by),
         Kind::Instance(i) => i.slow_down(by),
@@ -670,6 +971,8 @@ pub(crate) fn set_rate_keeping_frames(p: &mut Project, rate: Rate, clips: bool) 
             still.iter_mut().for_each(|i| keep_moment(i, rate, &mut free));
             clips_give_way(&mut still, rate);
             paced.iter_mut().for_each(|i| pace(i, by, scale, footage.contains(&i.id)));
+            // A sliver of a clip can round to nothing.
+            paced.retain(|i| i.len > Tick::ZERO);
             let mut effects = layer.effects.clone();
             keep_up(&mut effects, true);
             keep_up(&mut layer.effects, paced.is_empty() && !still.is_empty());
@@ -713,7 +1016,7 @@ fn pace(item: &mut Item, by: f64, scale: impl Fn(Tick) -> Tick, has_speed: bool)
     if let Some(x) = &mut item.into {
         x.len = scale(x.len);
     }
-    (item.start, item.len) = (start, (end - start).max(Tick(1)));
+    (item.start, item.len) = (start, end - start);
 }
 
 impl Project {

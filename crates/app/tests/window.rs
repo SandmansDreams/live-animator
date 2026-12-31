@@ -78,7 +78,7 @@ fn cels_can_be_added_moved_resized_and_deleted() {
 
     let id: Id = w.state().project().main.layers[0].items[1].id;
     w.state_mut().selection = vec![id];
-    key(&mut w, Modifiers::NONE, Key::Backspace);
+    key(&mut w, Modifiers::SHIFT, Key::Backspace);
     assert_eq!(spans(&w, 0), [(1, 1), (3, 1), (4, 5)]);
 }
 

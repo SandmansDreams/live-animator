@@ -175,3 +175,35 @@ fn choosing_files_never_holds_up_the_app() {
     assert_eq!(w.state().timeline().layers[0].items.len(), 1);
     assert_eq!(w.get_all_by_label("Main timeline").count(), 2);
 }
+
+#[test]
+fn the_path_of_a_tween_bends_and_straightens() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    draw_square(&mut w, -500.0, 0.0);
+    plain(&mut w, Key::M);
+    drag_stage(&mut w, (460.0, 540.0), (1380.0, 540.0), Modifiers::NONE);
+    let (from, to) = (on_stage(&w, 920.0, 540.0), on_stage(&w, 920.0, 240.0));
+    press(&mut w, from, to, Modifiers::NONE);
+    picture(&mut w, "bent-path");
+    button(&mut w, to, false, Modifiers::NONE);
+    w.run_steps(40);
+    assert_eq!(w.state().editor.can_undo(), Some("Bend Path"));
+    assert!(near(seen(&w, 0)[0], (460, 540)) && near(seen(&w, 23)[0], (1380, 540)));
+    let highest = |w: &Window| (0..24).map(|f| seen(w, f)[0].1).min().unwrap();
+    assert!((236..=260).contains(&highest(&w)), "{}", highest(&w));
+    // Close to straight again is straight.
+    drag_stage(&mut w, (920.0, 240.0), (920.0, 536.0), Modifiers::NONE);
+    assert_eq!(highest(&w), 540);
+    key(&mut w, CMD, Key::Z);
+    // So is double-clicking it.
+    double_click_stage(&mut w, 920.0, 240.0);
+    assert_eq!((highest(&w), w.state().editor.can_undo()), (540, Some("Straighten Path")));
+    // The drawing itself is still what moves when it's on top, unless Alt is held.
+    drag_stage(&mut w, (1380.0, 540.0), (1380.0, 640.0), Modifiers::NONE);
+    assert!(near(seen(&w, 23)[0], (1380, 640)));
+    let (from, to) = (on_stage(&w, 1350.0, 637.0), on_stage(&w, 1350.0, 500.0));
+    drag(&mut w, from, to, Modifiers::ALT);
+    assert!(near(seen(&w, 23)[0], (1380, 640)));
+    assert_eq!(w.state().editor.can_undo(), Some("Bend Path"));
+}

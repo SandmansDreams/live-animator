@@ -11,7 +11,7 @@ pub const EXTENSION: &str = "live";
 /// Marks an SQLite file as ours ("Live").
 const OURS: i32 = 0x4C69_7665;
 /// Goes up whenever the format changes. [`upgrade`] brings older files up to date.
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 
 #[derive(Debug)]
 pub enum Error {
@@ -145,7 +145,8 @@ pub(crate) fn read(db: &Connection) -> Result<Project, Error> {
 /// Version 2 added scenes, instances, the palette and lines. A version 1 project has none, so it
 /// only needs a palette to start with. Version 3 added media, clips and links, which older
 /// projects just don't have. Version 4 added effects and titles, version 5 skew,
-/// version 6 the speed of scenes, and version 7 guide layers and names for groups: the same.
+/// version 6 the speed of scenes, version 7 guide layers and names for groups, and version 8 bent
+/// paths: the same.
 fn upgrade(from: i32, mut body: serde_json::Value) -> serde_json::Value {
     if from < 2
         && let (Some(project), Ok(palette)) = (body.as_object_mut(), serde_json::to_value(crate::palette::starters()))

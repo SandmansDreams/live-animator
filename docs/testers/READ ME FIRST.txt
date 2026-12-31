@@ -29,11 +29,18 @@ FINDING YOUR WAY AROUND
 
   B, E             Brush, eraser
   V                Select and move
-  R, O, L          Rectangle, oval, line
+  R, O, Shift+L    Rectangle, oval, line
   G, I, T          Paint bucket, eyedropper, text
-  N, D             New blank cel, copy of this cel
+  N, D             New blank cel, copy of this cel (F7 and F6 work too)
+  L or F5          Hold what's selected, or what's under the playhead, for a
+                   frame longer. Everything after it moves along
+  Alt              With the line tool: snap to other lines and corners
+  Shift+N          Hold the last cel up to the playhead
+  J or Shift+F5    Take a frame away. Everything after it moves back
+  Delete           Delete what's selected. Its frames stay, empty
   Double-click     On the timeline: add a keyframe, or open a scene
-  M                Turn what's selected into a motion tween
+  M                Turn what's selected into a motion tween. Drag the line it
+                   moves along to bend it
   Enter            Go into the selected scene
   Space            Play or pause
   Shift+O          Onion skin

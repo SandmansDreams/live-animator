@@ -121,7 +121,7 @@ Every milestone has its own pass mark, and all of these too:
 
 - [ ] Deleting empty space: pick a gap and delete it, and everything later moves earlier to close it. Also all the gaps at once, on one layer or all of them
 - [ ] Deleting a clip and closing the gap it leaves, in one step
-- [ ] Stretching several items at once: select them, hold Alt and pull the end of one, and they all stretch in proportion. It works on video, sound, scenes and drawings together
+- [x] Stretching several items at once: select them, hold Alt and pull the end of one, and they all stretch in proportion. It works on video, sound, scenes and drawings together
 - [ ] Easier speed changes: right-click a video or sound to type a speed, pick a preset or fit it to a length. The app has speed today, but only as a number in the properties and through the Stretch tool
 - [ ] Choosing whether a sound keeps its pitch when its speed changes. It always does today
 - [ ] Effect layers: an effect with a start and an end that changes everything under it, picture and sound. **The design is waiting on you**, see section 8

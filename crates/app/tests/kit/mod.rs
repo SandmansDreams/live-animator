@@ -277,6 +277,11 @@ pub fn right_click_stage(w: &mut Window, x: f32, y: f32) {
     let at = on_stage(w, x, y);
     right_click(w, at);
 }
+/// The middle of a frame on a layer of the timeline.
+pub fn track(w: &Window, layer: usize, frame: i64) -> Pos2 {
+    let name = w.state().timeline().layers[layer].name.clone();
+    Pos2::new(find(w, "Ruler").left() + (frame as f32 + 0.5) * FRAME, find(w, &name).center().y)
+}
 /// Everything the open menu offers. A panel's button with the same name can be partly under the menu,
 /// but it isn't all inside.
 pub fn offered(w: &Window) -> Vec<(String, Rect)> {

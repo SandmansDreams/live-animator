@@ -26,7 +26,7 @@ pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Sh
 pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer};
 pub use effects::{Effect, Target, Transition, What};
 pub use title::Title;
-pub use scene::{Ease, Instance, Key, Motion, Place, Scene};
+pub use scene::{Bend, Ease, Instance, Key, Motion, Place, Scene};
 pub use clip::{Bus, Clip, Heard, Hearing, Level, Media, MediaKind, Part, Sound, Still, heard};
 pub use palette::Swatch;
 pub use time::{Rate, Tick};

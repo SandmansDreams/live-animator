@@ -171,6 +171,12 @@ fn every_older_version_still_opens() {
     assert!(p.items().any(|i| matches!(i.kind, Kind::Group(_))) && p.items().all(|i| i.name.is_empty()));
     assert_eq!(p.main.layers.iter().map(|l| (l.hidden, l.guide)).collect::<Vec<_>>(), [(true, false), (false, false)]);
     assert_eq!(p.main.end(), p.main.last_end());
+
+    // From before the path of a tween could be bent.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-7.live"))).unwrap();
+    assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
+    let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
+    assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
 }
 
 #[test]
@@ -186,6 +192,8 @@ fn scenes_swatches_and_keyframes_survive_saving() {
     e.run(&Command::ResizeItem { item, edge: Edge::End, by: Rate::whole(24).unwrap().frames(9) }).unwrap();
     let id = e.run(&Command::AddKey { item, frame: 5 }).unwrap().items[0];
     e.run(&Command::SetEase { item: id, frame: 0, ease: Ease::SpeedUp }).unwrap();
+    let bend = Some(engine::Bend { leave: geom::Vec2::new(10.0, -20.5), arrive: geom::Vec2::new(-7.0, 30.0) });
+    e.run(&Command::BendPath { item: id, key: 0, bend }).unwrap();
     let path = dir.join("Scenes.live");
     file::save(e.project(), &path).unwrap();
     assert!(same(&file::open(&path).unwrap(), e.project()));

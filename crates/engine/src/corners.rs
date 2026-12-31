@@ -267,6 +267,20 @@ impl Snap {
 /// is most of the way there, so small moves are still possible.
 pub fn snap(shapes: &[Shape], from: Vec2, to: Vec2, reach: f32) -> Option<Snap> {
     let pulls = |q: Vec2| q.distance(to) <= reach.min(0.4 * q.distance(from)) && !same(q, from);
+    // The curves being dragged don't count, and neither does a place that would squash a shape to
+    // nothing.
+    let still = |g: &[Vec2; 4]| raw::nearest(g, from).1 > SNAP;
+    near(shapes, to, reach, pulls, still).find(|s| flow(shapes, from, s.at() - from, 0.0).is_some())
+}
+
+/// What the end of a new line at `to` snaps to: the nearest corner within `reach`, or else the
+/// nearest place on a line.
+pub fn land(shapes: &[Shape], to: Vec2, reach: f32) -> Option<Snap> {
+    near(shapes, to, reach, |q| q.distance(to) <= reach, |_| true).next()
+}
+
+/// The closest few corners, and then the closest few places on lines, out of those that count.
+fn near(shapes: &[Shape], to: Vec2, reach: f32, pulls: impl Fn(Vec2) -> bool, counts: impl Fn(&[Vec2; 4]) -> bool) -> impl Iterator<Item = Snap> {
     let (mut points, mut lines) = (Vec::new(), Vec::new());
     for s in shapes.iter().filter(|s| s.path.bounds().inflate(reach).contains(to)) {
         let subs = raw::subpaths(&s.path);
@@ -281,8 +295,7 @@ pub fn snap(shapes: &[Shape], from: Vec2, to: Vec2, reach: f32) -> Option<Snap> 
             points.extend(sub.segs.last().map(|g| g.c[3]).filter(|q| !sub.closed && pulls(*q)).map(Snap::Point));
         }
         for g in subs.iter().flat_map(|s| &s.segs) {
-            // The curves being dragged don't count.
-            if hull(&g.c).inflate(reach).contains(to) && raw::nearest(&g.c, from).1 > SNAP {
+            if hull(&g.c).inflate(reach).contains(to) && counts(&g.c) {
                 let q = cubic_point(&g.c, raw::nearest(&g.c, to).0);
                 if pulls(q) {
                     lines.push(Snap::Line(q));
@@ -293,6 +306,5 @@ pub fn snap(shapes: &[Shape], from: Vec2, to: Vec2, reach: f32) -> Option<Snap> 
     let nearest = |a: &Snap, b: &Snap| a.at().distance(to).total_cmp(&b.at().distance(to));
     points.sort_by(nearest);
     lines.sort_by(nearest);
-    // Not one that would squash a shape to nothing.
-    points.into_iter().take(4).chain(lines.into_iter().take(4)).find(|s| flow(shapes, from, s.at() - from, 0.0).is_some())
+    points.into_iter().take(4).chain(lines.into_iter().take(4))
 }

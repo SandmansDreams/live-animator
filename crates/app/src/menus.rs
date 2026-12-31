@@ -9,8 +9,8 @@ use engine::{Command, Ease, Id, Item, Motion};
 const TWEENS: &[Action] = &[Action::Tween, Action::TweenWhole, Action::RemoveTween];
 const KEYS: &[Action] = &[Action::AddKey, Action::DeleteKey];
 const INSIDE: &[Action] = &[Action::EditShapes, Action::OpenScene, Action::MakeScene];
-const ARRANGE: &[Action] = &[Action::SplitHere, Action::Crossfade, Action::BreakApart, Action::Group, Action::Ungroup, Action::Rename, Action::Link, Action::Unlink];
-const EDIT: &[Action] = &[Action::Cut, Action::Copy, Action::Paste, Action::Delete];
+const ARRANGE: &[Action] = &[Action::Extend, Action::ExtendTo, Action::RemoveFrame, Action::SplitHere, Action::Crossfade, Action::BreakApart, Action::Group, Action::Ungroup, Action::Rename, Action::Link, Action::Unlink];
+const EDIT: &[Action] = &[Action::Cut, Action::Copy, Action::Paste, Action::Delete, Action::RemoveItems];
 const NOTHING: &[Action] = &[Action::Paste, Action::SelectAll, Action::FitStage];
 
 impl App {
@@ -30,6 +30,7 @@ impl App {
                 // Only for something that's moving already. For the rest, there's Create Motion Tween.
                 Action::AddKey => self.picked.is_none() && self.selected_mover().is_some() && !key_here,
                 Action::DeleteKey => self.picked.is_none() && key_here,
+                Action::ExtendTo => !self.to_reach_playhead().is_empty(),
                 a => self.can(**a),
             };
             let usable: Vec<Action> = group.iter().filter(offer).copied().collect();
@@ -66,8 +67,7 @@ impl App {
 
     /// How something gets from the keyframe at or before `frame` to the next one.
     pub(crate) fn ease_menu(&mut self, ui: &mut Ui, item: Id, frame: i64, now: Ease) {
-        let icon = egui::RichText::new(crate::icons::EASING).size(15.0).weak();
-        let menu = ui.menu_button((icon, "Easing"), |ui| {
+        crate::parts::submenu(ui, crate::icons::EASING, "Easing", true, |ui| {
             for (ease, name) in Ease::ALL {
                 if ui.selectable_label(ease == now, name).clicked() {
                     ui.close();
@@ -75,7 +75,6 @@ impl App {
                 }
             }
         });
-        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Easing"));
     }
 
     /// Whether the selected item has a keyframe at the playhead that can be deleted.

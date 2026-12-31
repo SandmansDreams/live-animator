@@ -115,7 +115,7 @@ fn clips_show_the_right_moment_and_drop_frames_to_fit() {
     assert_eq!(t.item(id).len, s(1.0));
     assert!((t.shown(12).unwrap() - 1.0 - inside).abs() < 1e-6);
     // And back again exactly.
-    t.run(Command::Stretch { item: id, edge: Edge::End, by: s(1.0) });
+    t.run(Command::Stretch { items: vec![], item: id, edge: Edge::End, by: s(1.0) });
     assert_eq!((t.item(id).len, t.item(id).clip().unwrap().speed), (s(2.0), 1.0));
 }
 
@@ -496,7 +496,7 @@ fn stretching_keeps_the_volume_curve_and_keyframes_in_step() {
     let made = t.place(&media(MediaKind::Video, 2.0, 24, 1), 0, 0.0, Onto::Overwrite);
     t.run(Command::AddKey { item: made[0], frame: 24 });
     t.run(Command::SetLevels { item: made[1], levels: vec![Level { at: s(1.0), db: -6.0 }] });
-    t.run(Command::Stretch { item: made[0], edge: Edge::End, by: s(2.0) });
+    t.run(Command::Stretch { items: vec![], item: made[0], edge: Edge::End, by: s(2.0) });
     assert_eq!(t.spans(), [[(0.0, 4.0)], [(0.0, 4.0)]]);
     assert_eq!(t.item(made[0]).motion().unwrap().keys.last().unwrap().at, s(2.0));
     let sound = t.item(made[1]);

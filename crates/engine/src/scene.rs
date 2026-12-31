@@ -4,6 +4,8 @@ use crate::clip::{Clip, tidy};
 use crate::picture::evaluate_finished;
 use crate::project::{Id, Project, Timeline};
 use crate::time::Tick;
+use geom::raw::{self, Cubic};
+use geom::walk::cubic_point;
 use geom::{Affine, Rect, Vec2, lerp};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -49,6 +51,25 @@ pub struct Key {
     /// How it moves on to the next keyframe.
     #[serde(default)]
     pub ease: Ease,
+    /// Which way the path to the next keyframe bends. It's straight if there's none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<Bend>,
+}
+
+/// The curve between two keyframes. It holds on to both, so it follows when either is moved.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bend {
+    /// From where it leaves the first, towards where it's heading.
+    pub leave: Vec2,
+    /// From where it arrives at the next, back towards where it came from.
+    pub arrive: Vec2,
+}
+
+impl Bend {
+    /// The bend that makes a path follow `c`.
+    pub fn of(c: &Cubic) -> Bend {
+        Bend { leave: c[1] - c[0], arrive: c[2] - c[3] }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,7 +147,7 @@ impl Place {
 impl Motion {
     /// Stays in one place, with the pivot at `at`.
     pub fn new(pivot: Vec2, at: Vec2) -> Motion {
-        Motion { pivot, keys: vec![Key { at: Tick::ZERO, place: Place::at(at), ease: Ease::Even }] }
+        Motion { pivot, keys: vec![Key { at: Tick::ZERO, place: Place::at(at), ease: Ease::Even, bend: None }] }
     }
 
     /// Where it is at a moment counted from its start.
@@ -137,7 +158,61 @@ impl Motion {
         };
         let Some(to) = self.keys.get(after) else { return from.place };
         let passed = (t - from.at).0 as f64 / (to.at - from.at).0.max(1) as f64;
-        from.place.lerp(&to.place, from.ease.apply(passed as f32))
+        let share = from.ease.apply(passed as f32);
+        let place = from.place.lerp(&to.place, share);
+        match from.bend.and_then(|_| self.path(after - 1)) {
+            Some(c) => Place { at: cubic_point(&c, along(&c, share)), ..place },
+            None => place,
+        }
+    }
+
+    /// The way from a keyframe to the next one.
+    pub fn path(&self, key: usize) -> Option<Cubic> {
+        let (from, to) = (self.keys.get(key)?, self.keys.get(key + 1)?);
+        let (a, b) = (from.place.at, to.place.at);
+        Some(from.bend.map_or_else(|| raw::Seg::line(a, b).c, |k| [a, a + k.leave, b + k.arrive, b]))
+    }
+    /// Which keyframe's path it's on at a moment, and how far along that curve.
+    pub fn on_path(&self, t: Tick) -> Option<(usize, f32)> {
+        let key = self.keys.partition_point(|k| k.at <= t).checked_sub(1)?;
+        let (from, to) = (self.keys.get(key)?, self.keys.get(key + 1)?);
+        let passed = (t - from.at).0 as f64 / (to.at - from.at).0.max(1) as f64;
+        Some((key, along(&self.path(key)?, from.ease.apply(passed as f32))))
+    }
+
+    /// Adds a keyframe that changes nothing, unless there's one already. Returns which it is.
+    pub(crate) fn key_at(&mut self, at: Tick) -> usize {
+        let n = self.keys.partition_point(|k| k.at < at);
+        if self.keys.get(n).is_some_and(|k| k.at == at) {
+            return n;
+        }
+        let before = n.checked_sub(1).map(|b| self.keys[b]);
+        let mut new = Key { at, place: self.place_at(at), ease: before.map_or(Ease::Even, |b| b.ease), bend: None };
+        // A curve is cut in two.
+        if let (Some(b), Some((key, t))) = (before.filter(|b| b.bend.is_some()), self.on_path(at))
+            && let Some(c) = self.path(key)
+        {
+            self.keys[key].bend = Some(Bend::of(&raw::sub(&c, 0.0, t)));
+            new.bend = Some(Bend::of(&raw::sub(&c, t, 1.0)));
+            new.ease = b.ease;
+        }
+        self.keys.insert(n, new);
+        n
+    }
+
+    /// Takes a keyframe away. Curves on both sides of it become one.
+    pub(crate) fn remove_key(&mut self, n: usize) -> Key {
+        if let (Some(b), Some(before)) = (n.checked_sub(1), n.checked_sub(1).and_then(|b| self.path(b))) {
+            let bent = self.keys[b].bend.is_some() || self.keys[n].bend.is_some();
+            self.keys[b].bend = self.path(n).filter(|_| bent).map(|after| {
+                // The opposite of cutting one in two. That leaves the handles on either side of the
+                // cut as long as the shares of the curve they're on, and made the other two shorter.
+                let (one, two) = (before[2].distance(before[3]), after[0].distance(after[1]));
+                let cut = if one + two > 0.0 { (one / (one + two)).clamp(0.05, 0.95) } else { 0.5 };
+                Bend { leave: (before[1] - before[0]) * (1.0 / cut), arrive: (after[2] - after[3]) * (1.0 / (1.0 - cut)) }
+            });
+        }
+        self.keys.remove(n)
     }
     pub fn matrix_at(&self, t: Tick) -> Affine {
         self.place_at(t).matrix(self.pivot)
@@ -148,6 +223,31 @@ impl Motion {
             k.at = k.at - by;
         }
     }
+}
+
+/// How many straight pieces a curve is measured in.
+const PIECES: usize = 48;
+
+fn length(c: &Cubic) -> f32 {
+    (0..PIECES).map(|n| cubic_point(c, n as f32 / PIECES as f32).distance(cubic_point(c, (n + 1) as f32 / PIECES as f32))).sum()
+}
+
+/// Where on a curve a share of its length has gone by, so things move along it evenly.
+fn along(c: &Cubic, share: f32) -> f32 {
+    let mut left = length(c) * share;
+    if share <= 0.0 || share >= 1.0 || left <= 0.0 {
+        return share.clamp(0.0, 1.0);
+    }
+    let mut a = c[0];
+    for n in 0..PIECES {
+        let b = cubic_point(c, (n + 1) as f32 / PIECES as f32);
+        let piece = a.distance(b);
+        if left <= piece {
+            return (n as f32 + left / piece.max(f32::MIN_POSITIVE)) / PIECES as f32;
+        }
+        (a, left) = (b, left - piece);
+    }
+    1.0
 }
 
 impl Instance {

@@ -8,12 +8,12 @@ use crate::theme::colors;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Vec2 as Points, pos2, vec2};
 use eframe::wgpu;
 use engine::art::Grab;
-use engine::corners::{self, Curves};
+use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Change, Color, Command, Drawing, Group, Id, Kind, Look, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
+use engine::{Bend, Change, Color, Command, Drawing, Ease, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
 use geom::brush::{self, Sample, Tip};
-use geom::{Affine, Path, Vec2};
+use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
 use render::{Painter, VideoFrame, View};
 use std::collections::HashMap;
@@ -23,8 +23,10 @@ use std::sync::Arc;
 const REACH: f32 = 5.0;
 /// Movement smaller than this is still a click.
 const STILL: f32 = 3.0;
-/// How near something a dragged corner snaps to it, in points.
+/// How near something a dragged corner or the end of a line snaps to it, in points.
 const SNAP_REACH: f32 = 9.0;
+/// How near to straight the path of a tween gets before it is, in points.
+const STRAIGHTEN: f32 = 5.0;
 /// How near to being one curve two curves become one, in points.
 const UNIFY: f32 = 6.0;
 
@@ -47,7 +49,7 @@ pub struct Stage {
     gesture: Option<Gesture>,
     /// What's being drawn, as it's shown until the button or pen is lifted.
     live: Option<Arc<Drawing>>,
-    /// Where a dragged corner has snapped to.
+    /// Where a dragged corner or the end of a line has snapped to.
     snapped: Option<Vec2>,
     problem: Option<String>,
 }
@@ -89,8 +91,31 @@ enum Gesture {
     /// Pulling an edge or corner. With `more`, letting go without moving adds the shape to the
     /// selection, or takes it out.
     Reshape { layer: Id, grab: Grab, from: Vec2, more: bool },
+    /// Bending the path of a tween from a keyframe to the next. It was `path` before, and `grab` is
+    /// how far along it was grabbed.
+    Bend { item: Id, key: usize, path: raw::Cubic, grab: f32, from: Vec2 },
     /// Holds the place that was grabbed.
     Pan { from: Pos2, middle: Vec2 },
+}
+
+/// A place on the path of a tween: which keyframe it leads on from, and how far along the curve it
+/// is.
+struct Way {
+    item: Id,
+    key: usize,
+    grab: f32,
+    at: Vec2,
+}
+
+fn nearly_straight(c: &raw::Cubic, reach: f32) -> bool {
+    let way = c[3] - c[0];
+    let len = way.length();
+    len > 0.0
+        && [c[1], c[2]].iter().all(|p| {
+            let (along, off) = ((*p - c[0]).dot(way) / len, (*p - c[0]).cross(way) / len);
+            // A curve only gets three quarters of the way out to its handles.
+            off.abs() * 0.75 < reach && (0.0..=len).contains(&along)
+        })
 }
 
 /// Where the selection was when a drag began.
@@ -477,7 +502,7 @@ impl App {
             && self.tool == Tool::Select
             && let Some(at) = at
         {
-            self.double_click(place(at), REACH / scale);
+            self.double_click(place(at), REACH / scale, keys);
         }
     }
 
@@ -583,6 +608,11 @@ impl App {
         {
             return Some(Gesture::Handle { handle, from: at, frame, start: self.start() });
         }
+        if let Some(way) = self.path_at(at, reach, keys.alt)
+            && let Some(path) = self.timeline().item(way.item).and_then(|(_, i)| i.motion()?.path(way.key))
+        {
+            return Some(Gesture::Bend { item: way.item, key: way.key, path, grab: way.grab, from: at });
+        }
         let more = keys.shift || keys.command;
         // Shapes that are already picked can be dragged by any part of them.
         if self.on_picked(at, reach) {
@@ -658,7 +688,14 @@ impl App {
         self.pick(layer, drawing.clone(), shapes);
     }
 
-    fn double_click(&mut self, at: Vec2, reach: f32) {
+    fn double_click(&mut self, at: Vec2, reach: f32, keys: egui::Modifiers) {
+        if let Some(way) = self.path_at(at, reach, keys.alt) {
+            let bent = self.timeline().item(way.item).and_then(|(_, i)| i.motion()?.keys.get(way.key)).is_some_and(|k| k.bend.is_some());
+            if bent {
+                self.run(&Command::BendPath { item: way.item, key: way.key, bend: None });
+            }
+            return;
+        }
         match self.under(at, reach) {
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.title().is_some()) => self.edit_title(id),
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some()) => self.edit_shapes(id),
@@ -692,7 +729,8 @@ impl App {
                 }
             }
             Gesture::Span { from } => {
-                let shapes = if from.distance(at) * scale < STILL { Vec::new() } else { self.span(*from, at, keys) };
+                let (start, end) = self.line_ends(*from, at, scale, keys);
+                let shapes = if from.distance(at) * scale < STILL { Vec::new() } else { self.span(start, end, keys) };
                 self.stage.live = Some(Arc::new(Drawing::new(shapes)));
             }
             Gesture::Box { .. } => {}
@@ -719,6 +757,20 @@ impl App {
                     self.try_moving(start, &whole, |p| Place { scale: Vec2::new(p.scale.x * by.x, p.scale.y * by.y), at: whole.apply(p.at), ..*p });
                 }
             },
+            Gesture::Bend { item, key, path, grab, from } => {
+                if self.trying.is_some() || (at - *from).length() * scale >= STILL {
+                    let back = self.moved(*item).inverse().unwrap_or(Affine::IDENTITY);
+                    let bent = raw::bend(path, *grab, back.apply(at) - back.apply(*from)).unwrap_or(*path);
+                    // Close to straight is straight, or it would be hard to get back to.
+                    let bend = (!nearly_straight(&bent, STRAIGHTEN / scale)).then(|| Bend::of(&bent));
+                    let was = self.settled_timeline().item(*item).and_then(|(_, i)| i.motion()?.keys.get(*key)).and_then(|k| k.bend);
+                    if bend == was {
+                        self.trying = None;
+                    } else {
+                        self.try_out(Command::BendPath { item: *item, key: *key, bend });
+                    }
+                }
+            }
             Gesture::Reshape { layer, grab, from, .. } => {
                 if self.trying.is_some() || (at - *from).length() * scale >= STILL {
                     self.layer = *layer;
@@ -791,6 +843,36 @@ impl App {
         refused.map(|why| self.say(why.0)).is_none()
     }
 
+    /// Where a drag starts and ends. With Alt held, both ends of a line snap to the artwork. Shift
+    /// decides which way it goes, so then only the start does.
+    fn line_ends(&mut self, from: Vec2, to: Vec2, scale: f32, keys: egui::Modifiers) -> (Vec2, Vec2) {
+        self.stage.snapped = None;
+        if self.tool != Tool::Line || !keys.alt {
+            return (from, to);
+        }
+        let start = self.landing(from, scale).unwrap_or(from);
+        if !keys.shift {
+            // Not where it started, or there'd be no line.
+            self.stage.snapped = self.landing(to, scale).filter(|p| p.distance(start) * scale >= STILL);
+        }
+        (start, self.stage.snapped.unwrap_or(to))
+    }
+
+    /// The corner that the end of a line would snap to, on any layer that shows, or else the place on
+    /// a line.
+    fn landing(&self, at: Vec2, scale: f32) -> Option<Vec2> {
+        let mut found: Vec<(bool, f32, Vec2)> = Vec::new();
+        for l in self.settled_timeline().layers.iter().filter(|l| !l.hidden) {
+            let Some(drawing) = l.item_at(self.playhead).and_then(|i| i.drawing_at(self.playhead)) else { continue };
+            let (lies, back) = (self.drawing_lies(l.id), self.drawing_from(l.id));
+            if let Some(s) = corners::land(drawing.shapes(), back.apply(at), SNAP_REACH / scale * back.mean_scale()) {
+                let p = lies.apply(s.at());
+                found.push((matches!(s, Snap::Line(_)), p.distance(at), p));
+            }
+        }
+        found.into_iter().min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|f| f.2)
+    }
+
     /// The shapes a drag with the line, rectangle or oval tool makes.
     fn span(&self, from: Vec2, to: Vec2, keys: egui::Modifiers) -> Vec<Shape> {
         let mut by = to - from;
@@ -831,6 +913,7 @@ impl App {
                 self.draw(vec![Shape::fill(path, self.fill)], ctx);
             }
             Some(Gesture::Span { .. }) => {
+                self.stage.snapped = None;
                 if let Some(drawing) = self.stage.live.take() {
                     self.draw(drawing.shapes().to_vec(), ctx);
                 }
@@ -855,7 +938,7 @@ impl App {
                 Some(_) if unpick => self.unpick(at, REACH / scale),
                 Some(_) => {}
             },
-            Some(Gesture::Move { .. } | Gesture::Handle { .. }) => self.commit(),
+            Some(Gesture::Move { .. } | Gesture::Handle { .. } | Gesture::Bend { .. }) => self.commit(),
             Some(Gesture::Reshape { more, .. }) => {
                 self.stage.snapped = None;
                 // Without a drag, it was a click on the shape.
@@ -937,7 +1020,9 @@ impl App {
             paint.rect(Rect::from_two_pos(onto(*from), at), 0, c.accent.gamma_multiply(0.12), Stroke::new(1.0, c.accent), StrokeKind::Inside);
         }
 
-        if let Some(p) = self.stage.snapped {
+        // Before a line is started, where it would start.
+        let starts = at.filter(|_| self.tool == Tool::Line && self.stage.gesture.is_none() && ui.input(|i| i.modifiers.alt));
+        if let Some(p) = self.stage.snapped.or_else(|| self.landing(place(starts?), scale)) {
             paint.circle(onto(p), 6.0, Color32::TRANSPARENT, Stroke::new(3.5, Color32::WHITE));
             paint.circle(onto(p), 6.0, Color32::TRANSPARENT, Stroke::new(2.0, c.accent));
         }
@@ -961,6 +1046,10 @@ impl App {
                     _ if x == y => CursorIcon::ResizeNwSe,
                     _ => CursorIcon::ResizeNeSw,
                 },
+                None if let Some(way) = self.path_at(place(at), REACH / scale, ui.input(|i| i.modifiers.alt)) => {
+                    paint.circle(onto(way.at), 4.0, Color32::WHITE, Stroke::new(1.5, c.accent));
+                    CursorIcon::PointingHand
+                }
                 None => match self.under(place(at), REACH / scale) {
                     Some(Under::Edge { layer, grab, .. }) if self.picked.is_none() => {
                         let lies = self.drawing_lies(layer);
@@ -990,22 +1079,61 @@ impl App {
         }
     }
 
+    /// The one thing that's selected, if it moves.
+    fn selected_moving(&self) -> Option<(&Item, &Motion)> {
+        let [one] = self.selection.as_slice() else { return None };
+        let (_, item) = self.timeline().item(*one)?;
+        Some((item, item.motion().filter(|m| m.keys.len() > 1)?))
+    }
+
+    /// Where its path is seen at a moment, counted from its start.
+    fn seen_at(&self, item: &Item, t: Tick, p: Vec2) -> Vec2 {
+        self.timeline().moved_by_effects(item, item.start + t, self.project().stage).apply(p)
+    }
+
+    /// Places along that path, close enough together for a bend to look smooth. Every so many of them
+    /// is a frame, and that's the number that comes with them.
+    fn path_seen(&self) -> Option<(usize, Vec<(Tick, Vec2)>)> {
+        let (item, motion) = self.selected_moving()?;
+        let rate = self.project().rate;
+        let frames = rate.count(item.len).clamp(1, 2000);
+        let each = (150 / frames).max(1);
+        let place = |n: i64| {
+            let t = Tick(rate.frame().0 * n / each);
+            (t, self.seen_at(item, t, motion.place_at(t).at))
+        };
+        Some((each as usize, (0..=(frames - 1) * each).map(place).collect()))
+    }
+
+    /// The part of the selected item's path at a place. The item itself comes first, unless `over`.
+    fn path_at(&self, at: Vec2, reach: f32, over: bool) -> Option<Way> {
+        let (item, motion) = self.selected_moving()?;
+        if !over && self.selection_frame().is_some_and(|f| f.contains(at)) {
+            return None;
+        }
+        let (_, points) = self.path_seen()?;
+        let near = points.windows(2).map(|w| {
+            let ((t0, a), (t1, b)) = (w[0], w[1]);
+            let (way, to) = (b - a, at - a);
+            let share = if way.length() > 0.0 { (to.dot(way) / way.dot(way)).clamp(0.0, 1.0) } else { 0.0 };
+            (t0 + Tick(((t1 - t0).0 as f64 * f64::from(share)) as i64), a.lerp(b, share))
+        });
+        let (t, on) = near.min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at))).filter(|n| n.1.distance(at) <= reach)?;
+        let (key, grab) = motion.on_path(t)?;
+        // One that jumps has no way there, and right at a keyframe there's nothing to pull.
+        (motion.keys[key].ease != Ease::Jump).then(|| Way { item: item.id, key, grab: grab.clamp(0.1, 0.9), at: on })
+    }
+
     /// The path a tweened item takes, with a dot for each frame.
     fn motion_path(&self, paint: &egui::Painter, color: Color32, onto: &impl Fn(Vec2) -> Pos2) {
-        let [one] = self.selection.as_slice() else { return };
-        let rate = self.project().rate;
-        let Some((_, item)) = self.timeline().item(*one) else { return };
-        let Some(i) = item.motion().filter(|i| i.keys.len() > 1) else { return };
-        let frames = rate.count(item.len).min(2000);
-        let stage = self.project().stage;
-        let seen = |t: engine::Tick, p: Vec2| onto(self.timeline().moved_by_effects(item, item.start + t, stage).apply(p));
-        let points: Vec<Pos2> = (0..frames).map(|f| rate.frames(f)).map(|t| seen(t, i.place_at(t).at)).collect();
-        for p in &points {
+        let (Some((item, i)), Some((each, points))) = (self.selected_moving(), self.path_seen()) else { return };
+        let points: Vec<Pos2> = points.iter().map(|p| onto(p.1)).collect();
+        for p in points.iter().step_by(each) {
             paint.circle_filled(*p, 1.8, color.gamma_multiply(0.8));
         }
         paint.add(egui::Shape::line(points, Stroke::new(1.0, color.gamma_multiply(0.5))));
         for k in &i.keys {
-            let p = seen(k.at, k.place.at);
+            let p = onto(self.seen_at(item, k.at, k.place.at));
             let r = 4.5;
             let diamond = vec![p + vec2(0.0, -r), p + vec2(r, 0.0), p + vec2(0.0, r), p + vec2(-r, 0.0)];
             paint.add(egui::Shape::convex_polygon(diamond, Color32::WHITE, Stroke::new(1.5, color)));

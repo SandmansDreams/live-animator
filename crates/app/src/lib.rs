@@ -20,6 +20,7 @@ mod panels;
 mod parts;
 mod pen;
 mod playing;
+mod recent;
 mod scenes;
 mod select;
 mod stage;

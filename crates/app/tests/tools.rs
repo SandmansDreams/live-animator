@@ -190,7 +190,7 @@ fn edges_and_corners_can_be_pulled() {
 fn lines_ovals_the_bucket_and_the_eyedropper() {
     let dir = folder();
     let mut w = window(&dir, "light");
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     for (a, b) in [((600.0, 300.0), (900.0, 300.0)), ((900.0, 300.0), (900.0, 600.0)), ((900.0, 600.0), (600.0, 600.0)), ((600.0, 600.0), (600.0, 306.0))] {
         drag_stage(&mut w, a, b, Modifiers::NONE);
     }
@@ -389,10 +389,39 @@ fn copies_can_be_pasted_on_another_frame() {
 }
 
 #[test]
+fn alt_snaps_the_ends_of_a_line() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    key(&mut w, Modifiers::SHIFT, Key::L);
+    drag_stage(&mut w, (300.0, 300.0), (900.0, 300.0), Modifiers::NONE);
+    // On another layer, from near a corner to near the middle of the line.
+    key(&mut w, CMD, Key::L);
+    let ends = |w: &Window| {
+        let d = w.state().timeline().layers[0].items[0].cels()[0].drawing.clone();
+        let segs: Vec<_> = d.shapes().iter().flat_map(|s| geom::raw::subpaths(&s.path)).flat_map(|s| s.segs).collect();
+        [segs[0].c[0], segs[segs.len() - 1].c[3]].map(|p| (p.x.round(), p.y.round()))
+    };
+    drag_stage(&mut w, (300.0, 700.0), (310.0, 312.0), Modifiers::NONE);
+    assert_eq!(ends(&w), [(300.0, 700.0), (310.0, 312.0)]);
+    key(&mut w, CMD, Key::Z);
+    let (from, to) = (on_stage(&w, 310.0, 312.0), on_stage(&w, 300.0, 700.0));
+    drag(&mut w, from, to, Modifiers::ALT);
+    w.state_mut().finish_merging();
+    assert_eq!(ends(&w), [(300.0, 300.0), (300.0, 700.0)]);
+    key(&mut w, CMD, Key::Z);
+    let (from, to) = (on_stage(&w, 600.0, 700.0), on_stage(&w, 600.0, 314.0));
+    press(&mut w, from, to, Modifiers::ALT);
+    picture(&mut w, "line-snapping");
+    button(&mut w, to, false, Modifiers::ALT);
+    w.state_mut().finish_merging();
+    assert_eq!(ends(&w), [(600.0, 700.0), (600.0, 300.0)]);
+}
+
+#[test]
 fn a_dragged_corner_joins_what_its_near() {
     let dir = folder();
     let mut w = window(&dir, "dark");
-    plain(&mut w, Key::L);
+    key(&mut w, Modifiers::SHIFT, Key::L);
     for (a, b) in [((300.0, 300.0), (600.0, 300.0)), ((900.0, 200.0), (900.0, 700.0)), ((300.0, 700.0), (600.0, 800.0))] {
         drag_stage(&mut w, a, b, Modifiers::NONE);
     }

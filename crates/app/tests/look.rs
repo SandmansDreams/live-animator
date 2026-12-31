@@ -37,7 +37,7 @@ fn shortcuts_can_be_looked_up() {
     key(&mut w, CMD, Key::Slash);
     w.run_steps(5);
     picture(&mut w, "shortcuts");
-    assert!(says(&w, "Duplicate Cel"));
+    assert!(says(&w, "Duplicate Cel") && says(&w, "L or F5"));
     // It can be typed in right away.
     w.input_mut().events.push(Event::Text("bucket".into()));
     w.run_steps(5);

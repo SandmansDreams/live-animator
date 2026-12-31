@@ -10,7 +10,7 @@ use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
 use crate::project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
-use crate::scene::{Ease, Instance, Key, Motion, Place, Scene};
+use crate::scene::{Bend, Ease, Instance, Key, Motion, Place, Scene};
 use crate::settings::{self, Value};
 use crate::time::{Rate, Tick};
 use crate::title::{Title, Words};
@@ -39,14 +39,28 @@ pub enum Command {
     /// it takes over the rest of the hold. On a cel's first frame it goes straight after it.
     NewCel { layer: Id, frame: i64, hold: i64, copy: bool },
     DeleteItems(Vec<Id>),
+    /// Deletes what's in cels, groups and scenes, and leaves empty cels where they were. Clips and
+    /// titles go.
+    Empty(Vec<Id>),
     /// Overwrites whatever it lands on, or moves it later when `insert` is set.
     /// Whatever they're linked to moves in time with them. Rounds to whole frames unless only
     /// clips move.
     MoveItems { items: Vec<Id>, by: Tick, layers: isize, insert: bool },
     /// Holds a cel longer or shorter, or trims a clip.
     ResizeItem { item: Id, edge: Edge, by: Tick },
-    /// Moves a clip's edge by changing how fast it plays.
-    Stretch { item: Id, edge: Edge, by: Tick },
+    /// Holds items a frame longer, and moves everything after them on their layers a frame later. The
+    /// new frame goes in at `frame` for the ones showing there, and at the end of the others.
+    Extend { items: Vec<Id>, frame: i64 },
+    /// Holds items up to and including `frame`. Whatever is in the way moves later.
+    ExtendTo { items: Vec<Id>, frame: i64 },
+    /// Takes a frame away from items, and moves everything after them on their layers a frame earlier.
+    /// It's the one at `frame` for those showing there, and the last of the others. An item with only
+    /// one goes. On the layers in `gaps`, it's a frame of the empty space there.
+    RemoveFrame { items: Vec<Id>, gaps: Vec<Id>, frame: i64 },
+    /// Drags the edge of `item`, spreading out what's in it to fit, so a clip plays faster or slower.
+    /// Every item in `items` gets longer or shorter by the same proportion, and the ones that touch
+    /// stay touching. Whatever is in the way is pushed along.
+    Stretch { items: Vec<Id>, item: Id, edge: Edge, by: Tick },
     SetSpeed { items: Vec<Id>, speed: f64 },
     /// Clips split at exactly this moment, and drawings at the nearest frame.
     Split { items: Vec<Id>, at: Tick },
@@ -117,6 +131,8 @@ pub enum Command {
     AddKey { item: Id, frame: i64 },
     DeleteKey { item: Id, frame: i64 },
     MoveKey { item: Id, frame: i64, to: i64 },
+    /// Bends the path from a keyframe to the next one, or makes it straight. The first is number 0.
+    BendPath { item: Id, key: usize, bend: Option<Bend> },
     /// How the keyframe at or before `frame` moves on to the next one.
     SetEase { item: Id, frame: i64, ease: Ease },
     SetLooping { item: Id, looping: bool },
@@ -207,9 +223,11 @@ impl Command {
             Command::SetGuide { .. } => "Turn into Normal Layer",
             Command::NewCel { copy: true, .. } => "Duplicate Cel",
             Command::NewCel { .. } => "New Cel",
-            Command::DeleteItems(_) => "Delete",
+            Command::DeleteItems(_) | Command::Empty(_) => "Delete",
+            Command::RemoveFrame { .. } => "Remove Frame",
             Command::MoveItems { .. } => "Move",
             Command::ResizeItem { .. } => "Change Length",
+            Command::Extend { .. } | Command::ExtendTo { .. } => "Extend",
             Command::Stretch { .. } | Command::SetSpeed { .. } => "Change Speed",
             Command::Split { .. } => "Split",
             Command::Link(_) => "Link",
@@ -256,6 +274,8 @@ impl Command {
             Command::AddKey { .. } => "Add Keyframe",
             Command::DeleteKey { .. } => "Delete Keyframe",
             Command::MoveKey { .. } => "Move Keyframe",
+            Command::BendPath { bend: None, .. } => "Straighten Path",
+            Command::BendPath { .. } => "Bend Path",
             Command::SetEase { .. } => "Change Easing",
             Command::SetLooping { .. } => "Change Looping",
             Command::Paste { .. } => "Paste",
@@ -324,10 +344,11 @@ impl Command {
             | Command::PlaceMedia { layer, .. }
             | Command::PlaceTitle { layer, .. }
             | Command::Paste { layer, .. } => Some(*layer),
-            Command::DeleteItems(items) | Command::MoveItems { items, .. } | Command::Group(items) | Command::Ungroup(items) | Command::MakeScene(items) => {
+            Command::RemoveFrame { items, gaps, .. } => items.first().or(gaps.first()).copied(),
+            Command::DeleteItems(items) | Command::Empty(items) | Command::MoveItems { items, .. } | Command::Group(items) | Command::Ungroup(items) | Command::MakeScene(items) => {
                 items.first().copied()
             }
-            Command::Tween(items) | Command::RemoveTween { items, .. } => items.first().copied(),
+            Command::Tween(items) | Command::RemoveTween { items, .. } | Command::Extend { items, .. } | Command::ExtendTo { items, .. } => items.first().copied(),
             Command::SetSpeed { items, .. } | Command::Split { items, .. } | Command::Link(items) | Command::Unlink(items) | Command::BreakIntoFrames(items) => {
                 items.first().copied()
             }
@@ -340,6 +361,7 @@ impl Command {
             | Command::AddKey { item, .. }
             | Command::DeleteKey { item, .. }
             | Command::MoveKey { item, .. }
+            | Command::BendPath { item, .. }
             | Command::SetEase { item, .. }
             | Command::RenameGroup { item, .. }
             | Command::SetLooping { item, .. } => Some(*item),
@@ -535,6 +557,7 @@ impl Command {
             Command::DeleteItems(ids) => {
                 take(t, ids)?;
             }
+            Command::Empty(ids) => arrange::empty(t, ids)?,
             Command::MoveItems { items, by, layers, insert } => done.items = arrange::move_items(t, rate, items, *by, *layers, *insert)?,
             Command::ResizeItem { item, edge, by } => {
                 let ends = t.item(*item).ok_or(GONE)?.1.key_ends(rate);
@@ -542,9 +565,13 @@ impl Command {
                 item_mut(t, *item)?.keep_key_ends(rate, *edge, ends);
                 done.items.push(*item);
             }
-            Command::Stretch { item, edge, by } => {
-                arrange::stretch(t, around, *item, *edge, *by)?;
-                done.items.push(*item);
+            // These leave the selection alone, since they can be for whatever is at the playhead.
+            Command::Extend { items, frame } => arrange::extend(t, around, items, rate.frames(*frame), rate.frame())?,
+            Command::RemoveFrame { items, gaps, frame } => arrange::remove_frame(t, rate, items, gaps, rate.frames(*frame))?,
+            Command::ExtendTo { items, frame } => arrange::extend_to(t, around, items, rate.frames(*frame + 1))?,
+            Command::Stretch { items, item, edge, by } => {
+                arrange::stretch(t, around, items, *item, *edge, *by)?;
+                done.items = if items.contains(item) { items.clone() } else { vec![*item] };
             }
             Command::SetSpeed { items, speed } => {
                 arrange::set_speed(t, around, items, *speed)?;
@@ -647,7 +674,7 @@ impl Command {
                         return Err(Refused("That isn't a place on the stage."));
                     }
                     let (i, at) = motion_at(t, rate, *id, *frame)?;
-                    let n = if i.keys.len() == 1 { 0 } else { key_at(i, at) };
+                    let n = if i.keys.len() == 1 { 0 } else { i.key_at(at) };
                     i.keys[n].place = *place;
                     done.items.push(*id);
                 }
@@ -688,15 +715,31 @@ impl Command {
                     return Err(Refused("It needs at least one keyframe."));
                 }
                 let n = i.keys.iter().position(|k| k.at == at).ok_or(Refused("There's no keyframe here."))?;
-                i.keys.remove(n);
+                i.remove_key(n);
+                straighten_last(i);
+            }
+            Command::BendPath { item, key, bend } => {
+                let i = item_mut(t, *item)?.motion_mut().ok_or(GONE)?;
+                if key + 1 >= i.keys.len() || bend.is_some_and(|b| !b.leave.is_finite() || !b.arrive.is_finite()) {
+                    return Err(Refused("There's no path there to bend."));
+                }
+                i.keys[*key].bend = *bend;
+                done.items.push(*item);
             }
             Command::MoveKey { item, frame, to } => {
                 let (i, at) = motion_at(t, rate, *item, *frame)?;
                 let n = i.keys.iter().position(|k| k.at == at).ok_or(Refused("There's no keyframe here."))?;
-                let key = i.keys.remove(n);
                 let to = at + rate.frames(to - frame);
-                i.keys.retain(|k| k.at != to);
-                i.keys.insert(i.keys.partition_point(|k| k.at < to), Key { at: to, ..key });
+                let between = |k: &Key| k.at != at && (k.at == to || (k.at > at) == (k.at < to));
+                if i.keys.iter().any(between) {
+                    // It's somewhere else in the order now, so its curve doesn't lead anywhere.
+                    let key = i.remove_key(n);
+                    i.keys.retain(|k| k.at != to);
+                    i.keys.insert(i.keys.partition_point(|k| k.at < to), Key { at: to, bend: None, ..key });
+                } else {
+                    i.keys[n].at = to;
+                }
+                straighten_last(i);
             }
             Command::SetEase { item, frame, ease } => {
                 let (i, at) = motion_at(t, rate, *item, *frame)?;
@@ -759,7 +802,7 @@ fn new_name(t: &Timeline, kind: &str) -> String {
 
 // ----- items --------------------------------------------------------------------------------------
 
-fn blank() -> Arc<Drawing> {
+pub(crate) fn blank() -> Arc<Drawing> {
     Arc::new(Drawing::new(Vec::new()))
 }
 
@@ -826,7 +869,8 @@ fn new_cel(timeline: &mut Timeline, layer: Id, rate: Rate, frame: i64, hold: i64
         cels.insert(k + 1, Cel { at, len: long, drawing });
         let len = cels.last().map_or(long, |c| c.at + c.len);
         if blocked {
-            open_gap(timeline, rate, &[row], end, long);
+            // A little more than the new cel's length, if the last one had been cut short.
+            open_gap(timeline, rate, &[row], end, start + len - end);
         }
         if let Some(i) = Arc::make_mut(&mut timeline.layers[row]).items.iter_mut().find(|i| i.id == id) {
             i.len = len;
@@ -905,10 +949,12 @@ fn fits(p: &Project, home: Option<Id>, scene: Id) -> Result<(), Refused> {
     }
 }
 
-/// Puts an item on a layer if there's room, or else on a new layer just above it.
+/// Puts an item on a layer if there's room, or else on a new layer just above it. If it starts in an
+/// empty cel, that's where it goes.
 fn put_free(t: &mut Timeline, rate: Rate, layer: Id, item: Item) -> Result<(), Refused> {
     let n = place(t, layer)?;
-    let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end());
+    let fills = |i: &Item| i.contains(item.start) && matches!(&i.kind, Kind::Cel(d) if d.is_empty());
+    let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end() && !fills(i));
     if taken || t.layers[n].hidden {
         add_layer_over(t, n);
     }
@@ -1045,8 +1091,57 @@ fn item_mut(t: &mut Timeline, id: Id) -> Result<&mut Item, Refused> {
 
 impl Item {
     /// Its last frame, counted from its start.
-    fn last_frame(&self, rate: Rate) -> Tick {
+    pub(crate) fn last_frame(&self, rate: Rate) -> Tick {
         rate.frames(rate.frame_at(self.end() - Tick(1))) - self.start
+    }
+    /// Makes it last longer by adding time at `at`, which counts from its start. In a group, the cel
+    /// there is held. Whatever happens after that happens later, except in a clip, which only plays
+    /// on for longer.
+    pub(crate) fn hold_longer(&mut self, at: Tick, by: Tick, rate: Rate) {
+        let ends = self.key_ends(rate);
+        // Keyframes left over past a trimmed end stay where they are, ready to show again.
+        let inside = at < self.last_frame(rate);
+        self.len = self.len + by;
+        let later = |t: Tick| if t > at { t + by } else { t };
+        if let Kind::Group(cels) = &mut self.kind {
+            let held = cels.iter().rposition(|c| c.at <= at).unwrap_or(0);
+            cels[held].len = cels[held].len + by;
+            cels[held + 1..].iter_mut().for_each(|c| c.at = c.at + by);
+        }
+        if inside && !matches!(self.kind, Kind::Clip(_)) {
+            self.move_times(later);
+        }
+        self.keep_key_ends(rate, Edge::End, ends);
+    }
+    /// The opposite: takes away the frame at `at`, which leaves nothing if it was the only one.
+    /// Returns how much shorter it got.
+    pub(crate) fn drop_frame(&mut self, at: Tick, rate: Rate) -> Tick {
+        let (was, one) = (self.len, rate.frame());
+        if was <= one {
+            self.len = Tick::ZERO;
+            return was;
+        }
+        let (ends, inside) = (self.key_ends(rate), at < self.last_frame(rate));
+        let earlier = |t: Tick| if t > at { at.max(t - one) } else { t };
+        self.len = self.len - one;
+        if let Kind::Group(cels) = &mut self.kind {
+            let held = cels.iter().rposition(|c| c.at <= at).unwrap_or(0);
+            // In a gap after it, the gap closes instead.
+            if at < cels[held].at + cels[held].len {
+                cels[held].len = cels[held].len - one;
+            }
+            cels[held + 1..].iter_mut().for_each(|c| c.at = c.at - one);
+            cels.retain(|c| c.len > Tick::ZERO);
+            // The first or last can have gone, and it starts and ends with its cels.
+            let first = cels.first().map_or(Tick::ZERO, |c| c.at);
+            cels.iter_mut().for_each(|c| c.at = c.at - first);
+            self.len = cels.last().map_or(Tick::ZERO, |c| c.at + c.len);
+        }
+        if inside && !matches!(self.kind, Kind::Clip(_)) {
+            self.move_times(earlier);
+        }
+        self.keep_key_ends(rate, Edge::End, ends);
+        was - self.len
     }
     /// Whether a tween's first and last keyframes are right at its start and end.
     fn key_ends(&self, rate: Rate) -> (bool, bool) {
@@ -1111,7 +1206,7 @@ fn tween(t: &mut Timeline, around: &Around, ids: &[Id]) -> Result<(Vec<Id>, i64)
         if motion.keys.last().is_none_or(|k| k.at >= end) {
             return Err(NO_ROOM);
         }
-        key_at(motion, end);
+        motion.key_at(end);
     }
     Ok((found, last))
 }
@@ -1156,7 +1251,7 @@ fn remove_tween(item: &mut Item, rate: Rate, frame: i64) -> bool {
         return true;
     }
     let Some(m) = item.motion_mut().filter(|m| m.keys.len() > 1) else { return false };
-    m.keys = vec![Key { at: Tick::ZERO, place: m.place_at(at), ease: Ease::Even }];
+    m.keys = vec![Key { at: Tick::ZERO, place: m.place_at(at), ease: Ease::Even, bend: None }];
     true
 }
 
@@ -1183,14 +1278,11 @@ fn motion_at(t: &mut Timeline, rate: Rate, id: Id, frame: i64) -> Result<(&mut M
     Ok((motion, at - start))
 }
 
-/// Finds the keyframe at a moment, adding one that changes nothing if it isn't there.
-fn key_at(i: &mut Motion, at: Tick) -> usize {
-    let n = i.keys.partition_point(|k| k.at < at);
-    if i.keys.get(n).is_none_or(|k| k.at != at) {
-        let ease = n.checked_sub(1).map_or(Ease::Even, |b| i.keys[b].ease);
-        i.keys.insert(n, Key { at, place: i.place_at(at), ease });
+/// The last keyframe has nowhere to go, and one added after it later shouldn't start out bent.
+fn straighten_last(i: &mut Motion) {
+    if let Some(k) = i.keys.last_mut() {
+        k.bend = None;
     }
-    n
 }
 
 fn add_key(t: &mut Timeline, around: &Around, id: Id, frame: i64) -> Result<(), Refused> {
@@ -1210,7 +1302,7 @@ fn add_key(t: &mut Timeline, around: &Around, id: Id, frame: i64) -> Result<(), 
     if i.keys.iter().any(|k| k.at == at) && at > Tick::ZERO {
         return Err(Refused("There's already a keyframe here."));
     }
-    key_at(i, at);
+    i.key_at(at);
     Ok(())
 }
 

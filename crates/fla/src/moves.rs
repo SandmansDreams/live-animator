@@ -99,7 +99,7 @@ pub fn motion(samples: &[Sample], pivot: Vec2, rate: Rate) -> Motion {
         let before = places[n - 1].turn;
         places[n].turn = before + (places[n].turn - before + 180.0).rem_euclid(360.0) - 180.0;
     }
-    let keys = keys(samples, &places).into_iter().map(|(n, ease)| Key { at: rate.frames(samples[n].at), place: places[n], ease });
+    let keys = keys(samples, &places).into_iter().map(|(n, ease)| Key { at: rate.frames(samples[n].at), place: places[n], ease, bend: None });
     Motion { pivot, keys: keys.collect() }
 }
 

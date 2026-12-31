@@ -108,6 +108,10 @@ _Avoid_: Group, clip, nested clip
 A value set at a moment in time, such as a position, a volume or an effect's strength. It is never a drawing.
 _Avoid_: Key, cel
 
+**Path**:
+The way something moves from one keyframe to the next. It's straight until it's bent.
+_Avoid_: Motion guide, trajectory
+
 **Motion tween**:
 Movement the app fills in between one keyframe and the next. A cel, frame group, instance, video or image can have one, and stays the kind of item it was.
 _Avoid_: Classic tween, interpolation
@@ -196,8 +200,16 @@ _Avoid_: Take, voiceover
 Changing where a clip starts or ends within its media.
 _Avoid_: Crop, resize, cut
 
+**Extend**:
+Holding an item for longer, with what comes after it moving later to make room.
+_Avoid_: Insert frame, ripple
+
+**Remove**:
+Taking frames off the timeline, with or without closing up after them. Deleting artwork leaves its frames there, empty.
+_Avoid_: Delete frame, clear frame
+
 **Stretch**:
-Changing how fast an item plays, so it fills more or less time.
+Changing how fast an item plays, so it fills more or less time. What's in the way is pushed along.
 _Avoid_: Retime, resize
 
 **Split**:

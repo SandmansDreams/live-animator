@@ -304,12 +304,12 @@ fn stretching_a_scene_changes_its_speed() {
     let i = t.run(Command::MakeScene(items));
     let xs = |t: &T, to: i64| (0..to).map(|f| t.seen(f).first().map_or(0, |p| p.0)).collect::<Vec<_>>();
     // Half as fast, so each drawing stays twice as long.
-    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(3) });
+    t.run(Command::Stretch { items: vec![], item: i, edge: Edge::End, by: rate.frames(3) });
     assert_eq!(xs(&t, 7), [100, 100, 200, 200, 300, 300, 0]);
     let speed = |t: &T| t.0.project().main.item(i).unwrap().1.instance().unwrap().speed;
     assert_eq!(speed(&t), 0.5);
     // Any other speed still shows every drawing, without slipping to the one before.
-    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(3) });
+    t.run(Command::Stretch { items: vec![], item: i, edge: Edge::End, by: rate.frames(3) });
     assert_eq!(xs(&t, 10), [100, 100, 100, 200, 200, 200, 300, 300, 300, 0]);
     // Longer without a stretch goes around again, at the same speed.
     t.run(Command::ResizeItem { item: i, edge: Edge::End, by: rate.frames(4) });
@@ -330,15 +330,15 @@ fn stretching_drawings_spreads_them_out() {
     let items = t.dots(l, &[(2, 100.0), (3, 200.0), (4, 300.0)]);
     let g = t.run(Command::Group(items));
     let lens = |t: &T| t.0.project().main.item(g).unwrap().1.cels().iter().map(|c| rate.count(c.len)).collect::<Vec<_>>();
-    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(3) });
+    t.run(Command::Stretch { items: vec![], item: g, edge: Edge::End, by: rate.frames(3) });
     assert_eq!(lens(&t), [2, 2, 2]);
-    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(1) });
+    t.run(Command::Stretch { items: vec![], item: g, edge: Edge::End, by: rate.frames(1) });
     assert_eq!((lens(&t).iter().sum::<i64>(), lens(&t).len()), (7, 3));
     // Every drawing keeps at least a frame.
-    t.run(Command::Stretch { item: g, edge: Edge::End, by: rate.frames(-20) });
+    t.run(Command::Stretch { items: vec![], item: g, edge: Edge::End, by: rate.frames(-20) });
     assert_eq!(lens(&t), [1, 1, 1]);
     // From the front, the end stays.
-    t.run(Command::Stretch { item: g, edge: Edge::Start, by: rate.frames(-2) });
+    t.run(Command::Stretch { items: vec![], item: g, edge: Edge::Start, by: rate.frames(-2) });
     let (_, i) = t.0.project().main.item(g).unwrap();
     assert_eq!((rate.frame_at(i.start), rate.frame_at(i.end())), (0, 5));
 
@@ -350,7 +350,7 @@ fn stretching_drawings_spreads_them_out() {
     t.run(Command::Tween(vec![i]));
     t.run(Command::SetPlaces { places: vec![(i, Place::at(v(180.0, 50.0)))], frame: 4 });
     assert_eq!(t.seen(2), [(140, 50)]);
-    t.run(Command::Stretch { item: i, edge: Edge::End, by: rate.frames(4) });
+    t.run(Command::Stretch { items: vec![], item: i, edge: Edge::End, by: rate.frames(4) });
     assert_eq!((t.seen(0), t.seen(4), t.seen(8), t.seen(9)), (vec![(100, 50)], vec![(140, 50)], vec![(180, 50)], vec![]));
 }
 

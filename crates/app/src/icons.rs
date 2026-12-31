@@ -11,6 +11,7 @@ pub use p::{
 };
 
 pub const FIND: &str = p::MAGNIFYING_GLASS;
+pub const RECENT: &str = p::CLOCK_COUNTER_CLOCKWISE;
 pub const EASING: &str = p::BEZIER_CURVE;
 
 pub fn of(action: Action) -> &'static str {
@@ -43,6 +44,10 @@ pub fn of(action: Action) -> &'static str {
         Action::Bigger => PLUS,
         Action::NewCel => p::FILE_PLUS,
         Action::DuplicateCel => p::COPY_SIMPLE,
+        Action::Extend => p::PLUS_SQUARE,
+        Action::ExtendTo => p::ARROW_LINE_RIGHT,
+        Action::RemoveFrame => p::MINUS_SQUARE,
+        Action::RemoveItems => p::X_SQUARE,
         Action::Group => p::BOUNDING_BOX,
         Action::Ungroup => p::SELECTION_SLASH,
         Action::MoveTool => p::ARROWS_OUT_CARDINAL,

@@ -69,6 +69,9 @@ impl App {
                             ui.separator();
                         }
                         self.menu_action(ui, e);
+                        if e.action == Action::Open {
+                            self.recent_menu(ui);
+                        }
                     }
                 });
             }

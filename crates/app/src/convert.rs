@@ -6,11 +6,12 @@ use crate::dialogs::Dialog;
 use eframe::egui;
 use engine::Editor;
 use fla::Opened;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 pub struct Converting {
     name: String,
+    path: PathBuf,
     done: Receiver<Result<Opened, String>>,
 }
 
@@ -19,12 +20,12 @@ impl App {
     pub(crate) fn convert(&mut self, path: &Path) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (send, done) = channel();
-        let (path, wake) = (path.to_owned(), self.sources.wake.clone());
+        let (from, wake) = (path.to_owned(), self.sources.wake.clone());
         std::thread::spawn(move || {
-            let _ = send.send(fla::open(&path, &fla::folder_for(&path)));
+            let _ = send.send(fla::open(&from, &fla::folder_for(&from)));
             wake();
         });
-        self.dialog = Some(Dialog::Converting(Converting { name, done }));
+        self.dialog = Some(Dialog::Converting(Converting { name, path: path.to_owned(), done }));
     }
 
     /// Nothing else can be done meanwhile, because this project is about to be replaced.
@@ -32,6 +33,7 @@ impl App {
         let why = match converting.done.try_recv() {
             Ok(Ok(Opened { project, notes })) => {
                 self.show_project(Editor::converted(project, converting.name.clone()));
+                self.remember(&converting.path);
                 self.changed();
                 if notes.is_empty() {
                     self.say("It's open. Save it to keep it as a project.");

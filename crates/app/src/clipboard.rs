@@ -77,8 +77,11 @@ impl App {
         if self.picked.is_some() {
             self.change_picked(Change::Delete);
         } else if !self.selection.is_empty() {
-            let items = std::mem::take(&mut self.selection);
-            self.run(&Command::DeleteItems(items));
+            // The frames stay, as in Flash. Taking them off the timeline is up to Remove from Timeline.
+            if self.selected().all(|i| !i.cels().is_empty() && i.cels().iter().all(|c| c.drawing.is_empty())) {
+                return self.say("That's empty already. Press J to take a frame away, or choose Remove from Timeline in the Edit menu.");
+            }
+            self.run(&Command::Empty(self.selection.clone()));
         }
     }
 }

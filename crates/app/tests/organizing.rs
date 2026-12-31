@@ -3,7 +3,7 @@
 
 mod kit;
 
-use eframe::egui::{Event, Key, Modifiers, Pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use engine::{Command, Id, Media, MediaKind, Onto, Rate, Tick};
 use kit::*;
@@ -16,10 +16,6 @@ fn type_in(w: &mut Window, text: &str) {
 }
 fn names(w: &Window) -> Vec<(String, bool)> {
     w.state().timeline().layers.iter().map(|l| (l.name.clone(), l.guide)).collect()
-}
-fn track(w: &Window, layer: usize, frame: i64) -> Pos2 {
-    let name = w.state().timeline().layers[layer].name.clone();
-    Pos2::new(find(w, "Ruler").left() + (frame as f32 + 0.5) * FRAME, find(w, &name).center().y)
 }
 /// Three cels in a row, as a frame group.
 fn group(w: &mut Window) -> Id {

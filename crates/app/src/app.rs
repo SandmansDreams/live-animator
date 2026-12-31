@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug)]
 pub struct Folders {
     pub settings: PathBuf,
+    pub recent: PathBuf,
     pub recovery: PathBuf,
     /// For recordings made before the project is saved. After that they go next to it.
     pub recordings: PathBuf,
@@ -41,7 +42,7 @@ impl Folders {
         Folders::inside(&base)
     }
     pub fn inside(base: &Path) -> Folders {
-        Folders { settings: base.join("settings.json"), recovery: base.join("recovery"), recordings: base.join("Recordings"), previews: base.join("previews"), log: base.join("Live Animator log.txt") }
+        Folders { settings: base.join("settings.json"), recent: base.join("recent.json"), recovery: base.join("recovery"), recordings: base.join("Recordings"), previews: base.join("previews"), log: base.join("Live Animator log.txt") }
     }
 }
 
@@ -97,6 +98,13 @@ pub struct App {
     pub(crate) on_stage: bool,
     /// The layer that new cels and shapes go on.
     pub layer: Id,
+    /// Projects to open again, the newest first.
+    pub(crate) recent: Vec<PathBuf>,
+    /// Other layers selected by their names, along with the layer that was current then. They only
+    /// count while it still is.
+    pub(crate) more_layers: (Id, Vec<Id>),
+    /// The cel that was just added. It's selected, but nobody chose it.
+    pub(crate) fresh: Option<Id>,
     pub playhead: Tick,
     pub playing: Option<Playing>,
     pub(crate) recording: Option<Recording>,
@@ -150,6 +158,9 @@ impl App {
         let left_behind = recovery::find(&folders.recovery);
         let mut app = App {
             layer: editor.project().main.layers[0].id,
+            more_layers: (Id(0), Vec::new()),
+            fresh: None,
+            recent: crate::recent::load(&folders.recent),
             editor,
             autosave: Autosave::start(&folders.recovery),
             folders,
@@ -258,6 +269,7 @@ impl App {
                 if !done.items.is_empty() {
                     self.selection.clone_from(&done.items);
                     self.picked = None;
+                    self.fresh = matches!(command, Command::NewCel { .. }).then(|| done.items[0]);
                 }
                 self.changed();
                 if let Some(f) = done.frame {
@@ -326,6 +338,37 @@ impl App {
 
     pub(crate) fn say(&mut self, what: impl Into<String>) {
         self.message = Some((what.into(), Instant::now()));
+    }
+
+    /// Every selected layer from the top down, which always includes the current one.
+    pub fn layers(&self) -> Vec<Id> {
+        let (with, more) = &self.more_layers;
+        let chosen = |id: Id| id == self.layer || (*with == self.layer && more.contains(&id));
+        self.timeline().layers.iter().map(|l| l.id).filter(|id| chosen(*id)).collect()
+    }
+
+    /// Selects a layer by its name. Shift takes in everything from the current one, and Command adds
+    /// or takes out just that one.
+    pub(crate) fn choose_layer(&mut self, id: Id, keys: egui::Modifiers) {
+        let mut chosen = self.layers();
+        if keys.shift {
+            let all: Vec<Id> = self.timeline().layers.iter().map(|l| l.id).collect();
+            let at = |id: Id| all.iter().position(|l| *l == id).unwrap_or(0);
+            let (a, b) = (at(self.layer), at(id));
+            chosen = all[a.min(b)..=a.max(b)].to_vec();
+        } else if keys.command && !chosen.contains(&id) {
+            chosen.push(id);
+        } else if keys.command && chosen.len() > 1 {
+            chosen.retain(|l| *l != id);
+            if id == self.layer {
+                self.layer = chosen[0];
+            }
+        } else {
+            (self.layer, chosen) = (id, vec![id]);
+        }
+        self.more_layers = (self.layer, chosen);
+        // From here on, it's about the layers.
+        self.selection.clear();
     }
 
     // ----- time -----------------------------------------------------------------------------------
@@ -410,7 +453,10 @@ impl App {
             return self.convert(path);
         }
         match file::open(path) {
-            Ok(project) => self.show_project(Editor::opened(project, path.to_owned())),
+            Ok(project) => {
+                self.show_project(Editor::opened(project, path.to_owned()));
+                self.remember(path);
+            }
             Err(why) => self.dialog = Some(Dialog::Problem(why.to_string())),
         }
     }
@@ -433,6 +479,7 @@ impl App {
             Ok(()) => {
                 self.editor.mark_saved(project, path.to_owned());
                 self.autosave.saved();
+                self.remember(path);
                 self.say("Saved.");
                 true
             }

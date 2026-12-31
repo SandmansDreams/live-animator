@@ -54,6 +54,13 @@ pub fn menu_item(ui: &mut Ui, icon: &str, name: &str, enabled: bool) -> Response
     }
     r
 }
+/// A menu inside a menu, lined up with everything else in it.
+pub fn submenu(ui: &mut Ui, icon: &str, name: &str, enabled: bool, contents: impl FnOnce(&mut Ui)) {
+    use egui::containers::menu::SubMenuButton;
+    let button = egui::Button::new((RichText::new(icon).size(15.0).weak(), name)).gap(8.0).right_text(SubMenuButton::arrow_atom(None));
+    let r = ui.add_enabled_ui(enabled, |ui| SubMenuButton::from_button(button).ui(ui, contents).0).inner;
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+}
 /// The one button in a window that does what the window is for.
 pub fn primary(ui: &mut Ui, enabled: bool, name: &str) -> Response {
     let c = colors(ui);
@@ -174,9 +181,19 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).frame(egui::Frame::popup(&style).inner_margin(20).corner_radius(8))
 }
 
-/// The first of an action's shortcuts, as this computer writes them: ⇧⌘S or Ctrl+Shift+S.
+/// The first of an action's shortcuts, or nothing if it has none.
 pub fn keys_of(ui: &Ui, e: &Entry) -> String {
-    let Some(k) = e.keys.first() else { return String::new() };
+    e.keys.first().map(|k| key_text(ui, k)).unwrap_or_default()
+}
+/// All of them, for the list of shortcuts.
+pub fn all_keys_of(ui: &Ui, e: &Entry) -> String {
+    let mut all: Vec<String> = e.keys.iter().map(|k| key_text(ui, k)).collect();
+    // A Mac's two kinds of Delete have the same name.
+    all.dedup();
+    all.join(" or ")
+}
+/// A shortcut as this computer writes it: ⇧⌘S or Ctrl+Shift+S.
+fn key_text(ui: &Ui, k: &egui::KeyboardShortcut) -> String {
     let (mac, m) = (ui.ctx().os().is_mac(), k.modifiers);
     let key = match k.logical_key {
         Key::Backspace if mac => "Delete",
