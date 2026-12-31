@@ -1,7 +1,7 @@
 //! Turns where something is on every frame into as few keyframes as say the same.
 
 use engine::effects::{Dial, Mark};
-use engine::{Ease, Effect, Key, Motion, Place, Rate, Tick, What};
+use engine::{Ease, Effect, Key, Motion, Place, Rate, Tick, Tone, What};
 use geom::{Affine, Vec2, lerp};
 
 /// Where something is on one frame.
@@ -12,6 +12,7 @@ pub struct Sample {
     pub m: Affine,
     /// 1 is solid.
     pub alpha: f32,
+    pub tone: Tone,
     /// There's a keyframe here in the file.
     pub key: bool,
     /// Stays like this until the next one.
@@ -40,6 +41,16 @@ impl Moves for Place {
     }
     fn near(self, o: Place) -> bool {
         self.at.distance(o.at) < 0.1 && self.scale.distance(o.scale) < 0.002 && (self.turn - o.turn).abs() < 0.1 && (self.skew - o.skew).abs() < 0.1
+    }
+}
+
+impl Moves for Tone {
+    fn between(self, to: Tone, t: f32) -> Tone {
+        let mix = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|n| lerp(a[n], b[n], t));
+        Tone { times: mix(self.times, to.times), plus: mix(self.plus, to.plus) }
+    }
+    fn near(self, o: Tone) -> bool {
+        self.times.iter().chain(&self.plus).zip(o.times.iter().chain(&o.plus)).all(|(a, b)| a.near(*b))
     }
 }
 
@@ -109,11 +120,54 @@ pub fn opacity(samples: &[Sample], rate: Rate) -> Option<Effect> {
         return None;
     }
     let values: Vec<f32> = samples.iter().map(|s| s.alpha).collect();
-    let marks: Vec<Mark> = keys(samples, &values).into_iter().map(|(n, ease)| Mark { at: rate.frames(samples[n].at), value: values[n] * 100.0, ease }).collect();
     let mut effect = Effect::new(What::Opacity);
-    let dial = if let [one] = marks.as_slice() { Dial::Still(one.value) } else { Dial::Moving(marks) };
-    effect.dials.insert("amount".into(), dial);
+    effect.dials.insert("amount".into(), dial(samples, &keys(samples, &values), rate, |n| values[n] * 100.0));
     Some(effect)
+}
+
+/// Reads one of an effect's values from a tone.
+type Part<'a> = &'a dyn Fn(&Tone) -> f32;
+
+/// What's done to its colors, if anything ever is.
+pub fn tone(samples: &[Sample], rate: Rate) -> Option<Effect> {
+    let values: Vec<Tone> = samples.iter().map(|s| s.tone).collect();
+    if values.iter().all(|v| v.near(Tone::SAME)) {
+        return None;
+    }
+    let keys = keys(samples, &values);
+    let set = |what: What, dials: &[(&str, Part)]| {
+        let mut effect = Effect::new(what);
+        for (key, value) in dials {
+            effect.dials.insert((*key).into(), dial(samples, &keys, rate, |n| value(&values[n])));
+        }
+        Some(effect)
+    };
+    // One color coming and going is a tint. With none of it mixed in, the color doesn't matter.
+    let tints: Option<Vec<([f32; 3], f32)>> = values.iter().map(Tone::as_tint).collect();
+    if let Some(tints) = tints
+        && let Some((color, _)) = tints.iter().max_by(|a, b| a.1.total_cmp(&b.1))
+        && tints.iter().all(|(c, amount)| c.iter().zip(color).all(|(a, b)| (a - b).abs() * amount < 0.004))
+    {
+        let amount = |t: &Tone| t.as_tint().map_or(0.0, |t| t.1) * 100.0;
+        return set(What::Tint, &[("red", &|_| color[0] * 255.0), ("green", &|_| color[1] * 255.0), ("blue", &|_| color[2] * 255.0), ("amount", &amount)]);
+    }
+    set(
+        What::Channels,
+        &[
+            ("red", &|t| t.times[0] * 100.0),
+            ("green", &|t| t.times[1] * 100.0),
+            ("blue", &|t| t.times[2] * 100.0),
+            ("more_red", &|t| t.plus[0] * 255.0),
+            ("more_green", &|t| t.plus[1] * 255.0),
+            ("more_blue", &|t| t.plus[2] * 255.0),
+        ],
+    )
+}
+
+/// One of an effect's values at the keyframes, or just the one if it never changes.
+fn dial(samples: &[Sample], keys: &[(usize, Ease)], rate: Rate, value: impl Fn(usize) -> f32) -> Dial {
+    let marks: Vec<Mark> = keys.iter().map(|(n, ease)| Mark { at: rate.frames(samples[*n].at), value: value(*n), ease: *ease }).collect();
+    if marks.iter().all(|m| m.value == marks[0].value) { Dial::Still(marks[0].value) } else { Dial::Moving(marks) }
 }
 
 /// The level of a sound at moments given in seconds, each 0 to 1.
@@ -127,7 +181,7 @@ mod tests {
     use super::*;
 
     fn samples(n: i64, m: impl Fn(f32) -> Affine) -> Vec<Sample> {
-        (0..=n).map(|k| Sample { at: k, m: m(k as f32 / n as f32), alpha: 1.0, key: k == 0, held: false }).collect()
+        (0..=n).map(|k| Sample { at: k, m: m(k as f32 / n as f32), alpha: 1.0, tone: Tone::SAME, key: k == 0, held: false }).collect()
     }
     fn rate() -> Rate {
         Rate::whole(24).unwrap()
@@ -162,7 +216,7 @@ mod tests {
 
     #[test]
     fn things_that_stay_put_have_one_keyframe() {
-        let hold = |at: i64, x: f32| Sample { at, m: Affine::translate(x, 0.0), alpha: 1.0, key: true, held: true };
+        let hold = |at: i64, x: f32| Sample { at, m: Affine::translate(x, 0.0), alpha: 1.0, tone: Tone::SAME, key: true, held: true };
         assert_eq!(motion(&[hold(0, 5.0), hold(3, 5.0), hold(9, 5.0)], Vec2::ZERO, rate()).keys.len(), 1);
         let m = motion(&[hold(0, 5.0), hold(3, 80.0), hold(9, 80.0), hold(12, 5.0)], Vec2::ZERO, rate());
         assert_eq!(m.keys.iter().map(|k| (rate().frame_at(k.at), k.place.at.x)).collect::<Vec<_>>(), [(0, 5.0), (3, 80.0), (12, 5.0)]);

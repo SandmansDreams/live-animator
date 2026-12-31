@@ -134,6 +134,12 @@ fn blurred(in: Corner) -> vec4f {
     return vec4f(clamp(v, vec3f(0.0), vec3f(1.0)) * c.a, c.a);
 }
 
+// `a` is what the color is multiplied by, and `b` what's added to it.
+@fragment fn tone(in: Corner) -> @location(0) vec4f {
+    let c = here(in);
+    return vec4f(clamp(plain(c) * how.a.xyz + how.b.xyz, vec3f(0.0), vec3f(1.0)) * c.a, c.a);
+}
+
 fn speck(p: vec2i) -> f32 {
     let seed = u32(how.b.x);
     return (chance(p, seed) + chance(p, seed + 0x5555u) + chance(p, seed + 0xAAAAu)) / 3.0;

@@ -38,7 +38,10 @@ FINDING YOUR WAY AROUND
   Shift+N          Hold the last cel up to the playhead
   J or Shift+F5    Take a frame away. Everything after it moves back
   Delete           Delete what's selected. Its frames stay, empty
-  Double-click     On the timeline: add a keyframe, or open a scene
+  Double-click     On the timeline: add a keyframe, or open a scene. On a line
+                   or a fill: select everything of its color that it touches
+  [ and ]          Make the brush, eraser or line smaller or bigger. The pointer
+                   shows the size
   U                Gradient tool. Drag across a shape to lay a gradient on it. Its
                    colors are in the panel on the right, under Colors
   M                Turn what's selected into a motion tween. Drag the line it
@@ -66,8 +69,9 @@ IF YOU HAVE OLD FLASH FILES
 
 Use File > Open on a .fla from Flash 8 or later, or drop it on the window.
 It becomes a new project, and your original isn't touched. This is brand new,
-and a list will tell you what came out different. Gradients and masks don't
-work yet. If a file won't open or looks wrong, please tell us what's in it.
+and a list will tell you what came out different. Masks and
+blend modes don't work yet. If a file won't open or looks wrong, please tell
+us what's in it.
 
 
 IF YOU HAVE A TABLET

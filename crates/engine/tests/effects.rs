@@ -42,7 +42,7 @@ impl T {
         self.e.project().effects(on).unwrap().last().unwrap().id
     }
     fn set(&mut self, on: Target, effect: Id, key: &str, value: f32, frame: i64) {
-        self.run(Command::SetKnob { on, effect, key: key.into(), value, frame });
+        self.run(Command::SetKnob { on, effect, to: vec![(key.into(), value)], frame });
     }
     fn at(&self, frame: i64) -> Picture {
         evaluate(self.e.project(), f(frame))
@@ -97,7 +97,7 @@ fn values_can_have_keyframes_which_stay_with_the_item() {
         },
         _ => panic!(),
     };
-    t.run(Command::KeyKnob { on, effect: e, key: "amount".into(), frame: 10, set: true });
+    t.run(Command::KeyKnob { on, effect: e, keys: vec!["amount".into()], frame: 10, set: true });
     t.set(on, e, "amount", 0.0, 20);
     assert_eq!((shown(&t, 10), shown(&t, 15), shown(&t, 20)), (1.0, 0.5, 0.0));
     // Trimming and splitting leave every frame as it was.
@@ -122,7 +122,7 @@ fn effects_only_go_where_they_work() {
     assert!(t.e.run(&Command::AddEffect { on: vec![Target::Layer(t.layer)], what: What::Reverb }).is_ok());
     assert!(t.at(0).groups.is_empty());
     let fade = t.add(on, What::Fade);
-    assert!(t.e.run(&Command::KeyKnob { on, effect: fade, key: "start".into(), frame: 0, set: true }).is_err());
+    assert!(t.e.run(&Command::KeyKnob { on, effect: fade, keys: vec!["start".into()], frame: 0, set: true }).is_err());
     assert!(t.e.run(&Command::MoveEffect { on, effect: fade, to: 9 }).is_ok());
 }
 
@@ -262,7 +262,7 @@ fn effects_and_titles_survive_saving() {
     t.run(Command::SetTransition { item: t.ids[1], len: Some(f(4)) });
     for on in [Target::Item(t.ids[0]), Target::Layer(t.layer), Target::Timeline(None)] {
         let e = t.add(on, What::Glow);
-        t.run(Command::KeyKnob { on, effect: e, key: "size".into(), frame: 2, set: true });
+        t.run(Command::KeyKnob { on, effect: e, keys: vec!["size".into()], frame: 2, set: true });
         t.set(on, e, "size", 90.0, 6);
     }
     t.run(Command::PlaceTitle { layer: t.layer, frame: 0, at: Vec2::new(50.0, 50.0), words: Words::new("Saved", 30.0) });
@@ -295,4 +295,44 @@ fn drawings_can_be_added_around_groups() {
     let mut q = p.clone();
     q.retain(|d| d.item != t.ids[0]);
     assert_eq!(ends(&q), [(0, 1), (0, 1), (0, 1)]);
+}
+
+#[test]
+fn tints_mix_a_color_in_and_can_change_over_time() {
+    let mut t = T::new(&[24]);
+    let on = Target::Item(t.ids[0]);
+    let e = t.add(on, What::Tint);
+    let color = |t: &mut T, c: [f32; 3], frame| {
+        let to = ["red", "green", "blue"].iter().zip(c).map(|(k, v)| ((*k).to_owned(), v)).collect();
+        t.run(Command::SetKnob { on, effect: e, to, frame });
+    };
+    let looks = |t: &T, frame| match t.at(frame).groups.as_slice() {
+        [Group { look: Look::Tone(tone), .. }] => Some(tone.on(Color([255, 0, 0, 77]))),
+        [] => None,
+        more => panic!("{more:?}"),
+    };
+    // A new one shows straight away.
+    assert_ne!(looks(&t, 0), Some(Color([255, 0, 0, 77])));
+    t.set(on, e, "amount", 100.0, 0);
+    let keys = || ["red", "green", "blue"].map(str::to_owned).to_vec();
+    color(&mut t, [0.0, 0.0, 200.0], 0);
+    t.run(Command::KeyKnob { on, effect: e, keys: keys(), frame: 0, set: true });
+    color(&mut t, [200.0, 100.0, 0.0], 20);
+    // All three keyframes are one step to undo.
+    assert_eq!(looks(&t, 10), Some(Color([100, 50, 100, 77])));
+    t.e.undo();
+    assert_eq!(looks(&t, 10), Some(Color([0, 0, 200, 77])));
+    t.set(on, e, "amount", 0.0, 0);
+    assert_eq!(looks(&t, 10), None);
+
+    let mut t = T::new(&[24]);
+    let on = Target::Item(t.ids[0]);
+    let e = t.add(on, What::Channels);
+    assert!(t.at(0).groups.is_empty());
+    t.set(on, e, "red", -100.0, 0);
+    t.set(on, e, "more_red", 255.0, 0);
+    t.set(on, e, "more_blue", 51.0, 0);
+    let p = t.at(0);
+    let Look::Tone(tone) = p.groups[0].look else { panic!() };
+    assert_eq!(tone.on(Color([200, 10, 0, 255])), Color([55, 10, 51, 255]));
 }

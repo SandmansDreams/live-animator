@@ -32,6 +32,7 @@ pub fn of(action: Action) -> &'static str {
         Action::SelectAll => p::SELECTION_ALL,
         Action::Rename => p::TEXTBOX,
         Action::MakeScene | Action::ScenesPanel => FILM_SLATE,
+        Action::LinesToFills => p::LINE_SEGMENTS,
         Action::OpenScene => p::SIGN_IN,
         Action::LeaveScene => p::ARROW_BEND_UP_LEFT,
         Action::Tween | Action::TweenWhole => p::PATH,

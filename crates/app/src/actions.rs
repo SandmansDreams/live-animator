@@ -6,8 +6,8 @@ use crate::menus::{can_start, tweened};
 use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
-use engine::settings::{BRUSH, ERASER, HOLD, ONION, SCENES, Value};
-use engine::{Command, Id, Item, Kind, Layer};
+use engine::settings::{BRUSH, ERASER, HOLD, LINE, ONION, SCENES, Value};
+use engine::{Change, Command, Id, Item, Kind, Layer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -28,6 +28,7 @@ pub enum Action {
     SelectAll,
     Rename,
     MakeScene,
+    LinesToFills,
     OpenScene,
     LeaveScene,
     Tween,
@@ -127,6 +128,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Delete, "Edit", "Delete", &[key(Key::Backspace), key(Key::Delete)], false),
     entry(Action::RemoveItems, "Edit", "Remove from Timeline", &[shift(Key::Backspace)], false),
     entry(Action::SelectAll, "Edit", "Select All", &[cmd(Key::A)], false),
+    entry(Action::LinesToFills, "Edit", "Convert Lines to Fills", &[], true),
     entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
     entry(Action::Tool(Tool::Brush), "Tools", "Brush", &[key(Key::B)], true),
@@ -241,6 +243,7 @@ impl App {
             Action::Redo => self.editor.can_redo().is_some(),
             Action::RemoveItems => !self.selection.is_empty(),
             Action::Delete | Action::Cut | Action::Copy | Action::MakeScene => !self.selection.is_empty() || self.picked.is_some(),
+            Action::LinesToFills => self.picked.as_ref().is_some_and(|p| p.moved().any(|s| s.width.is_some())),
             Action::Paste => self.copied.is_some(),
             Action::Link => self.selection.len() > 1,
             Action::Unlink => self.selected().any(|i| i.link.is_some()),
@@ -294,6 +297,10 @@ impl App {
             Action::RemoveItems => self.run(&Command::DeleteItems(self.selection.clone())),
             Action::SelectAll => self.select_all(),
             Action::MakeScene => self.make_scene(),
+            Action::LinesToFills => {
+                self.change_picked(Change::Fill);
+                self.coloring_lines = false;
+            }
             Action::OpenScene => {
                 if let Some(id) = self.selected_instance() {
                     self.enter_in_place(id);
@@ -323,12 +330,16 @@ impl App {
             Action::ScenesPanel => self.set(SCENES, Value::Toggle(!self.is_on(SCENES))),
             Action::FitStage => self.fit_stage(),
             Action::Smaller | Action::Bigger => {
-                let key = if self.tool == Tool::Eraser { ERASER } else { BRUSH };
+                let (key, most) = match self.tool {
+                    Tool::Eraser => (ERASER, 500),
+                    Tool::Line | Tool::Rectangle | Tool::Oval => (LINE, 200),
+                    _ => (BRUSH, 500),
+                };
                 let size = self.setting(key);
                 // Small brushes change by a pixel, big ones by about a tenth.
                 let step = (size / 10).max(1);
                 let new = if action == Action::Bigger { size + step } else { size - step };
-                self.set(key, Value::Number(new.clamp(1, 500)));
+                self.set(key, Value::Number(new.clamp(1, most)));
             }
             Action::NewCel | Action::DuplicateCel => {
                 let (layer, frame, hold) = (self.layer, self.frame(), self.setting(HOLD));

@@ -361,15 +361,17 @@ impl App {
             .collect();
     }
 
-    /// A fill together with the lines along its edge.
-    pub(crate) fn with_outline(&self, drawing: &Drawing, shape: usize) -> Vec<usize> {
-        let shapes = drawing.shapes();
-        let fill = &shapes[shape];
-        let borders = |s: &engine::Shape| {
-            let points = s.path.flatten(&Affine::IDENTITY, 0.5).into_iter().flat_map(|l| l.points).collect::<Vec<_>>();
-            s.width.is_some() && points.get(points.len() / 2).is_some_and(|p| fill.path.distance_to_edge(*p, &Affine::IDENTITY) < 1.5)
-        };
-        (0..shapes.len()).filter(|n| *n == shape || (fill.width.is_none() && borders(&shapes[*n]))).collect()
+    /// The shape at a place, and the layer and drawing it's in. Its edges count too.
+    pub(crate) fn shape_under(&self, at: Vec2, reach: f32) -> Option<(Id, Arc<Drawing>, usize)> {
+        match self.under(at, reach)? {
+            Under::Item(_) => None,
+            Under::Shape { layer, drawing, shape } => Some((layer, drawing, shape)),
+            Under::Edge { layer, drawing, .. } => {
+                let local = self.drawing_from(layer).apply(at);
+                let shape = art::hit(drawing.shapes(), local, reach / self.drawing_lies(layer).mean_scale().max(1e-3))?;
+                Some((layer, drawing, shape))
+            }
+        }
     }
 }
 

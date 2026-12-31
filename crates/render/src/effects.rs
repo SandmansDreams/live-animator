@@ -91,7 +91,7 @@ impl Effects {
             });
             (name, made)
         };
-        let passes = ["load", "extend", "finish", "shrink", "spread", "soften", "bright", "shine", "recolor", "grain", "vignette"].map(pass).into();
+        let passes = ["load", "extend", "finish", "shrink", "spread", "soften", "bright", "shine", "recolor", "tone", "grain", "vignette"].map(pass).into();
         let linear = wgpu::FilterMode::Linear;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: linear, min_filter: linear, ..Default::default() });
         Effects { layout, passes, sampler, pool: Vec::new(), draw: 0 }
@@ -259,6 +259,10 @@ impl Work<'_> {
             }
             Look::Color { brightness, contrast, saturation, warmth, hue } => {
                 self.pass("recolor", from, None, size, [brightness, contrast, saturation, warmth], [hue.to_radians(), 0.0, 0.0, 0.0])
+            }
+            Look::Tone(t) => {
+                let ([a, b, c], [d, e, f]) = (t.times, t.plus);
+                self.pass("tone", from, None, size, [a, b, c, 0.0], [d, e, f, 0.0])
             }
             // A float holds whole numbers up to 16 million exactly.
             Look::Grain { strength, size: speck, seed } => self.pass("grain", from, None, size, [strength, speck, 0.0, 0.0], [(seed & 0xFF_FFFF) as f32, 0.0, 0.0, 0.0]),

@@ -13,6 +13,7 @@ pub use files::folder_for;
 use engine::Project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 pub const EXTENSIONS: &[&str] = &["fla", "xfl"];
 /// Bigger than this is a damaged file, or one that wouldn't fit in memory.
@@ -31,8 +32,8 @@ pub fn is_fla(path: &Path) -> bool {
 /// Reads a file, and writes the pictures and sounds inside it to `folder`.
 pub fn open(path: &Path, folder: &Path) -> Result<Opened, String> {
     let read = || -> Result<Opened, String> {
-        let (doc, said) = document(path)?;
-        let (project, mut notes) = convert::project(&doc, folder)?;
+        let (doc, mut said) = document(path)?;
+        let (project, mut notes) = convert::project(&doc, &std::mem::take(&mut said.lines), folder)?;
         said.add_to(&mut notes);
         Ok(Opened { project, notes: notes.lines(folder) })
     };
@@ -45,6 +46,8 @@ pub fn open(path: &Path, folder: &Path) -> Result<Opened, String> {
 struct Said {
     counts: BTreeMap<String, usize>,
     fonts: BTreeSet<String>,
+    /// The gradients on lines, which a document has no room for.
+    lines: Vec<(Arc<anicraft_geom::Path>, anicraft_doc::Paint)>,
 }
 
 fn document(path: &Path) -> Result<(anicraft_doc::Document, Said), String> {
@@ -58,7 +61,7 @@ fn document(path: &Path) -> Result<(anicraft_doc::Document, Said), String> {
         for (what, n) in kept.into_iter().flatten().filter(|(what, _)| what.contains("script")) {
             *counts.entry(what).or_default() += n;
         }
-        Said { counts, fonts }
+        Said { counts, fonts, lines: Vec::new() }
     };
     if path.is_file() {
         let mut start = [0; 8];
@@ -68,7 +71,7 @@ fn document(path: &Path) -> Result<(anicraft_doc::Document, Said), String> {
                 fla_binary::ImportError::UnsupportedVersion => "This file is from an older version of Flash than can be opened. Flash 8 and later work.".to_owned(),
                 e => format!("This file is damaged and can't be opened. ({})", plain(&e.to_string())),
             })?;
-            return Ok((doc, said(r.skipped, [r.kept, r.runs], r.missing_fonts)));
+            return Ok((doc, Said { lines: r.line_paints, ..said(r.skipped, [r.kept, r.runs], r.missing_fonts) }));
         }
     }
     let (doc, r) = anicraft_xfl::import_path(path).map_err(|e| match e {
@@ -133,7 +136,6 @@ fn counted(n: usize, what: &str) -> String {
     };
     let thing = match thing {
         "shadows, glows and bevels" => "shadow, glow or bevel".into(),
-        "tints and other color changes" => "tint or other color change".into(),
         t => t.rsplit_once(' ').map_or_else(|| one(t), |(first, last)| format!("{first} {}", one(last))),
     };
     format!("1 {thing}{}", rest.replacen(" that move ", " that moves ", 1))
@@ -145,7 +147,6 @@ fn one_of_something_reads_right() {
         ("gradients mixed as light (now mixed as colors)", "1 gradient mixed as light (now mixed as colors)"),
         ("shapes filled with a picture (now one color)", "1 shape filled with a picture (now one color)"),
         ("missing library files", "1 missing library file"),
-        ("tints and other color changes on symbols (left out)", "1 tint or other color change on symbols (left out)"),
         ("sounds that move between left and right (now in the middle)", "1 sound that moves between left and right (now in the middle)"),
         ("instances of missing bitmaps", "1 instance of missing bitmaps"),
     ];

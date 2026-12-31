@@ -253,16 +253,7 @@ impl App {
             self.selection.clear();
             self.shaping = Some(id);
         }
-        let found = match self.under(at, reach) {
-            Some(Under::Shape { layer, drawing, shape }) => Some((layer, drawing, shape)),
-            Some(Under::Edge { layer, drawing, .. }) => {
-                let lies = self.drawing_lies(layer);
-                let local = self.drawing_from(layer).apply(at);
-                engine::art::hit(drawing.shapes(), local, reach / lies.mean_scale().max(1e-3)).map(|shape| (layer, drawing, shape))
-            }
-            _ => None,
-        };
-        let Some((layer, drawing, shape)) = found else {
+        let Some((layer, drawing, shape)) = self.shape_under(at, reach) else {
             self.picked = None;
             return false;
         };

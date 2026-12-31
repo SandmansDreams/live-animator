@@ -779,10 +779,11 @@ fn push_shapes(record: &shape::ShapeRecord, merge: bool, ctx: &mut Ctx, out: &mu
         return;
     };
     *ctx.edges_left = edges_left;
-    for mut s in record.shapes() {
+    for (mut s, paint) in record.shapes_and_paints() {
         if !spend(ctx) {
             break;
         }
+        ctx.report.line_paints.extend(paint.map(|p| (s.path.clone(), p)));
         s.merge = merge;
         let id = ElementId(ctx.doc.alloc_id());
         out.push(Arc::new(Element { id, name: String::new(), transform: record.matrix, color: ColorEffect::default(), kind: ElementKind::Shape(s) }));
@@ -975,13 +976,12 @@ fn shapes(bytes: &[u8], report: &mut Report, edges_left: &mut usize) -> Vec<Elem
     };
     *edges_left = left;
     let transform = record.matrix;
-    record.shapes().into_iter().enumerate().map(|(i, s)| Element {
-        id: ElementId(i as u64 + 1),
-        name: String::new(),
-        transform,
-        color: anicraft_doc::ColorEffect::default(),
-        kind: ElementKind::Shape(s),
-    }).collect()
+    let mut elements = Vec::new();
+    for (i, (s, paint)) in record.shapes_and_paints().into_iter().enumerate() {
+        report.line_paints.extend(paint.map(|p| (s.path.clone(), p)));
+        elements.push(Element { id: ElementId(i as u64 + 1), name: String::new(), transform, color: anicraft_doc::ColorEffect::default(), kind: ElementKind::Shape(s) });
+    }
+    elements
 }
 
 /// The document's scenes, from the `CDocumentPage` record(s): each holds the page's

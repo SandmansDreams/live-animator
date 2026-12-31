@@ -3,6 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
+
+use anicraft_doc::Paint;
+use anicraft_geom::Path;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ImportError {
@@ -25,6 +29,9 @@ pub struct Report {
     pub notes: Vec<String>,
     /// The items behind some kinds of `skipped`, by name (ADR 0086's pattern).
     pub names: BTreeMap<String, Vec<String>>,
+    /// The lines painted with a gradient, by their paths. The document only has room for one
+    /// colour on a line.
+    pub line_paints: Vec<(Arc<Path>, Paint)>,
 }
 
 /// Most names kept per kind of skipped item (as in the XFL report).

@@ -10,7 +10,7 @@ use crate::{Notes, art};
 use anicraft_doc as ani;
 use ani::{ElementKind, LayerKind, LoopMode, SymbolId, SymbolKind};
 use engine::effects::Dial;
-use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, What};
+use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
 use geom::{Affine, Vec2};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -23,7 +23,8 @@ const MOST_REPEATS: usize = 500;
 
 type Element = Arc<ani::Element>;
 
-pub fn project(doc: &ani::Document, folder: &Path) -> Result<(Project, Notes), String> {
+/// `lines` has the gradients that some lines are painted with, by their paths.
+pub fn project(doc: &ani::Document, lines: &[(Arc<anicraft_geom::Path>, ani::Paint)], folder: &Path) -> Result<(Project, Notes), String> {
     let fps = if doc.stage.fps.is_finite() { f64::from(doc.stage.fps).clamp(1.0, 240.0) } else { 24.0 };
     let common = Rate::COMMON.into_iter().find(|r| (r.fps() - fps).abs() < 0.005);
     let rate = common.or_else(|| Rate::new((fps * 100.0).round() as u32, 100)).unwrap_or(Rate::COMMON[2]);
@@ -40,6 +41,7 @@ pub fn project(doc: &ani::Document, folder: &Path) -> Result<(Project, Notes), S
         sounds: HashMap::new(),
         titles: HashMap::new(),
         extra: Vec::new(),
+        lines: lines.iter().map(|(path, paint)| (Arc::as_ptr(path), paint)).collect(),
     };
     project.media = m.media(folder).into_iter().map(Arc::new).collect();
     let mut scenes: Vec<Arc<Scene>> = Vec::new();
@@ -151,6 +153,7 @@ struct Maker<'a> {
     titles: HashMap<usize, KnownText>,
     /// Scenes for layers that needed one.
     extra: Vec<Arc<Scene>>,
+    lines: art::Lines<'a>,
 }
 
 /// What a thing is, for telling whether the next keyframe has the same one.
@@ -178,6 +181,7 @@ struct Piece {
     same: Same,
     m: Affine,
     alpha: f32,
+    tone: Tone,
     pivot: Vec2,
     time: Time,
     filters: Vec<ani::FilterEntry>,
@@ -280,11 +284,13 @@ impl Maker<'_> {
             let hidden = !l.visible || tl.hidden_by_folder(n) || l.kind == LayerKind::Mask;
             let is_guide = l.kind == LayerKind::Guide;
             let mut effects = Vec::new();
+            let still = Sample { at: 0, m: Affine::IDENTITY, alpha: 1.0, tone: art::tone(&l.effects.color.transform()), key: true, held: true };
+            effects.extend(moves::tone(&[still], self.rate));
             let solid = tl.layer_opacity(n) * l.effects.color.transform().opacity();
             if solid < 0.996 {
                 effects.push(with(What::Opacity, &[("amount", solid * 100.0)]));
             }
-            if l.effects.color.transform().changes_colour() || !l.effects.filters.is_empty() || !l.effects.blend.is_normal() {
+            if !l.effects.filters.is_empty() || !l.effects.blend.is_normal() {
                 self.notes.count("effects on whole layers (left out)");
             }
             for (k, mut layer) in self.layer(l, guide).into_iter().enumerate() {
@@ -333,13 +339,7 @@ impl Maker<'_> {
                     let key = Arc::as_ptr(t) as usize;
                     let (_, title) = self.titles.entry(key).or_insert_with(|| (t.clone(), art::title(t)));
                     match title.clone() {
-                        Some((mut title, moved)) => {
-                            let tint = e.color.transform();
-                            if tint.changes_colour() {
-                                let mut words = title.words.clone();
-                                words.paint = engine::Paint::Color(art::color(tint.without_alpha().apply(t.color)));
-                                title = Title::new(&words, Vec2::ZERO);
-                            }
+                        Some((title, moved)) => {
                             let place = art::affine(&e.transform).mul(&moved);
                             things.push(self.piece(e, Same::Text(key), place, title.motion.pivot, Time::NONE, &t.filters, Kind::Title(title)));
                         }
@@ -354,9 +354,6 @@ impl Maker<'_> {
                     if !blend.is_normal() {
                         self.notes.count("blend modes (now normal)");
                     }
-                    if e.color.transform().changes_colour() {
-                        self.notes.count("tints and other color changes on symbols (left out)");
-                    }
                     let pivot = e.pivot().map_or(Vec2::ZERO, art::vec);
                     let instance = Instance { offset: self.rate.frames(time.offset), looping: time.looping, ..Instance::new(scene, pivot, pivot) };
                     things.push(self.piece(e, Same::Scene(scene), art::affine(&e.transform), pivot, time, filters, Kind::Instance(instance)));
@@ -370,7 +367,7 @@ impl Maker<'_> {
     #[allow(clippy::too_many_arguments)]
     fn piece(&mut self, e: &ani::Element, same: Same, m: Affine, pivot: Vec2, time: Time, filters: &[ani::FilterEntry], kind: Kind) -> Thing {
         let m = if m.is_finite() { m } else { Affine::IDENTITY };
-        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), pivot, time, filters: filters.iter().filter(|f| f.enabled).cloned().collect(), kind }))
+        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), tone: art::tone(&e.color.transform()), pivot, time, filters: filters.iter().filter(|f| f.enabled).cloned().collect(), kind }))
     }
 
     /// The scene that an instance of a symbol shows, and what part of it.
@@ -491,14 +488,14 @@ impl Maker<'_> {
         let from = span.start - open.start;
         // The place that a tween was heading for is where this starts.
         open.samples.retain(|s| s.at < from);
-        let place = |t: &Thing| if let Thing::Piece(p) = t { (p.m, p.alpha) } else { (Affine::IDENTITY, 1.0) };
+        let place = |t: &Thing| if let Thing::Piece(p) = t { (p.m, p.alpha, p.tone) } else { (Affine::IDENTITY, 1.0, Tone::SAME) };
         for (n, t) in steps.iter().enumerate() {
-            let (m, alpha) = place(t);
-            open.samples.push(Sample { at: from + n as i64, m, alpha, key: n == 0, held: steps.len() == 1 });
+            let (m, alpha, tone) = place(t);
+            open.samples.push(Sample { at: from + n as i64, m, alpha, tone, key: n == 0, held: steps.len() == 1 });
         }
         if let Some(t) = end {
-            let (m, alpha) = place(t);
-            open.samples.push(Sample { at: from + span.len, m, alpha, key: true, held: true });
+            let (m, alpha, tone) = place(t);
+            open.samples.push(Sample { at: from + span.len, m, alpha, tone, key: true, held: true });
         }
         open.end = span.start + span.len;
     }
@@ -515,6 +512,7 @@ impl Maker<'_> {
             Kind::Cel(_) | Kind::Group(_) => {}
         }
         item.effects = self.filters(&piece.filters);
+        item.effects.extend(moves::tone(&samples, self.rate));
         item.effects.extend(moves::opacity(&samples, self.rate));
         slot.items.push(item);
     }
@@ -538,7 +536,7 @@ impl Maker<'_> {
     fn draw(&mut self, elements: &[Element]) -> Arc<Drawing> {
         let mut shapes = Vec::new();
         for e in elements {
-            art::shapes(self.doc, e, &mut self.notes, &mut shapes);
+            art::shapes(self.doc, &self.lines, e, &mut self.notes, &mut shapes);
         }
         Arc::new(Drawing::new(shapes))
     }
@@ -554,10 +552,10 @@ impl Maker<'_> {
         if let Some(moved) = steps.iter().map(|s| moved(&steps[0], s)).collect::<Option<Vec<Affine>>>() {
             let area = first.bounds().fold(geom::Rect::EMPTY, |a, b| a.union(&b));
             let pivot = if area.is_empty() { Vec2::ZERO } else { area.center() };
-            let sample = |(n, m): (usize, Affine)| Sample { at: n as i64, m, alpha: 1.0, key: n == 0, held: false };
+            let sample = |(n, m): (usize, Affine)| Sample { at: n as i64, m, alpha: 1.0, tone: Tone::SAME, key: n == 0, held: false };
             let mut samples: Vec<Sample> = moved.into_iter().enumerate().map(sample).collect();
             if let Some(m) = end.and_then(|end| self::moved(&steps[0], &end)) {
-                samples.push(Sample { at: span.len, m, alpha: 1.0, key: true, held: true });
+                samples.push(Sample { at: span.len, m, alpha: 1.0, tone: Tone::SAME, key: true, held: true });
             }
             let mut item = item(Kind::Cel(first))?;
             item.tween = Some(moves::motion(&samples, pivot, rate));

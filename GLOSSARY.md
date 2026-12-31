@@ -112,6 +112,10 @@ _Avoid_: Key, cel
 Colors that run into each other across a fill or along a line. A linear one goes from one side to the other, and a radial one from the middle outwards.
 _Avoid_: Ramp, blend
 
+**Tint**:
+A color mixed into everything an item, layer or timeline shows, by some amount.
+_Avoid_: Color overlay, colorize
+
 **Path**:
 The way something moves from one keyframe to the next. It's straight until it's bent.
 _Avoid_: Motion guide, trajectory
@@ -155,6 +159,10 @@ _Avoid_: Stroke, outline
 **Shape group**:
 Shapes on the stage that are kept together and don't merge with others. Unrelated to a frame group.
 _Avoid_: Group, drawing object
+
+**Point group**:
+Points on fills and lines that are kept together, so dragging one moves them all. Unrelated to a frame group.
+_Avoid_: Group
 
 **Palette**:
 The project's set of swatches and locked swatches.

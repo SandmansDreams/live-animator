@@ -4,6 +4,7 @@
 use crate::project::{Id, Item, Project, Timeline};
 use crate::scene::Ease;
 use crate::time::{Rate, Tick};
+use crate::tone::Tone;
 use geom::{Affine, Vec2, lerp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +16,8 @@ pub enum What {
     Opacity,
     Blur,
     Color,
+    Tint,
+    Channels,
     Glow,
     Grain,
     Vignette,
@@ -101,10 +104,17 @@ pub enum KnobKind {
     Fixed,
     /// 0 or 1.
     Switch,
+    /// The red, green or blue of a color, from 0 to 255. They come three in a row, and are shown as
+    /// one color with the name of the first.
+    Mixed,
 }
 
 const fn knob(key: &'static str, name: &'static str, (min, max): (f32, f32), usual: f32, unit: &'static str) -> Knob {
     Knob { key, name, min, max, usual, unit, kind: KnobKind::Number }
+}
+
+const fn mixed(key: &'static str, usual: f32) -> Knob {
+    Knob { key, name: "Color", min: 0.0, max: 255.0, usual, unit: "", kind: KnobKind::Mixed }
 }
 
 pub const ALL: &[About] = &[
@@ -158,6 +168,27 @@ pub const ALL: &[About] = &[
             knob("saturation", "Saturation", (-100.0, 100.0), 0.0, ""),
             knob("warmth", "Warmth", (-100.0, 100.0), 0.0, ""),
             knob("hue", "Hue", (-180.0, 180.0), 0.0, "°"),
+        ],
+    },
+    About {
+        what: What::Tint,
+        name: "Tint",
+        help: "Mix a color into everything. At 100 %, it's all that color.",
+        side: Side::Picture,
+        knobs: &[mixed("red", 255.0), mixed("green", 128.0), mixed("blue", 0.0), knob("amount", "Amount", (0.0, 100.0), 50.0, " %")],
+    },
+    About {
+        what: What::Channels,
+        name: "Red, Green and Blue",
+        help: "Change how much red, green and blue there is, each by itself.",
+        side: Side::Picture,
+        knobs: &[
+            knob("red", "Red", (-100.0, 100.0), 100.0, " %"),
+            knob("green", "Green", (-100.0, 100.0), 100.0, " %"),
+            knob("blue", "Blue", (-100.0, 100.0), 100.0, " %"),
+            knob("more_red", "Add red", (-255.0, 255.0), 0.0, ""),
+            knob("more_green", "Add green", (-255.0, 255.0), 0.0, ""),
+            knob("more_blue", "Add blue", (-255.0, 255.0), 0.0, ""),
         ],
     },
     About {
@@ -363,6 +394,16 @@ impl Effect {
         new
     }
 
+    /// What a tint does to colors, or anything else that changes them all in the same way.
+    pub fn tone(&self, t: Tick) -> Option<Tone> {
+        let three = |keys: [&str; 3], of: f32| keys.map(|k| self.get(k, t) / of);
+        match self.what {
+            What::Tint => Some(Tone::tint(three(["red", "green", "blue"], 255.0), self.get("amount", t) / 100.0)),
+            What::Channels => Some(Tone { times: three(["red", "green", "blue"], 100.0), plus: three(["more_red", "more_green", "more_blue"], 255.0) }),
+            _ => None,
+        }
+    }
+
     /// Whether it has anything to do with how something sounds.
     pub fn is_heard(&self) -> bool {
         !self.off && self.what.about().side != Side::Picture
@@ -472,12 +513,15 @@ mod tests {
     #[test]
     fn every_kind_is_described_once() {
         use What::*;
-        for w in [Position, Opacity, Blur, Color, Glow, Grain, Vignette, Fade, Volume, Pan, Equalizer, Compressor, Reverb] {
+        for w in [Position, Opacity, Blur, Color, Tint, Channels, Glow, Grain, Vignette, Fade, Volume, Pan, Equalizer, Compressor, Reverb] {
             assert_eq!(ALL.iter().filter(|a| a.what == w).count(), 1, "{w:?}");
             assert_eq!(w.about().what, w);
         }
         for k in ALL.iter().flat_map(|a| a.knobs) {
             assert!(k.min <= k.usual && k.usual <= k.max, "{}", k.name);
+        }
+        for a in ALL {
+            assert!(a.knobs.chunk_by(|a, b| (a.kind == KnobKind::Mixed) == (b.kind == KnobKind::Mixed)).all(|c| c[0].kind != KnobKind::Mixed || c.len() == 3), "{}", a.name);
         }
     }
 

@@ -198,3 +198,24 @@ fn gradients_show_where_they_lie() {
     let p = draw(round.placed(geom::Affine::scale(0.0, 1.0)), None);
     assert!(near(at(&p, 64, 48), [0, 0, 255], 1));
 }
+
+#[test]
+fn a_tint_looks_the_same_however_its_drawn() {
+    let mut gpu = Gpu::new();
+    let tone = Tone { times: [0.5, 0.5, -0.5], plus: [0.0, 0.4, 0.6] };
+    let shapes = || vec![block(10.0, 10.0, 60.0, 60.0, [255, 60, 0, 255]), block(30.0, 30.0, 60.0, 60.0, [0, 60, 200, 128])];
+    // By itself it goes into the colors, but with something that only works on pixels it can't.
+    let nothing = Look::Color { brightness: 0.0, contrast: 0.0, saturation: 0.0, warmth: 0.0, hue: 0.0 };
+    let quick = gpu.draw(&picture(shapes(), vec![(0, 2, Look::Tone(tone))]), SIZE, None);
+    let slow = gpu.draw(&picture(shapes(), vec![(0, 2, Look::Tone(tone)), (0, 2, nothing)]), SIZE, None);
+    assert!(quick.iter().zip(&slow).all(|(a, b)| near(*a, [b[0], b[1], b[2]], 3)));
+    assert!(near(at(&quick, 15, 15), [128, 132, 153], 1) && near(at(&quick, 5, 5), [255, 255, 255], 0), "{:?}", at(&quick, 15, 15));
+
+    // Tints inside each other, with a fade and a blur between them.
+    let red = Tone::tint([1.0, 0.0, 0.0], 0.5);
+    let groups = |extra: Vec<(usize, usize, Look)>| [vec![(0, 2, Look::Tone(red)), (0, 2, Look::Fade(0.7)), (0, 2, Look::Blur { size: 6.0, edges: false }), (0, 1, Look::Tone(tone))], extra].concat();
+    let quick = gpu.draw(&picture(shapes(), groups(vec![])), SIZE, None);
+    let slow = gpu.draw(&picture(shapes(), groups(vec![(0, 1, nothing)])), SIZE, None);
+    let off = quick.iter().zip(&slow).map(|(a, b)| (0..3).map(|n| a[n].abs_diff(b[n])).max().unwrap()).max().unwrap();
+    assert!(off <= 4, "{off}");
+}

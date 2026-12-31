@@ -253,7 +253,7 @@ fn an_swf_fades_drawings_and_bakes_what_overlaps() {
         let on = Target::Item(item);
         s.run(Command::AddEffect { on: vec![on], what: engine::What::Opacity });
         let effect = s.editor.project().main.item(item).unwrap().1.effects[0].id;
-        s.run(Command::SetKnob { on, effect, key: "amount".into(), value: 50.0, frame: 0 });
+        s.run(Command::SetKnob { on, effect, to: vec![("amount".into(), 50.0)], frame: 0 });
     };
     // One shape can simply be made see-through.
     let mut s = Set::new();
@@ -427,4 +427,25 @@ fn gradients_stay_gradients_in_an_swf() {
     assert!((f64::from(b.matrix.d.to_f32()) * 819.2 / scale - 20.0).abs() < 0.1);
     assert_eq!((b.spread, focal_point.to_f32(), b.records[0].color.a), (swf::GradientSpread::Reflect, 0.5, 128));
     assert_eq!(a.records.iter().map(|r| (r.ratio, r.color.r)).collect::<Vec<_>>(), [(0, 200), (255, 255)]);
+}
+
+#[test]
+fn a_tint_stays_a_tint_in_an_swf() {
+    let mut s = Set::new();
+    let (layer, item) = s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 10);
+    // It wouldn't matter if these overlapped, because each one gets the same tint.
+    let line = Shape::line(geom::Path::rect(100.0, 100.0, 200.0, 100.0), Paint::Color(BLUE), 20.0);
+    s.run(Command::Draw { layer, frame: 0, hold: 10, shapes: vec![line] });
+    let on = Target::Item(item);
+    s.run(Command::AddEffect { on: vec![on], what: engine::What::Tint });
+    let effect = s.editor.project().main.item(item).unwrap().1.effects[0].id;
+    let to = vec![("red".into(), 0.0), ("green".into(), 200.0), ("blue".into(), 100.0), ("amount".into(), 25.0)];
+    s.run(Command::SetKnob { on, effect, to, frame: 0 });
+    let file = read(&s.make(SWF, "a.swf"));
+    let tags = file.tags();
+    assert_eq!(count(&tags, is_bitmap), 0);
+    let t = tags.iter().find_map(|t| if let swf::Tag::PlaceObject(p) = t { p.color_transform } else { None }).unwrap();
+    assert_eq!((t.r_multiply.to_f32(), t.b_multiply.to_f32(), t.a_multiply.to_f32()), (0.75, 0.75, 1.0));
+    assert_eq!((t.r_add, t.g_add, t.b_add), (0, 50, 25));
+    assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
 }

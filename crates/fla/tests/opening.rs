@@ -221,3 +221,31 @@ fn gradients_stay_gradients_and_where_they_were() {
         assert_eq!((a.stops().unwrap().len(), matches!(a, ani::Paint::Radial { .. })), (b.stops.len(), b.round));
     }
 }
+
+#[test]
+fn tints_and_other_color_changes_look_as_they_did() {
+    let (p, notes, _dir) = open("colour");
+    assert!(!notes.iter().any(|n| n.contains("color")), "{notes:?}");
+    let doc = original("colour");
+    for frame in 0..doc.frame_count() {
+        let shown = ani::evaluate(&doc, frame);
+        let theirs: Vec<[u8; 3]> = shown.items.iter().filter_map(|i| i.fill.as_ref().map(|f| i.color.apply(f.primary_color()))).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)).collect();
+        let picture = evaluate(&p, p.rate.frames(i64::from(frame)));
+        let mut ours: Vec<[u8; 3]> = Vec::new();
+        for (n, d) in picture.drawings.iter().enumerate() {
+            let tones = picture.groups.iter().rev().filter(|g| (g.from..g.to).contains(&n)).filter_map(|g| if let engine::Look::Tone(t) = g.look { Some(t) } else { None });
+            let tone = tones.fold(engine::Tone::SAME, |all, t| all.then(&t));
+            for s in d.drawing.shapes().iter().filter(|s| s.width.is_none()) {
+                let c = tone.on(engine::palette::color_of(&p.palette, &s.paint));
+                ours.push([c.0[0], c.0[1], c.0[2]]);
+            }
+        }
+        assert_eq!(theirs.len(), ours.len(), "frame {frame}");
+        for (a, b) in theirs.iter().zip(&ours) {
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 3), "frame {frame}: {a:?} came out as {b:?}");
+        }
+    }
+    // A plain tint is still one.
+    let tint = p.items().flat_map(|i| &i.effects).find(|e| e.what == engine::What::Tint && (e.get("amount", engine::Tick::ZERO) - 60.0).abs() < 0.1).expect("the 60 % tint");
+    assert_eq!(["red", "green", "blue"].map(|k| tint.get(k, engine::Tick::ZERO).round()), [233.0, 196.0, 106.0]);
+}

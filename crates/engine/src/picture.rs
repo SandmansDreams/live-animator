@@ -5,6 +5,7 @@ use crate::effects::{Effect, What, reach};
 use crate::palette::Swatch;
 use crate::project::{Art, Color, Drawing, Id, Item, Kind, Layer, Project, Timeline};
 use crate::time::Tick;
+use crate::tone::Tone;
 use geom::Affine;
 use std::sync::Arc;
 
@@ -62,6 +63,8 @@ pub enum Look {
     Blur { size: f32, edges: bool },
     /// Each from -1 to 1, and `hue` in degrees.
     Color { brightness: f32, contrast: f32, saturation: f32, warmth: f32, hue: f32 },
+    /// Every color in it changes in the same way.
+    Tone(Tone),
     Glow { size: f32, strength: f32, least: f32 },
     /// A different `seed` gives different specks.
     Grain { strength: f32, size: f32, seed: u32 },
@@ -154,6 +157,7 @@ impl Picture {
                     let nothing = Look::Color { brightness: 0.0, contrast: 0.0, saturation: 0.0, warmth: 0.0, hue: 0.0 };
                     Some(look).filter(|l| *l != nothing)
                 }
+                What::Tint | What::Channels => e.tone(t).filter(|t| *t != Tone::SAME).map(Look::Tone),
                 What::Glow => (get("strength") > 0.0).then_some(Look::Glow { size: get("size") * scale, strength: part("strength"), least: part("least") }),
                 What::Grain => (get("strength") > 0.0).then_some(Look::Grain { strength: part("strength"), size: get("size") * scale, seed }),
                 What::Vignette => {

@@ -288,3 +288,83 @@ fn a_straight_curve_keeps_both_ends_when_something_covers_its_middle() {
         }
     }
 }
+
+#[test]
+fn joined_lines_of_one_color_are_found_together() {
+    let colored = |a: Vec2, b: Vec2, p: Paint, w: f32| Shape::line(Path::line(a, b), p, w);
+    let d = [
+        // A chain, the last one thinner, and a branch off the middle of the first.
+        colored(v(0.0, 0.0), v(100.0, 0.0), BLUE, 4.0),
+        colored(v(100.0, 0.0), v(100.0, 80.0), BLUE, 4.0),
+        colored(v(100.0, 80.0), v(160.0, 80.0), BLUE, 1.0),
+        colored(v(50.0, 0.0), v(50.0, 60.0), BLUE, 4.0),
+        // Red ones on the way don't count, and don't lead on to others.
+        colored(v(0.0, 0.0), v(0.0, 90.0), RED, 4.0),
+        colored(v(0.0, 90.0), v(-50.0, 90.0), BLUE, 4.0),
+        // Near, but not touching.
+        colored(v(0.0, 8.0), v(40.0, 8.0), BLUE, 4.0),
+        // Crossing the end of the chain.
+        colored(v(140.0, 60.0), v(140.0, 100.0), BLUE, 4.0),
+        rect(90.0, -10.0, 20.0, 20.0, BLUE),
+    ];
+    assert_eq!(art::joined(&d, 0), [0, 1, 2, 3, 7]);
+    assert_eq!(art::joined(&d, 7), [0, 1, 2, 3, 7]);
+    assert_eq!(art::joined(&d, 4), [4]);
+    assert_eq!(art::joined(&d, 6), [6]);
+    // As drawing leaves them, cut where they cross.
+    let drawn = draw(&d[..4]);
+    let one = art::hit(&drawn, v(50.0, 40.0), 1.0).unwrap();
+    assert_eq!(art::joined(&drawn, one).len(), drawn.len());
+}
+
+#[test]
+fn joined_fills_of_one_color_come_with_their_outlines() {
+    // Two red halves with a blue line down the middle, one blue corner, and a red one far off.
+    let d = draw(&[
+        rect(0.0, 0.0, 100.0, 100.0, RED),
+        Shape::line(Path::line(v(50.0, 0.0), v(50.0, 100.0)), BLUE, 2.0),
+        rect(100.0, 0.0, 30.0, 30.0, BLUE),
+        rect(300.0, 0.0, 30.0, 30.0, RED),
+    ]);
+    let here = |x: f32, y: f32| art::hit(&d, v(x, y), 0.0).unwrap();
+    let found = art::joined(&d, here(20.0, 50.0));
+    assert!(found.contains(&here(20.0, 50.0)) && found.contains(&here(80.0, 50.0)));
+    assert!(!found.contains(&here(110.0, 10.0)) && !found.contains(&here(310.0, 10.0)));
+    let all = art::with_outlines(&d, &found);
+    assert!(all.contains(&here(50.0, 50.0)) && !all.contains(&here(310.0, 10.0)), "{all:?}");
+}
+
+#[test]
+fn gradients_count_as_one_color_wherever_they_lie() {
+    let g = Paint::Gradient(std::sync::Arc::new(Gradient::from_color(Color([9, 9, 9, 255]), false)));
+    let other = Paint::Gradient(std::sync::Arc::new(Gradient::from_color(Color([200, 9, 9, 255]), false)));
+    let on = |a, b, p: &Paint| line(a, b).painted(p);
+    let d = [on(v(0.0, 0.0), v(90.0, 0.0), &g), on(v(90.0, 0.0), v(90.0, 40.0), &g), on(v(90.0, 40.0), v(10.0, 40.0), &other)];
+    assert_eq!(art::joined(&d, 0), [0, 1]);
+}
+
+#[test]
+fn lines_become_fills_that_look_the_same() {
+    let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (640, 360)));
+    let layer = e.project().main.layers[0].id;
+    let curve = Path { cmds: vec![geom::PathCmd::MoveTo(v(20.0, 200.0)), geom::PathCmd::CubicTo(v(120.0, 60.0), v(180.0, 340.0), v(300.0, 200.0))] };
+    let shaded = Paint::Gradient(std::sync::Arc::new(Gradient::from_color(Color([200, 0, 0, 255]), false)));
+    let shapes = vec![rect(400.0, 100.0, 80.0, 80.0, RED), Shape::line(curve, BLUE, 20.0), line(v(350.0, 20.0), v(550.0, 20.0)).painted(&shaded)];
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes }).unwrap();
+    let from = e.project().drawings().next().unwrap().clone();
+    let was = from.shapes().to_vec();
+    let every = (0..was.len()).collect::<Vec<_>>();
+    let done = e.run(&Command::ChangeShapes { layer, frame: 0, from: from.clone(), shapes: every, change: Change::Fill }).unwrap();
+    let now = e.project().drawings().next().unwrap().shapes().to_vec();
+    assert!(now.len() == 3 && done.shapes.len() == 3 && now.iter().all(|s| s.width.is_none()));
+    assert_eq!(e.can_undo(), Some("Convert Lines to Fills"));
+    // The gradient hasn't moved.
+    let of = |all: &[Shape]| all.iter().find_map(|s| s.paint.gradient().cloned()).unwrap();
+    assert_eq!(of(&was), of(&now));
+    let mut off = 0;
+    for k in 0..6400 {
+        let (x, y) = ((k % 80) as f32 * 7.3 + 1.0, (k / 80) as f32 * 4.1 + 1.0);
+        off += i32::from(at(&was, x, y).is_some() != at(&now, x, y).is_some());
+    }
+    assert!(off <= 2, "{off} places differ");
+}

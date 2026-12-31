@@ -268,3 +268,24 @@ fn a_title_is_clicked_into_place_and_typed() {
     assert!(w.state().timeline().layers[0].items[0].title().is_none());
     assert_eq!(now(&w).drawings[0].drawing.shapes().len(), 2, "one shape for each letter");
 }
+
+#[test]
+fn a_tint_has_a_color_and_an_amount() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    draw_square(&mut w, 0.0, 0.0);
+    push(&mut w, "Cel on Layer 1, frame 1, 1 long");
+    enter(&mut w, "Hold", "48");
+    let on = Target::Item(w.state().selection[0]);
+    add(&mut w, "Tint");
+    let before = pixel(&mut w, 960.0, 540.0);
+    scroll_properties(&mut w, 400.0);
+    enter(&mut w, "Amount", "100");
+    let after = pixel(&mut w, 960.0, 540.0);
+    assert!(before != after && after == [255, 128, 0], "{before:?} {after:?}");
+    // The color is one row with one keyframe button, for all three of its parts.
+    push(&mut w, "Color keyframe");
+    let e = w.state().project().effects(on).unwrap()[0].clone();
+    assert_eq!(["red", "green", "blue", "amount"].map(|k| e.marks(k).len()), [1, 1, 1, 0]);
+    picture(&mut w, "tint");
+}

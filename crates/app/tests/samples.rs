@@ -36,7 +36,7 @@ fn samples_open_and_play() {
         if loud {
             w.state_mut().run(&Command::AddEffect { on: vec![Target::Timeline(None)], what: What::Volume });
             let effect = w.state().project().effects(Target::Timeline(None)).unwrap().last().unwrap().id;
-            w.state_mut().run(&Command::SetKnob { on: Target::Timeline(None), effect, key: "level".into(), value: -45.0, frame: 0 });
+            w.state_mut().run(&Command::SetKnob { on: Target::Timeline(None), effect, to: vec![("level".into(), -45.0)], frame: 0 });
         }
         w.state_mut().go_to(0);
         settle(&mut w);

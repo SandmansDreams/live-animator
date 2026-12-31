@@ -177,6 +177,10 @@ fn every_older_version_still_opens() {
     assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
     let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
     assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
+    // From before tints.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-9.live"))).unwrap();
+    assert!(p.drawings().next().unwrap().shapes().iter().all(|s| s.paint.gradient().is_some_and(|g| g.round)));
+    assert_eq!(p.main.layers[0].items[0].effects[0].what, engine::What::Color);
     // From before gradients.
     let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-8.live"))).unwrap();
     assert!(p.main.layers[0].items[0].motion().unwrap().keys[0].bend.is_some());

@@ -14,6 +14,7 @@ pub fn about(action: Action) -> &'static str {
         Action::Import => "Add videos, audio and images. You can also drop files on the window.",
         Action::Export => "Make a video, picture or SWF file from the project.",
         Action::MakeScene => "Turn this into a scene you can reuse. Changing the scene changes it everywhere.",
+        Action::LinesToFills => "Turn lines into shapes of the same size, so their edges can be pulled and reshaped.",
         Action::OpenScene => "Go inside the scene to change it. You can also double-click it on the stage.",
         Action::LeaveScene => "Go back to the timeline this scene is on.",
         Action::Tween => "Move it from one place to another over time.",
@@ -84,7 +85,7 @@ impl App {
             Tool::Select if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
             Tool::Select => match self.selection.as_slice() {
                 [] if !self.inside.is_empty() => "You're inside a scene. Press Esc to go back out.",
-                [] => "Click something to select it, or drag a box around several things.",
+                [] => "Click something to select it, or double-click a line or fill for everything of its color that it's joined to.",
                 [id] if self.timeline().item(*id).and_then(|(_, i)| i.motion()).is_some_and(|m| m.keys.len() > 1) => {
                     "Drag the line it moves along to bend it, or double-click the line to make it straight. If something is in the way, hold Alt."
                 }
@@ -94,7 +95,7 @@ impl App {
             },
             Tool::Brush => "Drag on the stage to draw. [ and ] change the size, N starts a new cel, and L holds it longer.",
             Tool::Eraser => "Drag over a drawing to erase it. [ and ] change the size.",
-            Tool::Line => "Drag to draw a line. Hold Alt to snap to other lines, or Shift to keep it level, upright or diagonal.",
+            Tool::Line => "Drag to draw a line. [ and ] change the width. Hold Alt to snap to other lines, or Shift to keep it level, upright or diagonal.",
             Tool::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",
             Tool::Oval => "Drag to draw an oval. Hold Shift for a circle.",
             Tool::Bucket => "Click inside a closed area to fill it.",

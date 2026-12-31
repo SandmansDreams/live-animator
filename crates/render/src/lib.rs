@@ -6,7 +6,7 @@ mod video;
 
 use engine::palette::color_of;
 use effects::{Effects, needs_pixels, reach};
-use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Placed, Still, Swatch, Tick};
+use engine::{Color, Drawing, Gradient, Paint, Past, Group, Id, Look, Picture, Placed, Still, Swatch, Tick, Tone};
 pub use filmcraft_frame::VideoFrame;
 use geom::PathCmd;
 use std::collections::HashMap;
@@ -16,12 +16,15 @@ use vello::peniko::{self, BlendMode, Compose, Extend, Fill, ImageBrush, ImageQua
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
+/// A drawing, the one color it's all shown in if there is one, and the tint around it.
+type Colored = (Id, Option<[u8; 4]>, [u32; 6]);
+
 pub struct Painter {
     renderer: Renderer,
     target: Option<Target>,
     scene: Scene,
     /// Drawings already turned into what Vello wants. They never change.
-    ready: HashMap<(Id, Option<[u8; 4]>), Scene>,
+    ready: HashMap<Colored, Scene>,
     /// How many shapes are in those, so they can be dropped before they take up much memory.
     held: usize,
     palette: Arc<Vec<Swatch>>,
@@ -71,6 +74,8 @@ struct Canvas<'a> {
     gpu: &'a Gpu<'a>,
     /// Without the effects that need pixels.
     plain: bool,
+    /// What the tints around this do to its colors.
+    tone: Tone,
 }
 
 impl Canvas<'_> {
@@ -119,7 +124,7 @@ impl Painter {
         }
         let mut scene = std::mem::take(&mut self.scene);
         scene.reset();
-        let on = Canvas { picture, to_pixels: view.to_pixels, size: view.size, gpu, plain: false };
+        let on = Canvas { picture, to_pixels: view.to_pixels, size: view.size, gpu, plain: false, tone: Tone::SAME };
         let (to_pixels, stage) = (affine(&view.to_pixels), on.stage());
         scene.fill(Fill::NonZero, to_pixels, color(picture.background), None, &stage);
         let whole = picture.groups.iter().take_while(|g| g.background).count();
@@ -179,6 +184,12 @@ impl Painter {
             }
             n = g.to;
             let span = (g.from, g.to);
+            if let Look::Tone(tone) = &g.look
+                && tones_paint(on.picture, span, inner)
+            {
+                self.run(scene, &Canvas { tone: tone.then(&on.tone), ..*on }, span, inner)?;
+                continue;
+            }
             if needs_pixels(&g.look) {
                 if on.plain {
                     self.run(scene, on, span, inner)?;
@@ -245,12 +256,13 @@ impl Painter {
             }
             if p.live {
                 // Not kept, as it will be different next time.
-                scene.append(&shapes(&p.drawing, &self.palette, p.tint, Fill::NonZero), Some(at));
+                scene.append(&shapes(&p.drawing, &self.palette, p.tint, &on.tone, Fill::NonZero), Some(at));
             } else {
-                let ready = self.ready.entry((p.drawing.id, p.tint.map(|c| c.0))).or_insert_with(|| {
+                let tone = [on.tone.times, on.tone.plus].concat();
+                let ready = self.ready.entry((p.drawing.id, p.tint.map(|c| c.0), std::array::from_fn(|n| tone[n].to_bits()))).or_insert_with(|| {
                     // Even an empty one takes a little.
                     self.held += p.drawing.shapes().len() + 10;
-                    shapes(&p.drawing, &self.palette, p.tint, Fill::EvenOdd)
+                    shapes(&p.drawing, &self.palette, p.tint, &on.tone, Fill::EvenOdd)
                 });
                 scene.append(ready, Some(at));
             }
@@ -307,12 +319,20 @@ impl Target {
     }
 }
 
-fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>, rule: Fill) -> Scene {
+/// Whether a tint around some drawings can go straight into the colors they're painted with, which
+/// comes to the same thing as changing the finished pixels and costs nothing. Fading and blurring
+/// only mix colors with each other, so it doesn't matter which of the two happens first.
+fn tones_paint(picture: &Picture, (from, to): (usize, usize), inner: &[Group]) -> bool {
+    let mixes = |g: &Group| matches!(g.look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Blur { .. } | Look::Tone(_));
+    picture.drawings[from..to].iter().all(|p| p.drawing.still().is_none()) && inner.iter().all(mixes)
+}
+
+fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>, tone: &Tone, rule: Fill) -> Scene {
     let mut scene = Scene::new();
     for s in drawing.shapes() {
         let (paint, lies) = match (&s.paint, tint) {
-            (Paint::Gradient(g), None) if g.has_room() => (gradient(g), Some(affine(&g.place))),
-            (p, _) => (color(tint.unwrap_or_else(|| color_of(palette, p))).into(), None),
+            (Paint::Gradient(g), None) if g.has_room() => (gradient(&tone.on_gradient(g)), Some(affine(&g.place))),
+            (p, _) => (color(tint.unwrap_or_else(|| tone.on(color_of(palette, p)))).into(), None),
         };
         let path = curves(&s.path);
         match s.width {

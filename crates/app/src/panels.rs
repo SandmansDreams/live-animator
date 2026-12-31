@@ -373,6 +373,9 @@ impl App {
             });
         }
         self.action_buttons(ui, &[Action::Tween, Action::TweenWhole, Action::MakeScene]);
+        if width.is_some() {
+            self.action_buttons(ui, &[Action::LinesToFills]);
+        }
     }
 
     fn item_properties(&mut self, ui: &mut egui::Ui, id: engine::Id) {

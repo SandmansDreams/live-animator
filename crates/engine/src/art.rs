@@ -179,6 +179,84 @@ pub fn hit(shapes: &[Shape], at: Vec2, reach: f32) -> Option<usize> {
     })
 }
 
+/// How far apart two edges can be and still count as touching.
+const TOUCHING: f32 = 0.5;
+
+/// A shape's edge as short straight pieces, and the ends of it if it's a line.
+struct Edges {
+    pieces: Vec<(Vec2, Vec2)>,
+    ends: Vec<Vec2>,
+    bounds: Rect,
+    /// Half its width, for a line.
+    half: f32,
+}
+
+impl Edges {
+    fn of(s: &Shape) -> Edges {
+        let (mut pieces, mut ends) = (Vec::new(), Vec::new());
+        for l in s.path.flatten(&Affine::IDENTITY, 0.25) {
+            pieces.extend(l.points.windows(2).map(|p| (p[0], p[1])));
+            if let (Some(first), Some(last)) = (l.points.first(), l.points.last()) {
+                if l.closed || s.width.is_none() {
+                    pieces.push((*last, *first));
+                } else {
+                    ends.extend([*first, *last]);
+                }
+            }
+        }
+        Edges { pieces, ends, bounds: s.path.bounds(), half: s.width.unwrap_or(0.0) / 2.0 }
+    }
+
+    /// Whether the two meet: they cross, or an end of one is on the other.
+    fn touches(&self, o: &Edges) -> bool {
+        let far = TOUCHING.max(self.half).max(o.half);
+        let near = |p: &&(Vec2, Vec2), b: &Rect| !Rect::from_points(p.0, p.1).inflate(far).intersect(b).is_empty();
+        let (ours, theirs) = (self.bounds.inflate(far), o.bounds.inflate(far));
+        if ours.intersect(&theirs).is_empty() {
+            return false;
+        }
+        let a: Vec<_> = self.pieces.iter().filter(|p| near(p, &theirs)).collect();
+        let b: Vec<_> = o.pieces.iter().filter(|p| near(p, &ours)).collect();
+        let on = |p: Vec2, all: &[&(Vec2, Vec2)], half: f32| all.iter().any(|(a, b)| geom::segment_distance(p, *a, *b) <= half.max(TOUCHING));
+        if self.ends.iter().any(|p| on(*p, &b, o.half)) || o.ends.iter().any(|p| on(*p, &a, self.half)) {
+            return true;
+        }
+        a.iter().any(|(p, q)| b.iter().any(|(r, s)| crosses(*p, *q, *r, *s) || [(*p, r, s), (*q, r, s), (*r, p, q), (*s, p, q)].iter().any(|(at, a, b)| geom::segment_distance(*at, **a, **b) <= TOUCHING)))
+    }
+}
+
+fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// A shape, and every other of its kind and color that's joined to it, straight or through others.
+pub fn joined(shapes: &[Shape], to: usize) -> Vec<usize> {
+    let Some(first) = shapes.get(to) else { return Vec::new() };
+    let alike = |s: &Shape| s.width.is_some() == first.width.is_some() && s.paint.alike(&first.paint);
+    let mut left: Vec<(usize, Edges)> = shapes.iter().enumerate().filter(|(n, s)| *n != to && alike(s)).map(|(n, s)| (n, Edges::of(s))).collect();
+    let mut found = vec![to];
+    let mut new = vec![Edges::of(first)];
+    while let Some(now) = new.pop() {
+        for (n, e) in left.extract_if(.., |(_, e)| e.touches(&now)) {
+            found.push(n);
+            new.push(e);
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Fills, and the lines along their edges.
+pub fn with_outlines(shapes: &[Shape], fills: &[usize]) -> Vec<usize> {
+    let borders = |s: &Shape| {
+        let points: Vec<Vec2> = s.path.flatten(&Affine::IDENTITY, 0.5).into_iter().flat_map(|l| l.points).collect();
+        let Some(middle) = points.get(points.len() / 2).filter(|_| s.width.is_some()) else { return false };
+        fills.iter().filter_map(|n| shapes.get(*n)).any(|f| f.width.is_none() && f.path.distance_to_edge(*middle, &Affine::IDENTITY) < 1.5)
+    };
+    (0..shapes.len()).filter(|n| fills.contains(n) || borders(&shapes[*n])).collect()
+}
+
 // ----- paint bucket -------------------------------------------------------------------------------
 
 /// Recolors the fill at a point, or fills the closed area around it. Openings up to `gap` wide

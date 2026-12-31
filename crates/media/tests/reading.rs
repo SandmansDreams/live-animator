@@ -296,7 +296,7 @@ fn effects_change_the_sound() {
         s.editor.run(&Command::AddEffect { on: vec![on], what }).unwrap();
         let effect = s.editor.project().effects(on).unwrap().last().unwrap().id;
         for (key, value) in dials {
-            s.editor.run(&Command::SetKnob { on, effect, key: (*key).into(), value: *value, frame: 0 }).unwrap();
+            s.editor.run(&Command::SetKnob { on, effect, to: vec![((*key).into(), *value)], frame: 0 }).unwrap();
         }
         effect
     };

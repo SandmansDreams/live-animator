@@ -102,6 +102,9 @@ pub struct ShapeRecord {
     /// Fill styles in index order (`None`: a gradient without stops, which draws nothing).
     pub fills: Vec<Option<Paint>>,
     pub strokes: Vec<Stroke>,
+    /// The gradient each stroke is painted with, in the same order (a [`Stroke`] only has room for
+    /// one colour).
+    pub stroke_paints: Vec<Option<Paint>>,
     /// Each stroke's kind as stored, in the same order (the drawn [`Stroke`] holds what
     /// AniCraft draws of it).
     pub stroke_kinds: Vec<StrokeKind>,
@@ -273,7 +276,7 @@ impl StrokeKind {
 
 /// A stroke style: RGBA, width in twips, ten bytes of style (dash and gap, cap, join, miter
 /// limit), then the stroke's own fill (for a solid stroke, its colour again).
-fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Stroke, StrokeKind), ShapeError> {
+fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Stroke, StrokeKind, Option<Paint>), ShapeError> {
     let mut color = rgba(r.bytes()?);
     let width = (r.u16()? as f32 / 20.0).clamp(0.05, 1000.0);
     let style: [u8; 10] = r.bytes()?;
@@ -294,14 +297,11 @@ fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Str
     let kind = StrokeKind::of(&style);
     let (dash, left_out) = kind.dash();
     approximations.extend(left_out);
-    match fill(r, approximations)? {
-        Some(Paint::Solid(_)) | None => {}
-        Some(gradient) => {
-            approximations.push("gradient strokes (drawn in one colour)");
-            color = gradient.primary_color();
-        }
+    let gradient = fill(r, approximations)?.filter(|p| !matches!(p, Paint::Solid(_)));
+    if let Some(gradient) = &gradient {
+        color = gradient.primary_color();
     }
-    Ok((Stroke::new(color, width).with_style(StrokeStyle { cap, join, miter_limit, dash }), kind))
+    Ok((Stroke::new(color, width).with_style(StrokeStyle { cap, join, miter_limit, dash }), kind, gradient))
 }
 
 /// How a shape's lines and the curves behind them are laid out, by the revision its object's
@@ -383,9 +383,11 @@ fn decode_in(r: &mut Reader, layout: Layout) -> Result<ShapeRecord, ShapeError> 
         return Err(ShapeError::TooLarge);
     }
     let mut strokes = Vec::with_capacity(stroke_count.min(64));
+    let mut stroke_paints = Vec::new();
     let mut stroke_kinds = Vec::with_capacity(stroke_count.min(64));
     for _ in 0..stroke_count {
-        let (stroke, kind) = stroke(r, &mut approximations)?;
+        let (stroke, kind, paint) = stroke(r, &mut approximations)?;
+        stroke_paints.push(paint);
         strokes.push(stroke);
         stroke_kinds.push(kind);
     }
@@ -426,7 +428,7 @@ fn decode_in(r: &mut Reader, layout: Layout) -> Result<ShapeRecord, ShapeError> 
     if edges.len() != count {
         return Err(ShapeError::Count);
     }
-    Ok(ShapeRecord { matrix, fills, strokes, stroke_kinds, edges, approximations, end: r.at })
+    Ok(ShapeRecord { matrix, fills, strokes, stroke_paints, stroke_kinds, edges, approximations, end: r.at })
 }
 
 /// The shape body behind an object whose class tag or name ends at `at`: the 15-byte
@@ -605,6 +607,11 @@ impl ShapeRecord {
     /// each style's segments are exactly those [`ShapeRecord::fill_path`] and
     /// [`ShapeRecord::stroke_path`] gather), not scanned again for every style.
     pub fn shapes(&self) -> Vec<Shape> {
+        self.shapes_and_paints().into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// The same, each with the gradient its stroke is painted with, if it is.
+    pub fn shapes_and_paints(&self) -> Vec<(Shape, Option<Paint>)> {
         let mut fill_segs: Vec<Vec<Seg>> = vec![Vec::new(); self.fills.len()];
         let mut stroke_segs: Vec<Vec<&Seg>> = vec![Vec::new(); self.strokes.len()];
         // Style n (1-based) is slot n - 1; 0 is none, and a style the record doesn't list is
@@ -626,13 +633,13 @@ impl ShapeRecord {
             let Some(paint) = paint else { continue };
             let path = fill_loops(segs);
             if !path.is_empty() {
-                out.push(Shape { path: Arc::new(path), fill: Some(paint.clone()), stroke: None, fill_rule: FillRule::EvenOdd, merge: false, warp: None, primitive: None });
+                out.push((Shape { path: Arc::new(path), fill: Some(paint.clone()), stroke: None, fill_rule: FillRule::EvenOdd, merge: false, warp: None, primitive: None }, None));
             }
         }
-        for (stroke, segs) in self.strokes.iter().zip(&stroke_segs) {
+        for ((stroke, paint), segs) in self.strokes.iter().zip(&self.stroke_paints).zip(&stroke_segs) {
             let path = stroke_run(segs.iter().copied());
             if !path.is_empty() {
-                out.push(Shape { path: Arc::new(path), fill: None, stroke: Some(stroke.clone()), fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None });
+                out.push((Shape { path: Arc::new(path), fill: None, stroke: Some(stroke.clone()), fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None }, paint.clone()));
             }
         }
         out

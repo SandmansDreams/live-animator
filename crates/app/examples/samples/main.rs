@@ -171,9 +171,9 @@ impl Making {
             assert!(what.about().knob(key).is_some(), "there's no {key}");
             for (frame, value) in *marks {
                 if marks.len() > 1 {
-                    self.run(Command::KeyKnob { on, effect, key: (*key).into(), frame: *frame, set: true });
+                    self.run(Command::KeyKnob { on, effect, keys: vec![(*key).into()], frame: *frame, set: true });
                 }
-                self.run(Command::SetKnob { on, effect, key: (*key).into(), value: *value, frame: *frame });
+                self.run(Command::SetKnob { on, effect, to: vec![((*key).into(), *value)], frame: *frame });
             }
         }
     }

@@ -82,10 +82,10 @@ pub enum Command {
     /// `to` is its place in the finished list.
     MoveEffect { on: Target, effect: Id, to: usize },
     TurnEffect { on: Target, effect: Id, off: bool },
-    /// Sets one of an effect's values. One with keyframes gets another at `frame`.
-    SetKnob { on: Target, effect: Id, key: String, value: f32, frame: i64 },
-    /// Adds a keyframe to a value at `frame`, or removes the one that's there.
-    KeyKnob { on: Target, effect: Id, key: String, frame: i64, set: bool },
+    /// Sets some of an effect's values. One with keyframes gets another at `frame`.
+    SetKnob { on: Target, effect: Id, to: Vec<(String, f32)>, frame: i64 },
+    /// Adds a keyframe to some values at `frame`, or removes the ones that are there.
+    KeyKnob { on: Target, effect: Id, keys: Vec<String>, frame: i64, set: bool },
     /// How long an item takes to fade in or out, adding or removing the effect as needed.
     SetFade { item: Id, edge: Edge, len: Tick },
     /// How long the item before this one on its layer takes to turn into it. `None` for no
@@ -176,6 +176,8 @@ pub enum Change {
     /// Lays a gradient exactly where it's told to, on the shapes that have a certain color now.
     Regrade { from: Paint, to: Arc<Gradient>, lines: bool },
     Width(f32),
+    /// Turns lines into fills of the same shape.
+    Fill,
     Delete,
 }
 
@@ -266,6 +268,7 @@ impl Command {
                 Change::Paint { .. } => "Change Color",
                 Change::Regrade { .. } => "Place Gradient",
                 Change::Width(_) => "Change Line Width",
+                Change::Fill => "Convert Lines to Fills",
                 Change::Delete => "Delete",
             },
             Command::Reshape { .. } => "Reshape",
@@ -495,18 +498,22 @@ impl Command {
                 all.insert((*to).min(all.len()), e);
             }
             Command::TurnEffect { on, effect, off } => effect_mut(&mut p, *on, *effect)?.off = *off,
-            Command::SetKnob { on, effect, key, value, frame } => {
+            Command::SetKnob { on, effect, to, frame } => {
                 let start = p.effects_start(*on);
                 let e = effect_mut(&mut p, *on, *effect)?;
-                e.set(key, *value, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+                for (key, value) in to {
+                    e.set(key, *value, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+                }
             }
-            Command::KeyKnob { on, effect, key, frame, set } => {
+            Command::KeyKnob { on, effect, keys, frame, set } => {
                 let start = p.effects_start(*on);
                 let e = effect_mut(&mut p, *on, *effect)?;
-                if e.what.about().knob(key).is_none_or(|k| k.kind != KnobKind::Number) {
+                if keys.iter().any(|key| e.what.about().knob(key).is_none_or(|k| !matches!(k.kind, KnobKind::Number | KnobKind::Mixed))) {
                     return Err(Refused("That can't have keyframes."));
                 }
-                e.mark(key, *set, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+                for key in keys {
+                    e.mark(key, *set, (rate.frames(*frame) - start).max(Tick::ZERO), on_frame(rate, start, *frame));
+                }
             }
             Command::BreakIntoFrames(ids) => {
                 let media = p.media.clone();
@@ -671,6 +678,7 @@ impl Command {
                     Change::Regrade { from, to, lines } => {
                         picked.map(|s| if s.width.is_some() == *lines && s.paint == *from { Shape { paint: Paint::Gradient(to.clone()), ..s } } else { s }).collect()
                     }
+                    Change::Fill => picked.map(|s| s.as_fill()).collect::<Option<_>>().ok_or(Refused("Those lines are too tangled to turn into fills. Try fewer at once."))?,
                     Change::Width(w) => picked.map(|s| Shape { width: s.width.map(|_| w.max(0.1)), ..s }).collect(),
                 };
                 let (all, new) = art::add(&rest, &new);

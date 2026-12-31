@@ -92,12 +92,16 @@ Every milestone has its own pass mark, and all of these too:
 - [x] Linear and radial gradients on fills and lines, adjusted with handles on the stage
 - [ ] Pictures as fills
 - [ ] Masks: a layer that decides which parts of the layers under it show
-- [ ] Tints and other color changes on any item
+- [x] Tints and other color changes on any item
+- [x] Double-clicking a line or a fill selects everything of its color that it's joined to
+- [x] Turning lines into fills
+- [x] The drawing tools show at the pointer how big they'll draw
 - [ ] Blend modes, such as multiply and screen
 - [ ] Drop shadow, inner shade, colored glow and bevel
 - [ ] A pivot point you can drag, used for turning, scaling and tweens
 - [ ] Finding everything that shares a color and tying it to a locked swatch
 - [ ] Grouping on the stage: select shapes and group them, and they move as one and never merge with or cut what they're placed on. Groups can hold other groups, and double-clicking one edits what's inside. Scenes, titles and pictures can be grouped with them
+- [ ] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
 - [ ] `.fla` import brings over all of the above
 
 **How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import takes Flash's groups apart today.
@@ -139,6 +143,7 @@ Every milestone has its own pass mark, and all of these too:
 - [x] Hints about what to do next, descriptions for the buttons, and a list of every shortcut to search
 - [ ] Panels you can move, stack and save as layouts
 - [ ] Appearance settings
+- [ ] Coloring frames: give frames on the timeline a color of your choice, to tell them apart at a glance
 - [ ] More than one project open, in tabs, with copy and paste between them
 
 **Decide here:** keep egui or replace it. **I recommend keeping it.** It has held up with a tablet on Windows, and what bothered us, the lag on long strokes, turned out to be our own code. Replacing it means rewriting the app part, about 7,000 lines so far, and every later feature makes that worse, so this is the last cheap moment.
@@ -328,7 +333,9 @@ Before anyone outside your friends gets it:
 | Pivot point for transforms | M7 |
 | Drop shadow and inner shade | M7 |
 | Grouping things on the stage so they don't merge | M7 for shapes, M15 for pixels |
+| Grouping points so they move together | M7 |
 | Finding a color and tying it to a locked swatch | M7 |
+| Coloring frames on the timeline | M9 |
 | Freezing | M8 |
 | Showing whether playback is real time or lagging | M8 |
 | GIF and MOV | M8 |

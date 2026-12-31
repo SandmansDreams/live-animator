@@ -714,3 +714,118 @@ fn the_gradient_tool_starts_one_on_a_plain_shape_and_the_eyedropper_takes_it() {
     w.run_steps(3);
     assert_eq!(gradient_at(&w, 1300.0, 200.0), g);
 }
+
+fn hover_stage(w: &mut Window, x: f32, y: f32) {
+    let at = on_stage(w, x, y);
+    w.input_mut().events.push(eframe::egui::Event::PointerMoved(at));
+    w.run_steps(3);
+}
+/// The colors just inside and just outside a circle around a place, with the pointer left where it is.
+fn around(w: &mut Window, x: f32, y: f32, across: f32) -> [[u8; 3]; 2] {
+    let all = shot(w);
+    // Up and to the left, clear of the pointer that the test window draws.
+    let look = |r: f32| {
+        let at = on_stage(w, x - r * 0.707, y - r * 0.707);
+        let [r, g, b, _] = all.get_pixel(at.x as u32, at.y as u32).0;
+        [r, g, b]
+    };
+    [look(across / 2.0 - 8.0), look(across / 2.0 + 10.0)]
+}
+
+#[test]
+fn the_pointer_shows_how_big_whats_drawn_will_be() {
+    use eframe::egui::CursorIcon;
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    let cursor = |w: &Window| w.output().platform_output.cursor_icon;
+    plain(&mut w, Key::B);
+    for _ in 0..28 {
+        plain(&mut w, Key::CloseBracket);
+    }
+    hover_stage(&mut w, 900.0, 500.0);
+    assert_eq!(cursor(&w), CursorIcon::None);
+    // It's in the fill color, and exactly as big as the stroke that comes out.
+    let size = w.state().setting(engine::settings::BRUSH) as f32;
+    assert!(size > 60.0, "{size}");
+    let [inside, outside] = around(&mut w, 900.0, 500.0, size);
+    assert!(inside[2] < 200 && inside[0] > 200 && outside == [255, 255, 255], "{inside:?} {outside:?}");
+    picture(&mut w, "cursor-brush");
+    stroke(&mut w, &[(900.0, 500.0), (901.0, 500.0)]);
+    let b = shapes(&w)[0].bounds();
+    assert!((b.height() - size).abs() < 2.0, "{} for {size}", b.height());
+
+    // Lines have a size of their own, which the same keys change.
+    w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+    w.run_steps(3);
+    assert_eq!(w.state().tool, Tool::Line);
+    for _ in 0..30 {
+        plain(&mut w, Key::CloseBracket);
+    }
+    assert_eq!(w.state().setting(engine::settings::BRUSH) as f32, size);
+    let width = w.state().setting(engine::settings::LINE) as f32;
+    assert!(width > 40.0, "{width}");
+    hover_stage(&mut w, 1300.0, 300.0);
+    assert_eq!(cursor(&w), CursorIcon::Crosshair);
+    let [inside, outside] = around(&mut w, 1300.0, 300.0, width);
+    assert!(inside[0] < 200 && outside == [255, 255, 255], "{inside:?} {outside:?}");
+    picture(&mut w, "cursor-line");
+}
+
+#[test]
+fn double_clicking_takes_everything_joined_and_lines_become_fills() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    let line = |w: &mut Window, a: (f32, f32), b: (f32, f32)| {
+        w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+        w.run_steps(3);
+        drag_stage(w, a, b, Modifiers::NONE);
+    };
+    // The one in the panel on the right, not the tool.
+    let line_color = w.get_all_by_role_and_label(eframe::egui::Role::Button, "Line").map(|n| n.rect().center()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    click(&mut w, line_color);
+    for _ in 0..12 {
+        plain(&mut w, Key::CloseBracket);
+    }
+    line(&mut w, (400.0, 300.0), (800.0, 300.0));
+    line(&mut w, (800.0, 300.0), (800.0, 700.0));
+    line(&mut w, (600.0, 300.0), (600.0, 600.0));
+    line(&mut w, (1200.0, 300.0), (1200.0, 700.0));
+    let count = shapes(&w).len();
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 500.0, 300.0);
+    let picked = |w: &Window| w.state().picked.as_ref().map_or(0, |p| p.shapes.len());
+    let one = picked(&w);
+    double_click_stage(&mut w, 500.0, 300.0);
+    let all = picked(&w);
+    assert!(one < all && all == count - 1, "{one} then {all} of {count}");
+    picture(&mut w, "joined-lines");
+
+    // A gradient goes on all of them.
+    push(&mut w, "Linear");
+    let on_line = |w: &Window, x: f32, y: f32| at(w, x, y).is_some_and(|p| p.gradient().is_some());
+    assert!(on_line(&w, 500.0, 300.0) && on_line(&w, 800.0, 500.0) && !on_line(&w, 1200.0, 500.0));
+    push(&mut w, "Convert Lines to Fills");
+    assert_eq!(w.state().editor.can_undo(), Some("Convert Lines to Fills"));
+    assert_eq!(shapes(&w).iter().filter(|s| s.width.is_some()).count(), 1);
+    assert!(on_line(&w, 500.0, 300.0) && on_line(&w, 800.0, 500.0));
+    picture(&mut w, "lines-to-fills");
+    // There's nothing left to convert.
+    assert!(w.query_by_label("Convert Lines to Fills").is_none());
+}
+
+#[test]
+fn double_clicking_a_fill_takes_its_neighbors_and_outlines() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::R);
+    drag_stage(&mut w, (600.0, 300.0), (1000.0, 700.0), Modifiers::NONE);
+    w.key_press_modifiers(Modifiers::SHIFT, Key::L);
+    w.run_steps(3);
+    drag_stage(&mut w, (800.0, 200.0), (800.0, 800.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    double_click_stage(&mut w, 700.0, 500.0);
+    drag_stage(&mut w, (700.0, 500.0), (900.0, 500.0), Modifiers::NONE);
+    // Both halves went, and left nothing behind.
+    assert_eq!((at(&w, 650.0, 500.0), at(&w, 700.0, 300.0)), (None, None));
+    assert_eq!((at(&w, 900.0, 500.0), at(&w, 1150.0, 500.0)), (orange(), orange()));
+}

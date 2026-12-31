@@ -163,6 +163,13 @@ impl Shape {
     pub fn transformed(&self, by: &Affine) -> Shape {
         Shape { path: self.path.transformed(by), paint: self.paint.transformed(by), width: self.width.map(|w| w * by.mean_scale()) }
     }
+    /// A line as a fill that covers the same place. Fills stay as they are. `None` if the line is too
+    /// tangled.
+    pub(crate) fn as_fill(&self) -> Option<Shape> {
+        let Some(width) = self.width else { return Some(self.clone()) };
+        let path = geom::outline::stroke_outline(&self.path, &geom::outline::StrokeShape::round(width / 2.0))?;
+        Some(Shape::fill(path, self.paint.clone()))
+    }
     /// With a color that hasn't been used yet. A gradient is laid over the shape.
     pub fn painted(self, paint: &Paint) -> Shape {
         let paint = paint.over(&self.bounds());
@@ -182,6 +189,14 @@ pub enum Paint {
 impl Paint {
     pub fn gradient(&self) -> Option<&Gradient> {
         if let Paint::Gradient(g) = self { Some(g) } else { None }
+    }
+    /// Whether two shapes painted with these look like the same color. Where a gradient lies doesn't
+    /// matter.
+    pub(crate) fn alike(&self, o: &Paint) -> bool {
+        match (self, o) {
+            (Paint::Gradient(a), Paint::Gradient(b)) => a.placed(b.place) == **b,
+            _ => self == o,
+        }
     }
     fn regraded(&self, by: impl FnOnce(&Gradient) -> Gradient) -> Paint {
         self.gradient().map_or_else(|| self.clone(), |g| Paint::Gradient(Arc::new(by(g))))

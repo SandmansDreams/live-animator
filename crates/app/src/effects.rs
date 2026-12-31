@@ -1,11 +1,12 @@
 //! The effects of whatever is selected, crossfades between items, and fades at their ends.
 
 use crate::app::App;
+use crate::panels::color_button;
 use crate::theme::{Colors, colors};
 use crate::timeline::{Drag, Map, diamond};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use engine::effects::{ALL, Knob, KnobKind, reach};
-use engine::{Command, Edge, Effect, Id, Item, Kind, Layer, Target, Tick, What};
+use engine::{Color, Command, Edge, Effect, Id, Item, Kind, Layer, Target, Tick, What};
 
 /// Whose effects the panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,8 +96,15 @@ impl App {
         });
         ui.add_enabled_ui(!e.off, |ui| {
             egui::Grid::new("knobs").num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
-                for k in about.knobs {
-                    self.knob(ui, on, e, k);
+                let mut left = about.knobs;
+                while let Some((k, after)) = left.split_first() {
+                    left = after;
+                    if k.kind == KnobKind::Mixed {
+                        left = &after[2..];
+                        self.color_knob(ui, on, e, k.name, [k.key, after[0].key, after[1].key]);
+                    } else {
+                        self.knob(ui, on, e, k);
+                    }
                     ui.end_row();
                 }
             });
@@ -104,12 +112,10 @@ impl App {
     }
 
     fn knob(&mut self, ui: &mut Ui, on: Target, e: &Effect, k: &Knob) {
-        let (rate, frame) = (self.project().rate, self.frame());
-        let start = self.project().effects_start(on);
-        let now = (rate.frames(frame) - start).max(Tick::ZERO);
-        let mut v = e.get(k.key, now);
+        let frame = self.frame();
+        let mut v = e.get(k.key, self.effect_time(on));
         let name = ui.label(k.name).id;
-        let set = |value: f32| Command::SetKnob { on, effect: e.id, key: k.key.to_owned(), value, frame };
+        let set = |value: f32| Command::SetKnob { on, effect: e.id, to: vec![(k.key.to_owned(), value)], frame };
         if k.kind == KnobKind::Switch {
             let mut yes = v > 0.5;
             if ui.checkbox(&mut yes, "").labelled_by(name).changed() {
@@ -127,20 +133,45 @@ impl App {
         let field = egui::DragValue::new(&mut v).range(k.min..=k.max).speed(step).max_decimals(decimals).suffix(k.unit);
         let r = ui.add(field).labelled_by(name);
         self.settle(&r, || set(v));
-        if k.kind != KnobKind::Number {
-            return;
+        if k.kind == KnobKind::Number {
+            self.knob_keys(ui, on, e, k.name, &[k.key]);
         }
-        let marks = e.marks(k.key);
+    }
+
+    /// A color, which is three of an effect's values.
+    fn color_knob(&mut self, ui: &mut Ui, on: Target, e: &Effect, name: &str, keys: [&str; 3]) {
+        let now = self.effect_time(on);
+        let [r, g, b] = keys.map(|k| e.get(k, now).round() as u8);
+        let mut color = Color([r, g, b, 255]);
+        let label = ui.label(name).id;
+        if color_button(ui, &mut color).labelled_by(label).changed() {
+            let to = keys.iter().zip(color.0).map(|(k, v)| ((*k).to_owned(), f32::from(v))).collect();
+            // It settles when the mouse is let go.
+            self.try_out(Command::SetKnob { on, effect: e.id, to, frame: self.frame() });
+        }
+        self.knob_keys(ui, on, e, name, &keys);
+    }
+
+    /// The moment at the playhead, as an effect's keyframes count it.
+    fn effect_time(&self, on: Target) -> Tick {
+        (self.project().rate.frames(self.frame()) - self.project().effects_start(on)).max(Tick::ZERO)
+    }
+
+    /// The button that adds or takes away a keyframe at the playhead.
+    fn knob_keys(&mut self, ui: &mut Ui, on: Target, e: &Effect, name: &str, keys: &[&str]) {
+        let (rate, frame) = (self.project().rate, self.frame());
+        let start = self.project().effects_start(on);
+        let marks = e.marks(keys[0]);
         let here = marks.iter().any(|m| rate.frame_at(start + m.at) == frame);
         let (rect, r) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-        let what = format!("{} keyframe", k.name);
+        let what = format!("{name} keyframe");
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, here, &what));
         let c = colors(ui);
         let edge = if here || r.hovered() { c.accent } else if marks.is_empty() { c.faint_text } else { c.text };
         diamond(ui.painter(), rect.center(), 5.0, if here { c.accent } else { Color32::TRANSPARENT }, edge);
         let help = if here { "Take away this keyframe" } else { "Add a keyframe here, so this changes over time" };
         if r.on_hover_text(help).clicked() {
-            self.run(&Command::KeyKnob { on, effect: e.id, key: k.key.to_owned(), frame, set: !here });
+            self.run(&Command::KeyKnob { on, effect: e.id, keys: keys.iter().map(|k| (*k).to_owned()).collect(), frame, set: !here });
         }
     }
 

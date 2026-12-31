@@ -582,15 +582,9 @@ impl App {
                 }
                 self.follow_selected_layer();
             }
-            Some(Under::Shape { layer, drawing, shape }) => {
-                let shapes = self.with_outline(&drawing, shape);
-                self.pick(layer, drawing, shapes);
-            }
-            Some(Under::Edge { layer, drawing, .. }) => {
-                let lies = self.drawing_lies(layer);
-                let local = self.drawing_from(layer).apply(at);
-                if let Some(shape) = engine::art::hit(drawing.shapes(), local, reach / lies.mean_scale().max(1e-3)) {
-                    let shapes = self.with_outline(&drawing, shape);
+            Some(Under::Shape { .. } | Under::Edge { .. }) => {
+                if let Some((layer, drawing, shape)) = self.shape_under(at, reach) {
+                    let shapes = engine::art::with_outlines(drawing.shapes(), &[shape]);
                     self.pick(layer, drawing, shapes);
                 }
             }
@@ -715,11 +709,14 @@ impl App {
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.title().is_some()) => self.edit_title(id),
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some()) => self.edit_shapes(id),
             Some(Under::Item(id)) => self.enter_in_place(id),
-            Some(Under::Shape { layer, drawing, shape }) => {
-                let shapes = self.with_outline(&drawing, shape);
-                self.pick(layer, drawing, shapes);
+            Some(Under::Shape { .. } | Under::Edge { .. }) => {
+                // Everything of its color that it's joined to, and the lines around it if it's a fill.
+                if let Some((layer, drawing, shape)) = self.shape_under(at, reach) {
+                    let joined = engine::art::joined(drawing.shapes(), shape);
+                    let shapes = engine::art::with_outlines(drawing.shapes(), &joined);
+                    self.pick(layer, drawing, shapes);
+                }
             }
-            Some(Under::Edge { .. }) => {}
             None if self.shaping.take().is_some() => {}
             None => self.leave_scene(),
         }
@@ -1062,15 +1059,18 @@ impl App {
 
         let Some(at) = at else { return };
         let cursor = match self.tool {
-            Tool::Brush | Tool::Eraser => {
-                let size = self.setting(if self.tool == Tool::Eraser { ERASER } else { BRUSH }) as f32 * scale / 2.0;
-                paint.circle_stroke(at, size.max(1.5), Stroke::new(2.0, Color32::from_white_alpha(170)));
-                paint.circle_stroke(at, size.max(1.5), Stroke::new(1.0, Color32::from_black_alpha(200)));
-                if size < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None }
-            }
+            Tool::Brush => if self.show_size(&paint, at, BRUSH, Some(&self.fill), scale) < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None },
+            Tool::Eraser => if self.show_size(&paint, at, ERASER, None, scale) < 4.0 { CursorIcon::Crosshair } else { CursorIcon::None },
             Tool::Text => CursorIcon::Text,
             Tool::Gradient => self.grip_cursor(at, onto),
-            Tool::Line | Tool::Rectangle | Tool::Oval | Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
+            Tool::Line | Tool::Rectangle | Tool::Oval => {
+                if self.tool == Tool::Line || self.with_line {
+                    self.show_size(&paint, at, LINE, Some(&self.line), scale);
+                }
+                // It still shows exactly where the line will go.
+                CursorIcon::Crosshair
+            }
+            Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
             Tool::Select if self.stage.gesture.is_some() => return,
             Tool::Select => match self.selection_frame().and_then(|f| f.handle_at(at, onto)) {
                 Some(Handle::Turn) => CursorIcon::Grab,
@@ -1098,6 +1098,21 @@ impl App {
             },
         };
         ui.ctx().set_cursor_icon(cursor);
+    }
+
+    /// Shows how big what's drawn next will be, in the color it'll have. Says how far it reaches from
+    /// the pointer on screen.
+    fn show_size(&self, paint: &egui::Painter, at: Pos2, setting: &str, color: Option<&Paint>, scale: f32) -> f32 {
+        let size = self.setting(setting) as f32 * scale / 2.0;
+        let shown = size.max(1.5);
+        // Once it's drawing, the drawing itself shows this.
+        if let Some(color) = color.filter(|_| self.stage.gesture.is_none()) {
+            let Color([r, g, b, a]) = engine::palette::color_of(&self.project().palette, color);
+            paint.circle_filled(at, shown, Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.55) as u8));
+        }
+        paint.circle_stroke(at, shown + 0.75, Stroke::new(1.5, Color32::from_white_alpha(200)));
+        paint.circle_stroke(at, shown, Stroke::new(1.0, Color32::from_black_alpha(200)));
+        size
     }
 
     /// Lights up the edge or corner a drag would pull.

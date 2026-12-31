@@ -243,9 +243,9 @@ fn effects_play_in_real_time() {
         for (e, key, from, to) in [(1, "size", 0.0, 12.0), (2, "size", 100.0, 110.0)] {
             let start = n as i64 * 150;
             let id = effects[e].id;
-            run(&mut w, Command::KeyKnob { on: Target::Item(picture), effect: id, key: key.into(), frame: start, set: true });
+            run(&mut w, Command::KeyKnob { on: Target::Item(picture), effect: id, keys: vec![key.into()], frame: start, set: true });
             for (frame, value) in [(start, from), (start + 140, to)] {
-                run(&mut w, Command::SetKnob { on: Target::Item(picture), effect: id, key: key.into(), value, frame });
+                run(&mut w, Command::SetKnob { on: Target::Item(picture), effect: id, to: vec![(key.into(), value)], frame });
             }
         }
     }
@@ -253,7 +253,7 @@ fn effects_play_in_real_time() {
     run(&mut w, Command::AddEffect { on: vec![Target::Layer(sounds)], what: What::Reverb });
     run(&mut w, Command::AddEffect { on: vec![Target::Layer(sounds)], what: What::Volume });
     let volume = w.state().project().effects(Target::Layer(sounds)).unwrap()[1].id;
-    run(&mut w, Command::SetKnob { on: Target::Layer(sounds), effect: volume, key: "level".into(), value: -40.0, frame: 0 });
+    run(&mut w, Command::SetKnob { on: Target::Layer(sounds), effect: volume, to: vec![("level".into(), -40.0)], frame: 0 });
     run(&mut w, Command::AddEffect { on: vec![Target::Layer(pictures)], what: What::Color });
     for what in [What::Glow, What::Grain, What::Vignette] {
         run(&mut w, Command::AddEffect { on: vec![Target::Timeline(None)], what });

@@ -1748,3 +1748,23 @@ fn bitmaps_past_the_pixel_budget_are_left_out_by_their_header_and_named() {
     assert!(doc.bitmaps.is_empty());
     assert_eq!(report.names.get("bitmaps past the import's pixel budget (left out)").map(Vec::len), Some(1), "{:?}", report.names);
 }
+
+#[test]
+fn a_gradient_on_a_stroke_is_kept_beside_the_document() {
+    // The stroke's fill, which was its colour again, becomes the first fill's gradient.
+    let good = synthetic_curve_record();
+    let style = curve_record_stroke_style(&good);
+    let gradient_len = 6 + 24 + 9 + 10;
+    let fill1 = style - 2 - 4 - 2 - 6 - gradient_len;
+    assert_eq!(&good[fill1..fill1 + 6], &[0, 0, 0, 0, 0x12, 0x00]);
+    let mut data = good[..style + 10].to_vec();
+    data.extend_from_slice(&good[fill1..fill1 + gradient_len]);
+    data.extend_from_slice(&good[style + 10 + 6..]);
+    let (elements, report) = library_shapes(data);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    let line = shape_of(&elements[2]);
+    let [(path, paint)] = report.line_paints.as_slice() else { panic!("{:?}", report.line_paints) };
+    assert!(std::sync::Arc::ptr_eq(path, &line.path));
+    assert_eq!(Some(paint), shape_of(&elements[0]).fill.as_ref());
+    assert!(line.stroke.is_some() && line.fill.is_none());
+}

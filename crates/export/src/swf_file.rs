@@ -6,7 +6,7 @@
 use crate::reel::Reel;
 use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
-use engine::{Color, Drawing, Gradient, Group, Id, Look, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, What};
+use engine::{Color, Drawing, Gradient, Group, Id, Look, MediaKind, Paint, Past, Picture, Placed, Project, Shape, Still, Tick, Tone, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -135,6 +135,25 @@ struct Thing {
     id: u16,
     at: Matrix,
     alpha: Fixed8,
+    /// What's done to its colors: what they're multiplied by, and what's added.
+    times: [Fixed8; 3],
+    plus: [i16; 3],
+}
+
+/// What the groups around something do to it.
+#[derive(Clone, Copy)]
+struct Around {
+    alpha: f32,
+    tone: Tone,
+}
+
+impl Around {
+    const NOTHING: Around = Around { alpha: 1.0, tone: Tone::SAME };
+
+    fn thing(&self, id: u16, at: Matrix) -> Thing {
+        let Tone { times, plus } = self.tone;
+        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16) }
+    }
 }
 
 /// The file so far.
@@ -211,9 +230,9 @@ impl Book<'_> {
         let mut out = Vec::new();
         if picture.groups.iter().any(|g| g.background) {
             // The background isn't a thing of its own, so an effect on it takes the whole stage.
-            out.extend(self.bake(picture.clone(), Fixed8::ONE)?);
+            out.extend(self.bake(picture.clone(), &Around::NOTHING)?);
         } else {
-            self.run(picture, (0, picture.drawings.len()), &picture.groups, 1.0, &mut out)?;
+            self.run(picture, (0, picture.drawings.len()), &picture.groups, &Around::NOTHING, &mut out)?;
         }
         if out.len() >= usize::from(u16::MAX) {
             return Err(failed("There are too many drawings on one frame for an SWF."));
@@ -222,37 +241,38 @@ impl Book<'_> {
     }
 
     /// Goes through some of the drawings and the groups they're in, as the painter does.
-    fn run(&mut self, picture: &Picture, (from, to): (usize, usize), groups: &[Group], alpha: f32, out: &mut Vec<Thing>) -> Result<(), Stopped> {
+    fn run(&mut self, picture: &Picture, (from, to): (usize, usize), groups: &[Group], around: &Around, out: &mut Vec<Thing>) -> Result<(), Stopped> {
         let mut n = from;
         for (g, inner) in outermost(groups) {
             for p in &picture.drawings[n..g.from.max(n)] {
-                self.add(picture, p, alpha, out)?;
+                self.add(picture, p, around, out)?;
             }
             n = g.to;
             match g.look {
                 // SWF fades each thing by itself, so whatever is behind another would show.
-                Look::Fade(a) if apart(picture, (g.from, g.to), inner) => self.run(picture, (g.from, g.to), inner, alpha * a, out)?,
-                Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), Fixed8::from_f32(alpha * a))?),
+                Look::Fade(a) if apart(picture, (g.from, g.to), inner) => self.run(picture, (g.from, g.to), inner, &Around { alpha: around.alpha * a, ..*around }, out)?,
+                Look::Tone(t) => self.run(picture, (g.from, g.to), inner, &Around { tone: t.then(&around.tone), ..*around }, out)?,
+                Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), &Around { alpha: around.alpha * a, ..*around })?),
                 _ => {
                     let with = &groups[groups.iter().position(|h| std::ptr::eq(h, g)).unwrap_or(0)..][..=inner.len()];
-                    out.extend(self.bake(part(picture, g, with), Fixed8::from_f32(alpha))?);
+                    out.extend(self.bake(part(picture, g, with), around)?);
                 }
             }
         }
         for p in &picture.drawings[n..to.max(n)] {
-            self.add(picture, p, alpha, out)?;
+            self.add(picture, p, around, out)?;
         }
         Ok(())
     }
 
-    fn add(&mut self, picture: &Picture, p: &Placed, alpha: f32, out: &mut Vec<Thing>) -> Result<(), Stopped> {
-        let alpha = Fixed8::from_f32(alpha * p.alpha);
+    fn add(&mut self, picture: &Picture, p: &Placed, around: &Around, out: &mut Vec<Thing>) -> Result<(), Stopped> {
+        let around = Around { alpha: around.alpha * p.alpha, ..*around };
         if let Some(still) = p.drawing.still() {
             let at = p.at.mul(&still.place);
             let size = self.size_of(still, &at);
             let id = self.still(still, size)?;
             let fit = Affine::scale(still.size.0 as f32 / size.0 as f32, still.size.1 as f32 / size.1 as f32);
-            out.push(Thing { id, at: matrix(&at.mul(&fit), 1), alpha });
+            out.push(around.thing(id, matrix(&at.mul(&fit), 1)));
         }
         if !p.drawing.shapes().is_empty() {
             // Places are whole twentieths of a pixel, which shows once something is enlarged.
@@ -271,7 +291,7 @@ impl Book<'_> {
                     id
                 }
             };
-            out.push(Thing { id, at: matrix(&p.at, fine), alpha });
+            out.push(around.thing(id, matrix(&p.at, fine)));
         }
         Ok(())
     }
@@ -311,7 +331,7 @@ impl Book<'_> {
     }
 
     /// Draws a picture and adds the part of it that isn't empty.
-    fn bake(&mut self, picture: Picture, alpha: Fixed8) -> Result<Option<Thing>, Stopped> {
+    fn bake(&mut self, picture: Picture, around: &Around) -> Result<Option<Thing>, Stopped> {
         let had = self.baked.iter().find(|(p, _)| *p == picture).map(|(_, b)| *b);
         let baked = match had {
             Some(b) => b,
@@ -326,7 +346,7 @@ impl Book<'_> {
                 baked
             }
         };
-        Ok(baked.map(|b| Thing { id: b.id, at: matrix(&Affine::translate(b.corner.0 as f32, b.corner.1 as f32), 1), alpha }))
+        Ok(baked.map(|b| around.thing(b.id, matrix(&Affine::translate(b.corner.0 as f32, b.corner.1 as f32), 1))))
     }
 
     /// Adds a picture, and a rectangle filled with it to put on the stage.
@@ -421,7 +441,7 @@ fn part(picture: &Picture, g: &Group, groups: &[Group]) -> Picture {
 /// Whether nothing in a group is on top of anything else in it.
 fn apart(picture: &Picture, (from, to): (usize, usize), groups: &[Group]) -> bool {
     // An effect can reach anywhere, so it has to be alone.
-    if let Some(g) = groups.iter().find(|g| !matches!(g.look, Look::Fade(_))) {
+    if let Some(g) = groups.iter().find(|g| !matches!(g.look, Look::Fade(_) | Look::Tone(_))) {
         return (g.from, g.to) == (from, to);
     }
     let mut boxes: Vec<Rect> = Vec::new();
@@ -474,7 +494,16 @@ fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'stati
         action,
         depth,
         matrix: Some(t.at),
-        color_transform: Some(ColorTransform { a_multiply: t.alpha, ..ColorTransform::IDENTITY }),
+        color_transform: Some(ColorTransform {
+            r_multiply: t.times[0],
+            g_multiply: t.times[1],
+            b_multiply: t.times[2],
+            a_multiply: t.alpha,
+            r_add: t.plus[0],
+            g_add: t.plus[1],
+            b_add: t.plus[2],
+            a_add: 0,
+        }),
         ratio: None,
         name: None,
         clip_depth: None,

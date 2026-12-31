@@ -456,7 +456,7 @@ fn effects_on_a_timeline_stay_with_its_clips() {
         t.run(Command::AddEffect { on: vec![on], what: What::Fade });
         t.run(Command::AddEffect { on: vec![on], what: What::Opacity });
         let effect = t.0.project().main.effects[1].id;
-        t.run(Command::KeyKnob { on, effect, key: "amount".into(), frame: 48, set: true });
+        t.run(Command::KeyKnob { on, effect, keys: vec!["amount".into()], frame: 48, set: true });
         let now = |t: &T| {
             let all = &t.0.project().main.effects;
             (all[0].get("end", Tick::ZERO), all[1].marks("amount")[0].at.seconds())

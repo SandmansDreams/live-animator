@@ -4,9 +4,13 @@ use crate::Notes;
 use anicraft_doc as ani;
 use engine::art::RULE;
 use engine::title::{Align, Words};
-use engine::{Color, Gradient, Paint, Past, Shape, Stop, Title};
+use engine::{Color, Gradient, Paint, Past, Shape, Stop, Title, Tone};
 use geom::{Affine, FillRule, Path, PathCmd, Rect, Vec2};
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The gradients that some lines are painted with, by where their paths are in memory.
+pub type Lines<'a> = HashMap<*const anicraft_geom::Path, &'a ani::Paint>;
 
 pub fn affine(m: &anicraft_geom::Affine) -> Affine {
     Affine { m: m.m }
@@ -30,6 +34,13 @@ pub fn path(p: &anicraft_geom::Path) -> Path {
 pub fn color(c: ani::Rgba) -> Color {
     let c = c.sanitized();
     Color([c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8))
+}
+
+/// What a color change does, apart from making things see-through.
+pub fn tone(t: &ani::ColorTransform) -> Tone {
+    let t = t.sanitized();
+    let three = |v: [f32; 4]| [v[0], v[1], v[2]];
+    Tone { times: three(t.mul), plus: three(t.add) }
 }
 
 /// A gradient, unless it has nothing in it.
@@ -65,7 +76,7 @@ fn average_of_picture(doc: &ani::Document, id: ani::BitmapId) -> ani::Rgba {
 }
 
 /// Adds what an element draws, in the layer's own space.
-pub fn shapes(doc: &ani::Document, el: &ani::Element, notes: &mut Notes, out: &mut Vec<Shape>) {
+pub fn shapes(doc: &ani::Document, lines: &Lines, el: &ani::Element, notes: &mut Notes, out: &mut Vec<Shape>) {
     let ani::ElementKind::Shape(s) = &el.kind else { return };
     let (at, tint) = (affine(&el.transform), el.color.transform());
     let whole = path(&s.path);
@@ -98,7 +109,8 @@ pub fn shapes(doc: &ani::Document, el: &ani::Element, notes: &mut Notes, out: &m
             notes.count("dashed or dotted lines (now solid)");
         }
         let width = line.width * at.mean_scale();
-        out.push(Shape::line(whole.transformed(&at), Paint::Color(color(tint.apply(line.color))), width.max(0.05)));
+        let paint = lines.get(&Arc::as_ptr(&s.path)).and_then(|p| gradient(p, &tint, &at)).unwrap_or_else(|| Paint::Color(color(tint.apply(line.color))));
+        out.push(Shape::line(whole.transformed(&at), paint, width.max(0.05)));
     }
 }
 
