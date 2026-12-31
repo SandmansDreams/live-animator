@@ -576,6 +576,82 @@ pub fn outline_shaped(samples: &[Sample], tip: &Tip, shaping: &Shaping, smoothin
     out
 }
 
+/// The same stroke as [`outline`] with a round tip, for showing while it's still being drawn. It
+/// takes a tiny part of the time, because it's left in overlapping pieces: one from each point of
+/// the centre line to the next. They all turn the same way, so fill it by the non-zero rule.
+pub fn sweep(samples: &[Sample], size: f32, smoothing: f32, tolerance: f32) -> Path {
+    let tol = if tolerance.is_finite() && tolerance > 1e-3 { tolerance } else { 0.25 };
+    let mut out = Path::new();
+    if !(size.is_finite() && size > 0.0) {
+        return out;
+    }
+    let line: Vec<(Vec2, f32)> = centreline(samples, smoothing, tol * 0.25).into_iter().map(|(p, f)| (p, f * size * 0.5)).collect();
+    let Some(&last) = line.last() else { return out };
+    // Part of the disc round `at`, as a wedge from the edge at `from` (a unit vector) through
+    // `angle`, or all of it.
+    let wedge = |out: &mut Path, at: Vec2, r: f32, from: Vec2, angle: f32| {
+        // Corners close enough together that the edge stays within the tolerance.
+        let step = 2.0 * (1.0 - (tol * 0.25 / r).min(0.5)).acos();
+        let n = (angle / step).ceil().clamp(1.0, 720.0) as usize;
+        let whole = angle >= std::f32::consts::TAU;
+        for k in 0..=n - usize::from(whole) {
+            let (sin, cos) = (angle * k as f32 / n as f32).sin_cos();
+            let p = at + Vec2::new(from.x * cos - from.y * sin, from.x * sin + from.y * cos) * r;
+            if k > 0 {
+                out.line_to(p);
+            } else if whole {
+                out.move_to(p);
+            } else {
+                out.move_to(at).line_to(p);
+            }
+        }
+        out.close();
+    };
+    let disc = |out: &mut Path, (at, r): (Vec2, f32)| wedge(out, at, r, Vec2::new(1.0, 0.0), std::f32::consts::TAU);
+    // Where the last piece's two straight sides touch the discs at its ends, as directions.
+    let mut before: Option<(Vec2, Vec2)> = None;
+    for pair in line.windows(2) {
+        let &[(a, ra), (b, rb)] = pair else { continue };
+        let long = a.distance(b);
+        if long <= (ra - rb).abs() || long < 1e-6 {
+            // One disc holds the other.
+            disc(&mut out, (a, ra));
+            disc(&mut out, (b, rb));
+            before = None;
+            continue;
+        }
+        let along = (b - a) * (1.0 / long);
+        let lean = (ra - rb) / long;
+        let out_by = (1.0 - lean * lean).max(0.0).sqrt();
+        let side = Vec2::new(-along.y, along.x) * out_by;
+        let (left, right) = (along * lean + side, along * lean - side);
+        match before {
+            // Fill the gap on the outside of the bend.
+            Some((l, r)) => {
+                let turn = |a: Vec2, b: Vec2| a.cross(b).atan2(a.dot(b));
+                let (on_left, on_right) = (turn(l, left), turn(r, right));
+                if on_left.abs().max(on_right.abs()) > 2.5 {
+                    disc(&mut out, (a, ra));
+                } else {
+                    if on_left < 0.0 {
+                        wedge(&mut out, a, ra, left, -on_left);
+                    }
+                    if on_right > 0.0 {
+                        wedge(&mut out, a, ra, r, on_right);
+                    }
+                }
+            }
+            None => disc(&mut out, (a, ra)),
+        }
+        // By way of the middle of each disc, where it meets its neighbors. Straight across would
+        // miss it wherever the stroke gets wider or thinner, and leave a gap.
+        out.move_to(a).line_to(a + right * ra).line_to(b + right * rb).line_to(b).line_to(b + left * rb).line_to(a + left * ra).close();
+        before = Some((left, right));
+    }
+    disc(&mut out, last);
+    out
+}
+
 /// The grid's cell size for the stroke through `q` (bounds `lo..hi`): `wanted`, or as much
 /// larger as keeps the grid within [`MAX_CELLS`] and the sampling within [`MAX_STAMP_WORK`].
 fn cell_size(q: &[(P, f64, f64)], (lo, hi): (P, P), wanted: f64, narrow: f64, dabbed: bool) -> f64 {
@@ -883,6 +959,61 @@ mod tests {
         assert!(inside(290.0, 9.0), "full width at the end");
         // Halfway: factor 0.1 + 0.9 * 0.5 = 0.55, half-width 5.5.
         assert!(inside(150.0, 5.0) && !inside(150.0, 6.2));
+    }
+
+    /// What's shown while drawing covers the same places as the finished stroke, all turning the
+    /// same way.
+    #[test]
+    fn a_sweep_covers_what_the_outline_does() {
+        let sharp = [(100.0, 100.0), (300.0, 110.0), (110.0, 120.0), (300.0, 300.0), (300.0, 100.0)];
+        let sharp: Vec<Sample> = sharp.windows(2).flat_map(|w| line(Vec2::new(w[0].0, w[0].1), Vec2::new(w[1].0, w[1].1), 20, |t| 0.2 + 0.8 * t)).collect();
+        let dot = vec![Sample::new(Vec2::new(200.0, 200.0), 0.7)];
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for (name, s, smoothing) in [("scribble", scribble(400), 1.3), ("smoothed", scribble(400), 12.0), ("sharp", sharp, 0.3), ("dot", dot, 1.3)] {
+            for size in [4.0, 16.0, 50.0] {
+                let (whole, live) = (outline(&s, &Tip::round(size), smoothing, 0.1), sweep(&s, size, smoothing, 0.1));
+                // The edges themselves, without the curves' handles.
+                let edges = |p: &Path| p.flatten(&Affine::IDENTITY, 0.02).iter().flat_map(|l| &l.points).fold(crate::Rect::EMPTY, |r, p| r.union(&crate::Rect::from_points(*p, *p)));
+                let (a, b) = (edges(&whole), edges(&live));
+                assert!(a.min.distance(b.min) < 0.6 && a.max.distance(b.max) < 0.6, "{name} {size}: {a:?} {b:?}");
+                for p in live.flatten(&Affine::IDENTITY, 0.1) {
+                    let area: f32 = p.points.iter().zip(p.points.iter().cycle().skip(1)).map(|(a, b)| (*a - p.points[0]).cross(*b - p.points[0])).sum();
+                    assert!(area > -1e-2, "{name} {size}: a piece turns the other way: {area}");
+                }
+                let mut rng = 7u64;
+                for _ in 0..4000 {
+                    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let at = |k: u64, lo: f32, hi: f32| lo + (hi - lo) * ((rng >> k) & 0xffff) as f32 / 65535.0;
+                    let p = Vec2::new(at(16, a.min.x, a.max.x), at(40, a.min.y, a.max.y));
+                    // The edge itself may be a little off.
+                    if whole.distance_to_edge(p, &Affine::IDENTITY) < 0.5 {
+                        continue;
+                    }
+                    checked += 1;
+                    if whole.contains(p, &Affine::IDENTITY, FillRule::EvenOdd) != live.contains(p, &Affine::IDENTITY, FillRule::NonZero) {
+                        wrong.push((name, size, p));
+                    }
+                }
+            }
+        }
+        assert!(checked > 30_000 && wrong.is_empty(), "{} of {checked}: {:?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+    }
+
+    /// What's shown while drawing is worked out again after every movement, so it can't take
+    /// anywhere near as long as the finished outline does.
+    #[test]
+    fn a_sweep_is_far_quicker_than_the_outline() {
+        let s = scribble(2000);
+        let time = |f: &dyn Fn() -> Path| {
+            let one = || {
+                let t = std::time::Instant::now();
+                assert!(!f().is_empty());
+                t.elapsed()
+            };
+            (0..5).map(|_| one()).min().unwrap_or_default()
+        };
+        let (live, whole) = (time(&|| sweep(&s, 6.0, 1.3, 0.35)), time(&|| outline(&s, &Tip::round(6.0), 1.3, 0.35)));
+        assert!(live * 8 < whole, "{live:?} while drawing, {whole:?} when finished");
     }
 
     #[test]

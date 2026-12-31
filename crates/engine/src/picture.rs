@@ -32,8 +32,11 @@ pub struct Placed {
     pub alpha: f32,
     /// Drawn all in one color, as onion skin is.
     pub tint: Option<Color>,
-    /// Rubbed out so far by an eraser that's still down.
+    /// Rubbed out so far by an eraser that's still down: anywhere its path goes round.
     pub cut: Option<Arc<geom::Path>>,
+    /// Still being drawn. Its shapes can be in pieces that overlap, so they cover anywhere one of
+    /// them goes round, and it's a new drawing after every movement.
+    pub live: bool,
 }
 
 /// The drawings from `from` up to `to`, and what's done to them together.
@@ -67,7 +70,7 @@ pub enum Look {
 
 impl Placed {
     pub fn new(drawing: Arc<Drawing>, at: Affine, item: Id) -> Placed {
-        Placed { drawing, at, item, alpha: 1.0, tint: None, cut: None }
+        Placed { drawing, at, item, alpha: 1.0, tint: None, cut: None, live: false }
     }
 }
 

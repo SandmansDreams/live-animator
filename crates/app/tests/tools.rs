@@ -536,3 +536,47 @@ fn a_pen_on_windows_draws_separate_strokes_and_drags_cels() {
     pen(&mut w, &[ruler, ruler + vec2(FRAME * 3.0, 0.0)]);
     assert_eq!((w.state().frame(), spans(&w, 0)), (3, vec![(0, 6)]));
 }
+
+/// While it's being drawn a stroke is shown a quicker way, and lifting the pen mustn't change how it
+/// looks. Half see-through, because then anything drawn twice would show.
+#[test]
+fn a_stroke_looks_the_same_when_it_is_finished() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    w.state_mut().fill = engine::Paint::Color(engine::Color([20, 60, 200, 128]));
+    plain(&mut w, Key::B);
+    let place = |k: i32| {
+        let t = k as f32 / 60.0;
+        (960.0 + 420.0 * (t * 0.37).sin() + 170.0 * (t * 6.1).cos(), 540.0 + 200.0 * (t * 0.23).cos() + 150.0 * (t * 6.1).sin())
+    };
+    let from = on_stage(&w, place(0).0, place(0).1);
+    button(&mut w, from, true, Modifiers::NONE);
+    for k in 1..360 {
+        let p = on_stage(&w, place(k).0, place(k).1);
+        w.input_mut().events.push(Event::PointerMoved(p));
+        w.step();
+    }
+    let drawing = shot(&mut w);
+    picture(&mut w, "stroke-drawing");
+    let to = on_stage(&w, place(359).0, place(359).1);
+    button(&mut w, to, false, Modifiers::NONE);
+    w.state_mut().finish_merging();
+    w.run_steps(3);
+    assert_eq!(w.state().project().drawings().count(), 1);
+    let done = shot(&mut w);
+    picture(&mut w, "stroke-done");
+    let (a, b) = (on_stage(&w, 0.0, 0.0), on_stage(&w, 1920.0, 1080.0));
+    let (mut painted, mut changed, mut most) = (0, 0, 0);
+    for y in a.y as u32 + 2..b.y as u32 - 2 {
+        for x in a.x as u32 + 2..b.x as u32 - 2 {
+            let (p, q) = (drawing.get_pixel(x, y).0, done.get_pixel(x, y).0);
+            let by = p[0].abs_diff(q[0]);
+            painted += i32::from(q[0] < 200);
+            changed += i32::from(by > 30);
+            most = most.max(by);
+        }
+    }
+    // A finished edge can be a third of a pixel off, which shows a little. A gap would change a pixel
+    // by 118, and a darker crossing would change a lot of them.
+    assert!(painted > 8000 && changed * 25 < painted && most < 80, "{changed} of {painted} painted pixels changed, by up to {most}");
+}

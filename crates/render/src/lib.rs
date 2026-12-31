@@ -243,15 +243,20 @@ impl Painter {
             if own_layer {
                 scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, Affine::IDENTITY, everything);
             }
-            let ready = self.ready.entry((p.drawing.id, p.tint.map(|c| c.0))).or_insert_with(|| {
-                // Even an empty one takes a little.
-                self.held += p.drawing.shapes().len() + 10;
-                shapes(&p.drawing, &self.palette, p.tint)
-            });
-            scene.append(ready, Some(at));
+            if p.live {
+                // Not kept, as it will be different next time.
+                scene.append(&shapes(&p.drawing, &self.palette, p.tint, Fill::NonZero), Some(at));
+            } else {
+                let ready = self.ready.entry((p.drawing.id, p.tint.map(|c| c.0))).or_insert_with(|| {
+                    // Even an empty one takes a little.
+                    self.held += p.drawing.shapes().len() + 10;
+                    shapes(&p.drawing, &self.palette, p.tint, Fill::EvenOdd)
+                });
+                scene.append(ready, Some(at));
+            }
             if let Some(cut) = &p.cut {
                 scene.push_layer(Fill::NonZero, BlendMode::new(Mix::Normal, Compose::DestOut), 1.0, Affine::IDENTITY, everything);
-                scene.fill(Fill::EvenOdd, at, peniko::Color::BLACK, None, &curves(cut));
+                scene.fill(Fill::NonZero, at, peniko::Color::BLACK, None, &curves(cut));
                 scene.pop_layer();
             }
             if own_layer {
@@ -302,7 +307,7 @@ impl Target {
     }
 }
 
-fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>) -> Scene {
+fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>, rule: Fill) -> Scene {
     let mut scene = Scene::new();
     for s in drawing.shapes() {
         let paint = color(tint.unwrap_or_else(|| color_of(palette, s.paint)));
@@ -312,7 +317,7 @@ fn shapes(drawing: &Drawing, palette: &[Swatch], tint: Option<Color>) -> Scene {
                 let line = Stroke::new(w.into()).with_caps(Cap::Round).with_join(Join::Round);
                 scene.stroke(&line, Affine::IDENTITY, paint, None, &path);
             }
-            None => scene.fill(Fill::EvenOdd, Affine::IDENTITY, paint, None, &path),
+            None => scene.fill(rule, Affine::IDENTITY, paint, None, &path),
         }
     }
     scene

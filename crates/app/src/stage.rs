@@ -45,8 +45,8 @@ pub struct Stage {
     /// The same for the timeline being edited, which can be inside a turned or scaled instance.
     within: Affine,
     gesture: Option<Gesture>,
-    /// What's being drawn: the command it will be, and its shapes to show until then.
-    live: Option<(Command, Arc<Drawing>)>,
+    /// What's being drawn, as it's shown until the button or pen is lifted.
+    live: Option<Arc<Drawing>>,
     /// Where a dragged corner has snapped to.
     snapped: Option<Vec2>,
     problem: Option<String>,
@@ -255,7 +255,7 @@ impl App {
         if self.playing.is_none() && !self.full_screen {
             self.onion(&mut picture);
         }
-        if let Some((_, drawing)) = &self.stage.live {
+        if let Some(drawing) = &self.stage.live {
             // On top of its own layer, under the ones above.
             let timeline = self.timeline();
             let n = timeline.layers.iter().position(|l| l.id == self.layer).unwrap_or(0);
@@ -263,12 +263,12 @@ impl App {
             let at = picture.drawings.iter().position(|p| on(p).is_some_and(|m| m < n)).unwrap_or(picture.drawings.len());
             // It gets the effects of the drawing it's going into.
             let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
-            picture.insert(at, vec![Placed::new(drawing.clone(), Affine::IDENTITY, self.layer)], joins);
+            picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), Affine::IDENTITY, self.layer) }], joins);
         }
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
             && let Some(now) = self.drawing_on(self.layer)
         {
-            let along = Arc::new(self.outline(samples, true).transformed(&self.drawing_from(self.layer)));
+            let along = Arc::new(self.sweep(samples, true).transformed(&self.drawing_from(self.layer)));
             for p in picture.drawings.iter_mut().filter(|p| p.drawing.id == now.id && p.tint.is_none()) {
                 p.cut = Some(along.clone());
             }
@@ -325,11 +325,20 @@ impl App {
         picture.insert(at, ghosts, false);
     }
 
-    fn outline(&self, samples: &[Sample], erase: bool) -> Path {
-        let zoom = self.stage_scale();
-        let size = self.setting(if erase { ERASER } else { BRUSH }) as f32;
+    /// The size of the brush or eraser, how much it smooths, and how close its edge has to be.
+    fn tip(&self, erase: bool) -> (f32, f32, f32) {
         let smooth = self.setting(SMOOTH) as f32 / 100.0;
-        brush::outline(samples, &Tip::round(size), 0.2 + smooth * smooth * 12.0, (0.35 / zoom).clamp(0.05, 0.35))
+        (self.setting(if erase { ERASER } else { BRUSH }) as f32, 0.2 + smooth * smooth * 12.0, (0.35 / self.stage_scale()).clamp(0.05, 0.35))
+    }
+    /// A finished stroke. Takes longer the longer the stroke is, so it's only for the end of one.
+    fn outline(&self, samples: &[Sample], erase: bool) -> Path {
+        let (size, smoothing, tolerance) = self.tip(erase);
+        brush::outline(samples, &Tip::round(size), smoothing, tolerance)
+    }
+    /// The same for a stroke that isn't finished, in pieces that overlap.
+    fn sweep(&self, samples: &[Sample], erase: bool) -> Path {
+        let (size, smoothing, tolerance) = self.tip(erase);
+        brush::sweep(samples, size, smoothing, tolerance)
     }
     /// Points on screen for each stage pixel.
     pub(crate) fn stage_scale(&self) -> f32 {
@@ -603,13 +612,13 @@ impl App {
                     }
                 }
                 if !*erase {
-                    let path = self.outline(samples, false);
-                    self.try_drawing(vec![Shape::fill(path, self.fill)]);
+                    let path = self.sweep(samples, false);
+                    self.stage.live = Some(Arc::new(Drawing::new(vec![Shape::fill(path, self.fill)])));
                 }
             }
             Gesture::Span { from } => {
                 let shapes = if from.distance(at) * scale < STILL { Vec::new() } else { self.span(*from, at, keys) };
-                self.try_drawing(shapes);
+                self.stage.live = Some(Arc::new(Drawing::new(shapes)));
             }
             Gesture::Box { .. } => {}
             Gesture::Move { from, start, .. } => {
@@ -691,13 +700,14 @@ impl App {
         }
     }
 
-    /// Shows new shapes on the current layer without merging them yet.
-    fn try_drawing(&mut self, shapes: Vec<Shape>) {
-        let drawing = Arc::new(Drawing::new(shapes.clone()));
+    /// Puts new shapes on the current layer.
+    fn draw(&mut self, shapes: Vec<Shape>, ctx: &egui::Context) {
+        if shapes.iter().all(|s| s.path.is_empty()) {
+            return;
+        }
         let into = self.drawing_from(self.layer);
         let shapes = if into == Affine::IDENTITY { shapes } else { shapes.iter().map(|s| s.transformed(&into)).collect() };
-        let command = Command::Draw { layer: self.layer, frame: self.frame(), hold: self.setting(HOLD), shapes };
-        self.stage.live = Some((command, drawing));
+        self.draw_later(Command::Draw { layer: self.layer, frame: self.frame(), hold: self.setting(HOLD), shapes }, ctx);
     }
     /// Says why if the current layer can't be drawn on here.
     fn may_draw(&mut self) -> bool {
@@ -740,11 +750,14 @@ impl App {
                     self.run(&Command::Erase { layer: self.layer, frame: self.frame(), along });
                 }
             }
-            Some(Gesture::Stroke { .. } | Gesture::Span { .. }) => {
-                if let Some((command, _)) = self.stage.live.take()
-                    && matches!(&command, Command::Draw { shapes, .. } if shapes.iter().any(|s| !s.path.is_empty()))
-                {
-                    self.draw_later(command, ctx);
+            Some(Gesture::Stroke { samples, erase: false }) => {
+                self.stage.live = None;
+                let path = self.outline(&samples, false);
+                self.draw(vec![Shape::fill(path, self.fill)], ctx);
+            }
+            Some(Gesture::Span { .. }) => {
+                if let Some(drawing) = self.stage.live.take() {
+                    self.draw(drawing.shapes().to_vec(), ctx);
                 }
             }
             Some(Gesture::Box { from, or }) => {

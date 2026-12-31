@@ -268,9 +268,8 @@ Fixed so far:
 - **Dropped files** land where the mouse is.
 - **Shared projects.** Sounds and videos are found again when a project's folder moves to another computer, as long as they moved with it.
 - **Crashes are written down.** Help > Show Log File finds a text file that a tester can send back.
+- **Long strokes.** A stroke fell further behind the pointer the longer it went on, because its finished outline was worked out again after every movement. It's now shown in simple pieces until the pen is lifted. On the Mac, each movement took 32 milliseconds after 20 seconds of drawing, and now takes under 2.
 - **Long films.** Tried with two hours cut into 1,800 and 3,600 clips on the Mac. Moving everything after a cut took 4.4 seconds and now takes under 3 milliseconds. Big projects no longer lose clips to the Mac's limit on open files, and Fit Timeline shows the whole film.
-
-**Found while testing, for later:** drawing one stroke for more than a few seconds slows it down until it lags behind the pointer. It happens with a mouse and a tablet.
 
 **Still to do for long films:** closing gaps, and memory. Each undo step keeps a copy of the whole layer it changed, about 0.4 MB with 1,800 clips on it, and exporting holds on to more with every clip it passes.
 
@@ -303,10 +302,21 @@ Cut in this order: post-processing effects, voice recording, inserting, the pain
 **Not yet placed in that order:**
 
 - Pixel brushes, pixel animation and basic image editing
+- Importing brushes made for other programs: `.abr` (Photoshop), and others such as `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita). Most of these are pixel brushes, so those have to come first
+- Importing timelines from other video editors: `.xml` (Premiere Pro, DaVinci Resolve, Final Cut Pro), and others such as `.fcpxml`, `.edl` and `.otio`
 - Chroma key and a full post-processing system
 - Particles
 - Premade effect generators
+- Automatic line boil, so a held drawing keeps the slight wobble of one that's redrawn every few frames
+- Drop shadow and inner shade effects
+- Line styles that people can customize
 - Community assets, effects, brushes and plugins
+- A better onion skin, with help for in-betweens. Ideas to take from Callipeg:
+  - Placing the onion skin pictures between two drawings, as a guide to draw over. One point on each sets where it goes, and two also set its size and angle
+  - Following an arc, and snapping the spacing to halves, thirds or quarters
+  - Moving a drawing in the onion skin without moving the real one, and choosing the onion skin's colors and strength
+- Showing whether playback is running in real time or falling behind
+- Icons for the tools and buttons, which only have names now, and for the app itself
 - Rearrangeable panels and appearance settings
 - A "collect everything" option for sharing projects
 - Matching the project's frame rate to a track's tempo (BPM), so every beat lands on a whole frame. At 24 fps a 175 BPM beat lasts 8.23 frames; at 23⅓ fps it lasts exactly 8
