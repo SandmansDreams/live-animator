@@ -351,3 +351,40 @@ fn a_layer_can_be_blended_and_drawn_on_like_that() {
     push(&mut w, "Screen");
     assert_eq!(w.state().project().main.layer(layer).unwrap().blend, Blend::Screen);
 }
+
+#[test]
+fn a_shadow_a_glow_and_a_bevel_from_the_panel() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    draw_square(&mut w, 0.0, 0.0);
+    push(&mut w, "Cel on Layer 1, frame 1, 1 long");
+    let id = w.state().selection[0];
+    let looks = |w: &Window| now(w).groups.iter().map(|g| g.look).collect::<Vec<_>>();
+    add(&mut w, "Drop Shadow");
+    scroll_properties(&mut w, 400.0);
+    enter(&mut w, "Distance", "60");
+    assert!(matches!(looks(&w)[..], [Look::Shadow { by, .. }] if (by.length() - 60.0).abs() < 0.01), "{:?}", looks(&w));
+    picture(&mut w, "drop shadow");
+    push(&mut w, "Reset Distance");
+    assert!(matches!(looks(&w)[..], [Look::Shadow { by, .. }] if (by.length() - 12.0).abs() < 0.01));
+    w.get_by_label("Drop Shadow options").scroll_to_me();
+    w.run_steps(5);
+    push(&mut w, "Drop Shadow options");
+    choose(&mut w, "Remove");
+    add(&mut w, "Bevel");
+    assert!(w.query_by_label("Light").is_some() && w.query_by_label("Shade").is_some());
+    picture(&mut w, "bevel");
+    w.get_by_label("Bevel options").scroll_to_me();
+    w.run_steps(5);
+    push(&mut w, "Bevel options");
+    choose(&mut w, "Remove");
+    add(&mut w, "Colored Glow");
+    picture(&mut w, "colored glow");
+    assert_eq!(w.state().project().effects(Target::Item(id)).unwrap().len(), 1);
+    // The finished film has no edges.
+    w.get_by_label("Everything").scroll_to_me();
+    w.run_steps(5);
+    push(&mut w, "Everything");
+    push(&mut w, "Add Effect");
+    assert!(w.query_by_label("Drop Shadow").is_none() && w.query_by_label("Vignette").is_some());
+}

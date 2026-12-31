@@ -64,6 +64,11 @@ impl View {
     }
 }
 
+/// The most pixels a group with effects gets, with what comes in from around the picture. On the
+/// stage, zooming in on a wide blur would otherwise need gigabytes for things far out of view.
+const MOST_PIXELS: f32 = 40e6;
+const MOST_ZOOMED: f32 = 16e6;
+
 /// The largest image Vello can draw.
 const LARGEST: u32 = 8192;
 
@@ -102,6 +107,11 @@ impl Painter {
         let options = RendererOptions { antialiasing_support: AaSupport::area_only(), ..RendererOptions::default() };
         let renderer = Renderer::new(device, options).map_err(|e| e.to_string())?;
         Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device), sheets: pixels::Sheets::new(device), effects: Effects::new(device) })
+    }
+
+    /// How much graphics memory effects are holding on to, in bytes.
+    pub fn effect_memory(&self) -> u64 {
+        self.effects.bytes()
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Picture, view: &View, find: Find) -> Result<(), String> {
@@ -241,7 +251,11 @@ impl Painter {
         let wanted: u32 = looks.iter().map(|g| reach(&g.look, scale)).sum();
         // In steps, so that a blur that changes doesn't need new textures all the time.
         let room = (LARGEST.min(on.gpu.device.limits().max_texture_dimension_2d)).saturating_sub(on.size.0.max(on.size.1)) / 2;
-        let edge = wanted.next_multiple_of(64).min(room);
+        let (w, h) = (on.size.0 as f32, on.size.1 as f32);
+        let most = if on.zoomed { MOST_ZOOMED } else { MOST_PIXELS };
+        // The border that makes it exactly that many: (w + 2 edge) (h + 2 edge) = most.
+        let fits = (((w - h).powi(2) + 4.0 * most).sqrt() - w - h).max(0.0) / 4.0;
+        let edge = wanted.next_multiple_of(64).min(room).min(fits as u32);
         let shift = geom::Affine::translate(edge as f32, edge as f32);
         let inner = Canvas { to_pixels: shift.mul(&on.to_pixels), size: (on.size.0 + edge * 2, on.size.1 + edge * 2), ..*on };
         let mut own = Scene::new();

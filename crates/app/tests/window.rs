@@ -224,6 +224,26 @@ fn work_left_by_a_crash_is_offered_back() {
     assert_eq!(engine::file::open(&path).unwrap(), *lost);
 }
 
+/// An app that was only just force quit can still hold its work when the next one starts.
+#[test]
+fn work_that_turns_up_late_is_offered_too_but_never_over_unsaved_work() {
+    let dir = folder();
+    let folders = Folders::inside(dir.path());
+    let mut lost = window(&dir, "dark");
+    key(&mut lost, Modifiers::NONE, Key::N);
+    let mut w = window(&dir, "dark");
+    assert!(w.query_by_label("Live Animator didn't close properly").is_none(), "the other one is still open");
+    drop(lost);
+    key(&mut w, Modifiers::NONE, Key::N);
+    std::thread::sleep(engine::recovery::QUIET + std::time::Duration::from_secs(3));
+    w.run_steps(3);
+    assert!(w.query_by_label("Live Animator didn't close properly").is_none(), "recovering would replace what's unsaved");
+    assert!(w.state_mut().save_to(&dir.path().join("Mine.live")));
+    w.run_steps(3);
+    w.get_by_label("Live Animator didn't close properly");
+    assert_eq!(engine::recovery::find(&folders.recovery).len(), 1, "only the other one's");
+}
+
 #[test]
 fn unsaved_work_is_never_closed_without_asking() {
     let dir = folder();

@@ -379,6 +379,16 @@ impl App {
         if shown.on_hover_text(format!("{hint} this layer, picture and sound")).clicked() {
             self.run(&Command::HideLayer { layer: layer.id, hidden: !layer.hidden });
         }
+        let lock = eye.translate(vec2(-22.0, 0.0));
+        let pad = ui.interact(lock, id.with("lock"), Sense::click());
+        let hint = if layer.locked { "Unlock" } else { "Lock" };
+        pad.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{hint} {}", layer.name)));
+        let color = if layer.locked { c.accent } else if pad.hovered() { c.text } else { c.faint_text };
+        ui.painter().text(lock.center(), Align2::CENTER_CENTER, if layer.locked { icons::LOCKED } else { icons::UNLOCKED }, icon_font(14.0), color);
+        let about = if layer.locked { "Unlock this layer" } else { "Lock this layer, so nothing on it can be changed by accident" };
+        if pad.on_hover_text(about).clicked() {
+            self.lock_layer(layer.id);
+        }
 
         // What's masked is set in under its mask, with a line down the side.
         let inset = if layer.masking == Masking::Masked { 14.0 } else { 0.0 };
@@ -387,7 +397,7 @@ impl App {
         }
         let kind = icons::layer(self.project(), layer);
         ui.painter().text(rect.left_center() + vec2(8.0 + inset, 0.0), Align2::LEFT_CENTER, kind, icon_font(15.0), c.faint_text);
-        let text = Rect::from_min_max(pos2(rect.left() + 29.0 + inset, rect.top()), pos2(eye.left(), rect.bottom()));
+        let text = Rect::from_min_max(pos2(rect.left() + 29.0 + inset, rect.top()), pos2(lock.left(), rect.bottom()));
         if self.is_renaming(layer.id) {
             return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)));
         }
@@ -413,6 +423,11 @@ impl App {
         r.context_menu(|ui| {
             if crate::parts::menu_item(ui, icons::of(Action::Rename), "Rename", true).clicked() {
                 self.renaming = Some((layer.id, layer.name.clone()));
+                ui.close();
+            }
+            let mut locked = layer.locked;
+            if ui.checkbox(&mut locked, "Locked").on_hover_text(crate::help::about(Action::LockLayer)).clicked() {
+                self.lock_layer(layer.id);
                 ui.close();
             }
             let mut guide = layer.guide;
@@ -829,7 +844,7 @@ impl App {
                 self.selection.clone_from(before);
                 let before: HashSet<Id> = before.iter().copied().collect();
                 for (n, l) in timeline.layers.iter().enumerate() {
-                    if m.top(n) > area.bottom() || m.top(n + 1) < area.top() {
+                    if l.locked || m.top(n) > area.bottom() || m.top(n + 1) < area.top() {
                         continue;
                     }
                     let inside = l.items.iter().filter(|i| m.at(i.start) < area.right() && m.at(i.end()) > area.left());

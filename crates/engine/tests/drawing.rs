@@ -176,6 +176,38 @@ fn locked_swatches_change_everything_tied_to_them() {
     assert_eq!(paint(&e), Paint::Color(Color([9, 9, 9, 255])));
 }
 
+#[test]
+fn a_color_can_be_tied_to_a_swatch_everywhere() {
+    let mut e = Editor::new(Project::new(Rate::whole(24).unwrap(), (1920, 1080)));
+    let layer = e.project().main.layers[0].id;
+    let green = Paint::Color(Color([0, 200, 0, 255]));
+    let line = Shape::line(geom::Path::line(v(0.0, 90.0), v(50.0, 90.0)), green.clone(), 3.0);
+    e.run(&Command::Draw { layer, frame: 0, hold: 1, shapes: vec![rect(0.0, 0.0, 9.0, 9.0, green.clone()), rect(20.0, 0.0, 9.0, 9.0, RED), line] }).unwrap();
+    // Inside a scene that's used twice, too.
+    let first = e.project().main.layers[0].items[0].id;
+    e.run(&Command::MakeScene(vec![first])).unwrap();
+    let scene = e.project().scenes[0].id;
+    e.run(&Command::PlaceScene { scene, layer, frame: 40, at: Vec2::ZERO }).unwrap();
+    e.run(&Command::Draw { layer, frame: 30, hold: 1, shapes: vec![rect(0.0, 0.0, 9.0, 9.0, green.clone())] }).unwrap();
+    assert_eq!(palette::count(e.project(), &[green.clone()]), 3);
+    assert_eq!(palette::count(e.project(), &[green.clone(), RED]), 4);
+
+    let s = Swatch::new("Leaf", Color([0, 200, 0, 255]));
+    let before = e.project().clone();
+    e.run(&Command::TieColor { color: s.color, to: s.clone() }).unwrap();
+    let tied = Paint::Swatch(s.id);
+    assert_eq!((palette::count(e.project(), &[green.clone()]), palette::count(e.project(), &[tied.clone()]), palette::count(e.project(), &[RED])), (0, 3, 1));
+    assert!(e.project().palette.iter().any(|p| p.id == s.id && p.locked));
+    assert!(e.run(&Command::TieColor { color: s.color, to: s.clone() }).is_err(), "there's nothing left to tie");
+    // More of the same color can go to the same swatch later.
+    e.run(&Command::Draw { layer, frame: 31, hold: 1, shapes: vec![rect(0.0, 0.0, 9.0, 9.0, green)] }).unwrap();
+    e.run(&Command::TieColor { color: s.color, to: s.clone() }).unwrap();
+    assert_eq!(palette::count(e.project(), &[tied]), 4);
+    assert_eq!(e.project().palette.iter().filter(|p| p.id == s.id).count(), 1);
+    (0..3).for_each(|_| assert!(e.undo()));
+    assert_eq!(*e.project(), before);
+}
+
 /// A messy drawing session. Nothing may crash, and what's drawn must be what shows.
 #[test]
 fn a_long_messy_drawing_stays_right() {

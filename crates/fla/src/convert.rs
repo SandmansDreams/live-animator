@@ -6,15 +6,18 @@
 
 use crate::files::{self, Files};
 use crate::moves::{self, Sample};
-use crate::{Notes, art, masks};
+use crate::{Notes, art, filters, masks};
 use anicraft_doc as ani;
 use ani::{ElementKind, LayerKind, LoopMode, SymbolId, SymbolKind};
-use engine::effects::Dial;
 use engine::{Blend, Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Masking, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
 use geom::{Affine, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+
+/// Dynamic text has a margin of this many pixels all around it. AniCraft's readers give one to other
+/// text too, but there, Flash puts the letters right in the corner.
+const MARGIN: f32 = 2.0;
 
 /// A layer that would need more than this many gets a scene of its own instead.
 const MOST_LAYERS: usize = 16;
@@ -48,11 +51,11 @@ pub fn project(doc: &ani::Document, lines: &[(Arc<anicraft_geom::Path>, ani::Pai
     let mut scenes: Vec<Arc<Scene>> = Vec::new();
     for s in &doc.library {
         let id = m.symbols[&s.id].scene;
-        scenes.push(Arc::new(Scene { id, name: s.name.clone(), timeline: Arc::new(m.timeline(&s.timeline)) }));
+        scenes.push(Arc::new(Scene { id, name: s.name.clone(), timeline: Arc::new(m.timeline(&s.timeline, false)) }));
     }
     let mut main = Vec::new();
     for s in &doc.scenes {
-        main.push((s.name.clone(), m.timeline(&s.timeline)));
+        main.push((s.name.clone(), m.timeline(&s.timeline, true)));
     }
     scenes.append(&mut m.extra);
     let whole: HashMap<Id, Arc<Scene>> = scenes.iter().map(|s| (s.id, s.clone())).collect();
@@ -188,7 +191,8 @@ struct Piece {
     tone: Tone,
     pivot: Vec2,
     time: Time,
-    filters: Vec<ani::FilterEntry>,
+    /// What its filters do.
+    looks: Vec<Effect>,
     blend: Blend,
     kind: Kind,
 }
@@ -233,6 +237,8 @@ struct Open {
     start: i64,
     end: i64,
     samples: Vec<Sample>,
+    /// What its filters do at each of those.
+    looks: Vec<Vec<Effect>>,
 }
 
 /// One of the layers that a layer turns into.
@@ -281,7 +287,7 @@ impl Maker<'_> {
         files.media
     }
 
-    fn timeline(&mut self, tl: &ani::Timeline) -> Timeline {
+    fn timeline(&mut self, tl: &ani::Timeline, main: bool) -> Timeline {
         let frames = i64::from(tl.frame_count());
         let mut layers: Vec<Layer> = Vec::new();
         for (n, l) in tl.layers.iter().enumerate() {
@@ -294,31 +300,33 @@ impl Maker<'_> {
                 LayerKind::Normal | LayerKind::Mask | LayerKind::Guide | LayerKind::Armature => {}
             }
             let guide = l.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide);
-            let hidden = !l.visible || tl.hidden_by_folder(n);
+            // Hiding a layer inside a symbol only hides it while working on that symbol. Flash still
+            // shows it wherever the symbol is used, and in the SWF.
+            let hidden = main && (!l.visible || tl.hidden_by_folder(n));
+            if hidden && l.kind != LayerKind::Guide {
+                self.notes.count("hidden layers (still hidden, but Flash would put them in a SWF)");
+            }
             let masking = match l.parent.and_then(|p| tl.layer(p)).map(|p| p.kind) {
                 _ if l.kind == LayerKind::Mask => Masking::Mask,
                 Some(LayerKind::Mask) => Masking::Masked,
                 _ => Masking::None,
             };
             let is_guide = l.kind == LayerKind::Guide;
-            let mut effects = Vec::new();
+            let mut effects = filters::effects(&l.effects.filters, &mut self.notes);
             let still = Sample { at: 0, m: Affine::IDENTITY, alpha: 1.0, tone: art::tone(&l.effects.color.transform()), key: true, held: true };
             effects.extend(moves::tone(&[still], self.rate));
             let solid = tl.layer_opacity(n) * l.effects.color.transform().opacity();
             if solid < 0.996 {
-                effects.push(with(What::Opacity, &[("amount", solid * 100.0)]));
-            }
-            if !l.effects.filters.is_empty() {
-                self.notes.count("effects on whole layers (left out)");
+                effects.push(filters::with(What::Opacity, &[("amount", solid * 100.0)]));
             }
             for (k, mut layer) in self.layer(l, guide).into_iter().enumerate() {
                 layer.name = if k == 0 { l.name.clone() } else { format!("{} ({})", l.name, k + 1) };
-                (layer.hidden, layer.guide, layer.masking, layer.effects) = (hidden, is_guide, masking, effects.clone());
+                (layer.hidden, layer.locked, layer.guide, layer.masking, layer.effects) = (hidden, l.locked, is_guide, masking, effects.clone());
                 layers.push(layer);
             }
             for items in self.heard(l, frames) {
                 let masking = if masking == Masking::Masked { masking } else { Masking::None };
-                layers.push(Layer { hidden: !l.visible, guide: is_guide, masking, items, ..Layer::new(format!("{} sound", l.name)) });
+                layers.push(Layer { hidden: main && !l.visible, locked: l.locked, guide: is_guide, masking, items, ..Layer::new(format!("{} sound", l.name)) });
             }
         }
         // Empty frames at the end count too: a scene that loops has to wait for them.
@@ -370,6 +378,11 @@ impl Maker<'_> {
                     }
                 },
                 ElementKind::Text(t) => {
+                    let mut e = (**e).clone();
+                    if t.field.is_none() {
+                        e.transform = e.transform.mul(&anicraft_geom::Affine::translate(-MARGIN, -MARGIN));
+                    }
+                    let e = &Arc::new(e);
                     let key = Arc::as_ptr(t) as usize;
                     let (_, title) = self.titles.entry(key).or_insert_with(|| (t.clone(), art::title(t)));
                     match title.clone() {
@@ -441,7 +454,8 @@ impl Maker<'_> {
     #[allow(clippy::too_many_arguments)]
     fn piece(&mut self, e: &ani::Element, same: Same, m: Affine, pivot: Vec2, time: Time, filters: &[ani::FilterEntry], kind: Kind) -> Thing {
         let m = if m.is_finite() { m } else { Affine::IDENTITY };
-        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), tone: art::tone(&e.color.transform()), pivot, time, filters: filters.iter().filter(|f| f.enabled).cloned().collect(), blend: Blend::Normal, kind }))
+        let looks = filters::effects(filters, &mut self.notes);
+        Thing::Piece(Box::new(Piece { same, m, alpha: e.color.transform().opacity(), tone: art::tone(&e.color.transform()), pivot, time, looks, blend: Blend::Normal, kind }))
     }
 
     /// The scene that an instance of a symbol shows, and what part of it.
@@ -571,30 +585,34 @@ impl Maker<'_> {
             Thing::Piece(p) => p,
         };
         let same = |o: &Open| {
-            o.end == span.start && o.piece.same == first.same && o.piece.filters == first.filters && o.piece.blend == first.blend && o.piece.time.goes_on(&first.time, span.start - o.start)
+            o.end == span.start && o.piece.same == first.same && filters::go_on(&o.piece.looks, &first.looks) && o.piece.blend == first.blend && o.piece.time.goes_on(&first.time, span.start - o.start)
         };
         if !slot.open.as_ref().is_some_and(same) {
             self.close(slot);
         }
-        let open = slot.open.get_or_insert_with(|| Open { piece: (**first).clone(), start: span.start, end: span.start, samples: Vec::new() });
+        let open = slot.open.get_or_insert_with(|| Open { piece: (**first).clone(), start: span.start, end: span.start, samples: Vec::new(), looks: Vec::new() });
         let from = span.start - open.start;
         // The place that a tween was heading for is where this starts.
         open.samples.retain(|s| s.at < from);
+        open.looks.truncate(open.samples.len());
+        let looks = |t: &Thing| if let Thing::Piece(p) = t { p.looks.clone() } else { Vec::new() };
         let place = |t: &Thing| if let Thing::Piece(p) = t { (p.m, p.alpha, p.tone) } else { (Affine::IDENTITY, 1.0, Tone::SAME) };
         for (n, t) in steps.iter().enumerate() {
             let (m, alpha, tone) = place(t);
             open.samples.push(Sample { at: from + n as i64, m, alpha, tone, key: n == 0, held: steps.len() == 1 });
+            open.looks.push(looks(t));
         }
         if let Some(t) = end {
             let (m, alpha, tone) = place(t);
             open.samples.push(Sample { at: from + span.len, m, alpha, tone, key: true, held: true });
+            open.looks.push(looks(t));
         }
         open.end = span.start + span.len;
     }
 
     /// Finishes the item that was still going.
     fn close(&mut self, slot: &mut Slot) {
-        let Some(Open { piece, start, end, samples }) = slot.open.take() else { return };
+        let Some(Open { piece, start, end, samples, looks }) = slot.open.take() else { return };
         let motion = moves::motion(&samples, piece.pivot, self.rate);
         let mut item = Item::new(self.rate.frames(start), self.rate.frames(end - start), piece.kind);
         match &mut item.kind {
@@ -603,24 +621,10 @@ impl Maker<'_> {
             Kind::Clip(c) => c.part = Part::Picture(motion),
             Kind::Cel(_) | Kind::Group(_) => {}
         }
-        item.effects = self.filters(&piece.filters);
+        item.effects = moves::filters(&samples, looks, self.rate);
         item.effects.extend(moves::tone(&samples, self.rate));
         item.effects.extend(moves::opacity(&samples, self.rate));
         slot.items.push((piece.blend, item));
-    }
-
-    fn filters(&mut self, filters: &[ani::FilterEntry]) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        for f in filters {
-            match &f.filter {
-                ani::Filter::Blur { blur_x, blur_y, .. } => effects.push(with(What::Blur, &[("size", (blur_x + blur_y) / 2.0)])),
-                ani::Filter::AdjustColor { brightness, contrast, saturation, hue } => {
-                    effects.push(with(What::Color, &[("brightness", *brightness), ("contrast", *contrast), ("saturation", *saturation), ("hue", *hue)]));
-                }
-                _ => self.notes.count("shadows, glows and bevels (left out)"),
-            }
-        }
-        effects
     }
 
     // ----- drawings -------------------------------------------------------------------------------
@@ -740,12 +744,6 @@ impl Time {
             && self.looping == next.looping
             && (self.len <= 1 || (self.free && next.free) || if self.looping { by_then % self.len == next.offset } else { by_then.min(self.len - 1) == next.offset })
     }
-}
-
-fn with(what: What, dials: &[(&str, f32)]) -> Effect {
-    let mut e = Effect::new(what);
-    e.dials = dials.iter().map(|(key, v)| ((*key).to_owned(), Dial::Still(*v))).collect();
-    e
 }
 
 /// How the first shapes were moved to get the second, if that's all that happened.

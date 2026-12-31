@@ -177,6 +177,9 @@ fn every_older_version_still_opens() {
     assert_eq!((p.main.layers[0].guide, p.main.layers[1].items[1].name.as_str()), (true, "Walk"));
     let keys = &p.main.layers[1].items[0].motion().unwrap().keys;
     assert!(keys.len() == 2 && keys.iter().all(|k| k.bend.is_none()));
+    // From before shadows.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-14.live"))).unwrap();
+    assert!(p.main.layers.iter().any(|l| l.blend == engine::Blend::Multiply) && p.main.layers.iter().any(|l| l.effects.iter().any(|e| e.what == engine::What::Opacity)));
     // From before blend modes.
     let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-13.live"))).unwrap();
     let pixels = p.drawings().next().unwrap().pixels().unwrap();
@@ -291,6 +294,41 @@ fn a_force_quit_loses_almost_nothing() {
         println!("made {made} edits, got back {kept}, lost {lost:.2} s");
         assert!(lost < 2.0);
     }
+}
+
+/// An app that was force quit while the graphics driver was stuck never quite goes away, and keeps its
+/// lock. A stopped one looks just like that from outside.
+#[cfg(unix)]
+#[test]
+fn work_is_offered_even_if_the_app_that_had_it_is_stuck() {
+    let dir = folder();
+    let mut child = Process::new(std::env::current_exe().unwrap())
+        .args(["child_edits_until_killed", "--exact", "--nocapture"])
+        .env("LIVE_ANIMATOR_KILL_TEST", &dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait("the first autosave", || std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with("-wal")));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(recovery::find(&dir).is_empty(), "it's still being worked on");
+    assert!(Process::new("kill").args(["-STOP", &child.id().to_string()]).status().unwrap().success());
+    assert!(recovery::find(&dir).is_empty(), "it hasn't been quiet for long enough to tell");
+    std::thread::sleep(recovery::QUIET + Duration::from_millis(500));
+    let found = recovery::find(&dir);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name(), "My Cartoon");
+    assert!(!found[0].open().unwrap().main.layers[0].items.is_empty());
+    assert_eq!(recovery::find(&dir).len(), 1, "it should be offered once, however often it's looked for");
+    found[0].clone().discard();
+    assert_eq!(files(&dir), 0);
+    // If it does wake up, it makes a new file for its work.
+    assert!(Process::new("kill").args(["-CONT", &child.id().to_string()]).status().unwrap().success());
+    std::thread::sleep(Duration::from_secs(4));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(recovery::find(&dir).len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

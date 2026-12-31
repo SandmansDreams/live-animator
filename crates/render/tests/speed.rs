@@ -31,7 +31,7 @@ fn effects_on_a_1080p_video() {
     let mut gpu = Gpu::new();
     let frames: Vec<_> = (0..8).map(video).collect();
     let color = Look::Color { brightness: 0.1, contrast: 0.2, saturation: 0.3, warmth: 0.1, hue: 10.0 };
-    let blur = Look::Blur { size: 20.0, edges: true };
+    let blur = Look::Blur { size: geom::Vec2::new(20.0, 20.0), edges: true };
     let glow = Look::Glow { size: 40.0, strength: 0.8, least: 0.5 };
     let grain = Look::Grain { strength: 0.25, size: 2.0, seed: 1 };
     let vignette = Look::Vignette { strength: 0.6, size: 0.4, softness: 0.6 };
@@ -41,7 +41,7 @@ fn effects_on_a_1080p_video() {
         ("opacity", 1, vec![(0, 1, fade)]),
         ("color", 1, vec![(0, 1, color)]),
         ("blur 20", 1, vec![(0, 1, blur)]),
-        ("blur 500", 1, vec![(0, 1, Look::Blur { size: 500.0, edges: true })]),
+        ("blur 500", 1, vec![(0, 1, Look::Blur { size: geom::Vec2::new(500.0, 500.0), edges: true })]),
         ("glow", 1, vec![(0, 1, glow)]),
         ("grain", 1, vec![(0, 1, grain)]),
         ("vignette", 1, vec![(0, 1, vignette)]),
@@ -72,6 +72,31 @@ fn effects_on_a_1080p_video() {
         worst = worst.max(times[56]);
     }
     assert!(worst < 1000.0 / 30.0, "the slowest one can't keep up with 30 frames a second");
+}
+
+/// On a window the size of a laptop's screen, with the sizes that once stopped the whole computer.
+#[test]
+#[ignore = "measures speed"]
+fn dragging_a_wide_glow_on_a_big_window() {
+    let mut gpu = Gpu::new();
+    let window = (2600, 1500);
+    for zoom in [1.2, 4.0] {
+        let (mut most, mut slowest) = (0, 0.0f64);
+        for n in 0..=100 {
+            let much = n as f32 * 5.0;
+            let shape = Shape::fill(geom::Path::ellipse(960.0, 540.0, 200.0, 300.0), Paint::Color(Color([240, 200, 90, 255])));
+            let looks = [Look::Glow { size: 34.0, strength: 3.0, least: 0.0 }, Look::Glow { size: much, strength: 0.9, least: 0.5 }, Look::Blur { size: geom::Vec2::new(446.0, 446.0), edges: true }];
+            let groups = looks.into_iter().map(|look| Group { from: 0, to: 1, look, background: false }).collect();
+            let drawings = vec![Placed::new(Arc::new(Drawing::new(vec![shape])), geom::Affine::IDENTITY, Id(1))];
+            let picture = Picture { stage: SIZE, background: Color::WHITE, palette: Arc::default(), drawings, groups };
+            let t = Instant::now();
+            gpu.finish(&picture, &View { size: window, to_pixels: geom::Affine::scale(zoom, zoom), around: Some(Color([0, 0, 0, 255])) }, None);
+            slowest = slowest.max(if n < 3 { 0.0 } else { t.elapsed().as_secs_f64() * 1000.0 });
+            most = most.max(gpu.effect_memory() >> 20);
+        }
+        println!("zoomed to {zoom}: at most {most} MB, and {slowest:.0} ms for the slowest");
+        assert!(most < 1500, "{most} MB");
+    }
 }
 
 #[test]

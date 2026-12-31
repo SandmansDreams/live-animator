@@ -153,7 +153,7 @@ impl App {
 
     /// The current layer's drawing, if its points can be got at.
     fn pointed(&self) -> Option<Arc<Drawing>> {
-        let shows = self.timeline().layer(self.layer).is_some_and(|l| !l.hidden) && !self.moves_whole(self.layer);
+        let shows = self.timeline().layer(self.layer).is_some_and(|l| l.in_reach()) && !self.moves_whole(self.layer);
         self.drawing_on(self.layer).filter(|_| shows)
     }
 

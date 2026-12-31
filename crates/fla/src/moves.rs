@@ -1,5 +1,6 @@
 //! Turns where something is on every frame into as few keyframes as say the same.
 
+use crate::filters::{go_on, value};
 use engine::effects::{Dial, Mark};
 use engine::{Ease, Effect, Key, Motion, Place, Rate, Tick, Tone, What};
 use geom::{Affine, Vec2, lerp};
@@ -164,6 +165,36 @@ pub fn tone(samples: &[Sample], rate: Rate) -> Option<Effect> {
     )
 }
 
+/// The effects that filters turned into, with keyframes for whatever changes. There's a list of them
+/// for each sample.
+pub fn filters(samples: &[Sample], mut looks: Vec<Vec<Effect>>, rate: Rate) -> Vec<Effect> {
+    // One that comes in during a tween isn't there yet at the start of it, or not any more at the end.
+    let Some(all) = looks.iter().max_by_key(|l| l.len()).cloned() else { return Vec::new() };
+    let whole: Vec<usize> = (0..looks.len()).filter(|n| go_on(&looks[*n], &all)).collect();
+    for n in 0..looks.len() {
+        if let Some(near) = whole.iter().min_by_key(|k| k.abs_diff(n)).filter(|k| **k != n) {
+            looks[n] = looks[*near].clone();
+        }
+    }
+    let mut effects = Vec::new();
+    for (n, first) in all.iter().enumerate() {
+        let mut effect = Effect::new(first.what);
+        for knob in first.what.about().knobs {
+            let set: Vec<Option<f32>> = looks.iter().map(|l| l[n].dials.contains_key(knob.key).then(|| value(&l[n], knob.key))).collect();
+            // Where it isn't said, it's what it was before, or else what it's about to be.
+            let Some(mut now) = set.iter().flatten().next().copied() else { continue };
+            let follow = |v: &Option<f32>| {
+                now = v.unwrap_or(now);
+                now
+            };
+            let values: Vec<f32> = set.iter().map(follow).collect();
+            effect.dials.insert(knob.key.into(), dial(samples, &keys(samples, &values), rate, |n| values[n]));
+        }
+        effects.push(effect);
+    }
+    effects
+}
+
 /// One of an effect's values at the keyframes, or just the one if it never changes.
 fn dial(samples: &[Sample], keys: &[(usize, Ease)], rate: Rate, value: impl Fn(usize) -> f32) -> Dial {
     let marks: Vec<Mark> = keys.iter().map(|(n, ease)| Mark { at: rate.frames(samples[*n].at), value: value(*n), ease: *ease }).collect();
@@ -221,5 +252,23 @@ mod tests {
         let m = motion(&[hold(0, 5.0), hold(3, 80.0), hold(9, 80.0), hold(12, 5.0)], Vec2::ZERO, rate());
         assert_eq!(m.keys.iter().map(|k| (rate().frame_at(k.at), k.place.at.x)).collect::<Vec<_>>(), [(0, 5.0), (3, 80.0), (12, 5.0)]);
         assert!((m.matrix_at(rate().frames(2)).apply(Vec2::ZERO).x - 5.0).abs() < 1e-3, "it should wait, then jump");
+    }
+
+    #[test]
+    fn a_filter_that_changes_gets_keyframes() {
+        use crate::filters::with;
+        let all = samples(10, |_| Affine::IDENTITY);
+        let blur = |size: f32, wide: Option<f32>| {
+            let mut e = with(What::Blur, &[("size", size)]);
+            e.dials.extend(wide.map(|w| ("wide".to_owned(), Dial::Still(w))));
+            e
+        };
+        // It isn't there on the first frame, and isn't blurred any more on the last one.
+        let mut looks: Vec<Vec<Effect>> = (0..=10).map(|n| vec![blur(100.0 - n as f32 * 10.0, (n < 10).then_some(20.0))]).collect();
+        looks[0].clear();
+        let [e] = filters(&all, looks, rate()).try_into().unwrap();
+        assert_eq!(e.dials["wide"], Dial::Still(20.0));
+        assert!((e.get("size", rate().frames(5)) - 50.0).abs() < 0.1 && e.get("size", rate().frames(10)) == 0.0);
+        assert!(e.marks("size").len() <= 3, "{:?}", e.marks("size"));
     }
 }

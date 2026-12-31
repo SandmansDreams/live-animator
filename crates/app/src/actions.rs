@@ -30,6 +30,8 @@ pub enum Action {
     Rename,
     MakeScene,
     LinesToFills,
+    SelectColor,
+    TieColor,
     OpenScene,
     LeaveScene,
     Tween,
@@ -64,6 +66,7 @@ pub enum Action {
     NewMask,
     DeleteLayer,
     HideLayer,
+    LockLayer,
     GuideLayer,
     MaskLayer,
     MaskedLayer,
@@ -135,6 +138,8 @@ pub const ALL: &[Entry] = &[
     entry(Action::SelectAll, "Edit", "Select All", &[cmd(Key::A)], false),
     entry(Action::Group, "Edit", "Group", &[cmd(Key::G)], true),
     entry(Action::Ungroup, "Edit", "Ungroup", &[cmd_shift(Key::G)], false),
+    entry(Action::SelectColor, "Edit", "Select Same Color", &[], true),
+    entry(Action::TieColor, "Edit", "Tie Color to Swatch", &[], false),
     entry(Action::LinesToFills, "Edit", "Convert Lines to Fills", &[], false),
     entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
@@ -179,6 +184,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::NewGuide, "Timeline", "New Guide Layer", &[cmd_shift(Key::L)], false),
     entry(Action::NewMask, "Timeline", "New Mask Layer", &[], false),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
+    entry(Action::LockLayer, "Timeline", "Lock Layer", &[], false),
     entry(Action::GuideLayer, "Timeline", "Turn into Guide Layer", &[], false),
     entry(Action::MaskLayer, "Timeline", "Turn into Mask Layer", &[], false),
     entry(Action::MaskedLayer, "Timeline", "Put in Mask Above", &[], false),
@@ -240,6 +246,7 @@ impl App {
                 let what = self.to_rename().and_then(|id| self.named(id)).map_or("Layer", |(what, _)| what.word());
                 return format!("Rename {what}");
             }
+            Action::LockLayer if self.is_locked(self.layer) => return "Unlock Layer".to_owned(),
             Action::GuideLayer if self.timeline().layer(self.layer).is_some_and(|l| l.guide) => return "Turn into Normal Layer".to_owned(),
             Action::MaskLayer if self.masking() == Masking::Mask => return "Turn into Normal Layer".to_owned(),
             Action::MaskedLayer if self.masking() == Masking::Masked => return "Take out of Mask".to_owned(),
@@ -249,6 +256,20 @@ impl App {
             _ => None,
         };
         more.map_or_else(|| e.name.to_owned(), |m| format!("{} {m}", e.name))
+    }
+
+    pub(crate) fn is_locked(&self, layer: Id) -> bool {
+        self.timeline().layer(layer).is_some_and(|l| l.locked)
+    }
+    /// Locks a layer, or unlocks it. Nothing on it stays selected once it's locked.
+    pub(crate) fn lock_layer(&mut self, layer: Id) {
+        let locked = !self.is_locked(layer);
+        self.run(&Command::LockLayer { layer, locked });
+        if locked {
+            let timeline = self.timeline().clone();
+            self.selection.retain(|id| timeline.item(*id).is_some_and(|(n, _)| timeline.layers[n].id != layer));
+            self.points = None;
+        }
     }
 
     /// What the current layer has to do with masks.
@@ -264,6 +285,8 @@ impl App {
             Action::RemoveItems => !self.selection.is_empty(),
             Action::Delete | Action::Cut | Action::Copy | Action::MakeScene => !self.selection.is_empty() || self.picked.is_some(),
             Action::LinesToFills => self.picks().any(|p| p.moved().any(|s| s.width.is_some())),
+            Action::SelectColor => self.picked.is_some() || self.selected_title().is_some(),
+            Action::TieColor => self.painting(self.coloring_lines).gradient().is_none(),
             Action::Paste => self.copied.is_some(),
             Action::Link => self.selection.len() > 1,
             Action::Unlink => self.selected().any(|i| i.link.is_some()),
@@ -288,7 +311,7 @@ impl App {
                 let over = timeline.layers.iter().take_while(|l| l.id != self.layer).last();
                 self.masking() == Masking::Masked || (self.masking() == Masking::None && over.is_some_and(|l| l.masking != Masking::None))
             }
-            Action::DeleteLayer => timeline.layers.len() > 1,
+            Action::DeleteLayer => timeline.layers.len() > 1 && !self.is_locked(self.layer),
             Action::Rename => self.to_rename().is_some(),
             _ => true,
         }
@@ -329,6 +352,8 @@ impl App {
             Action::RemoveItems => self.run(&Command::DeleteItems(self.selection.clone())),
             Action::SelectAll => self.select_all(),
             Action::MakeScene => self.make_scene(),
+            Action::SelectColor => self.select_color(),
+            Action::TieColor => self.tie_color(None),
             Action::LinesToFills => {
                 self.change_picked(Change::Fill);
                 self.coloring_lines = false;
@@ -420,6 +445,7 @@ impl App {
                     self.run(&Command::HideLayer { layer: self.layer, hidden: !hidden });
                 }
             }
+            Action::LockLayer => self.lock_layer(self.layer),
             Action::Play => {
                 if self.playing.is_some() {
                     self.stop();
@@ -555,7 +581,7 @@ impl App {
     fn select_all(&mut self) {
         if !self.on_stage {
             self.picked = None;
-            self.selection = self.timeline().layers.iter().flat_map(|l| l.items.iter().map(|i| i.id)).collect();
+            self.selection = self.timeline().layers.iter().filter(|l| !l.locked).flat_map(|l| l.items.iter().map(|i| i.id)).collect();
             return;
         }
         if self.tool == Tool::Points {
@@ -563,15 +589,15 @@ impl App {
         }
         self.tool = Tool::Select;
         let here = self.timeline().layer(self.layer).and_then(|l| l.item_at(self.playhead));
-        if let Some(id) = here.filter(|i| self.is_loose_pixels(i)).map(|i| i.id) {
+        if let Some(id) = here.filter(|i| self.is_loose_pixels(i) && !self.is_locked(self.layer)).map(|i| i.id) {
             self.picked = None;
             self.selection = vec![id];
-        } else if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer)) {
+        } else if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer) && !self.is_locked(self.layer)) {
             let all = (0..d.shapes().len()).filter(|n| d.shapes()[*n].groups.starts_with(self.opened())).collect();
             self.pick(self.layer, d, all);
         } else {
             self.picked = None;
-            let shown = self.timeline().layers.iter().filter(|l| !l.hidden).filter_map(|l| l.item_at(self.playhead));
+            let shown = self.timeline().layers.iter().filter(|l| l.in_reach()).filter_map(|l| l.item_at(self.playhead));
             self.selection = shown.filter(|i| i.motion().is_some()).map(|i| i.id).collect();
         }
     }

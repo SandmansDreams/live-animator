@@ -20,6 +20,9 @@ impl Gpu {
         let painter = Painter::new(&device).unwrap();
         Gpu { device, queue, painter }
     }
+    pub fn effect_memory(&self) -> u64 {
+        self.painter.effect_memory()
+    }
     /// Draws a picture and waits until it's really finished.
     pub fn finish(&mut self, picture: &Picture, view: &View, frame: Option<&Arc<VideoFrame>>) {
         self.painter.draw(&self.device, &self.queue, picture, view, &|_, _| frame.cloned()).unwrap();

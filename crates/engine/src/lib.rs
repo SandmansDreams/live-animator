@@ -38,7 +38,7 @@ pub use masks::Masking;
 pub use painting::{Ink, Painting, Paper, PixelTip};
 pub use tips::Grain;
 pub use pixels::Pixels;
-pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer, evaluate_open};
+pub use picture::{Group, Look, Picture, Placed, Rest, evaluate, evaluate_in, evaluate_layer, evaluate_open};
 pub use gradient::{Gradient, Grip, Past, Stop};
 pub use effects::{Effect, Target, Transition, What};
 pub use title::Title;

@@ -92,22 +92,24 @@ Every milestone has its own pass mark, and all of these too:
 ### M7. Color, shading and groups
 
 - [x] Linear and radial gradients on fills and lines, adjusted with handles on the stage
-- [ ] Pictures as fills
+- [ ] Pictures as fills. Set aside for now, because you asked to
 - [x] Masks: a layer that decides which parts of the layers under it show
 - [x] Tints and other color changes on any item
 - [x] Double-clicking a line or a fill selects everything of its color that it's joined to
 - [x] Turning lines into fills
 - [x] The drawing tools show at the pointer how big they'll draw
 - [x] Blend modes on layers, such as Multiply and Screen
-- [ ] Drop shadow, inner shade, colored glow and bevel
-- [ ] A pivot point you can drag, used for turning, scaling and tweens
-- [ ] Finding everything that shares a color and tying it to a locked swatch
+- [x] Drop shadow, inner shade, colored glow and bevel
+- [x] A pivot point you can drag, used for turning, scaling and tweens
+- [x] Finding everything that shares a color and tying it to a locked swatch
 - [x] Grouping on the stage: select shapes and group them, and they move as one and never merge with or cut what they're placed on. Groups can hold other groups, and double-clicking one edits what's inside
-- [ ] Scenes, titles and pictures in the same group as shapes
+- [ ] Scenes, titles and pictures in the same group as shapes. Set aside for now too
 - [x] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
-- [ ] `.fla` import brings over all of the above
+- [x] `.fla` import brings over all of the above, apart from the two that are set aside
 
-**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else. A mask takes in the layers right under it. In SWF it's a real mask as long as it's solid and has no pictures in it, and otherwise it's baked. A layer's blend mode mixes its finished picture, effects and all, with everything under it, also from inside a mask or a scene. Whatever puts several layers together first, such as a blur or a fade on a whole scene, keeps their blending among themselves. SWF has 8 of our 16 modes. A layer with one of the others is baked together with everything under it, which makes a big file. Flash's Subtract, Invert, Alpha and Erase are missing here, and a `.fla` that uses them gets a note.
+**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else. Shadows, glows and bevels are effects like any other, and in SWF and `.fla` they're Flash's own filters. Flash's gradient glows and gradient bevels come over with plain colors. An item keeps its pivot in its motion, and moving it leaves the item where it is at every keyframe. Shapes only have one while they're selected. Tying a color to a swatch works on plain colors, and not on those in gradients, effects or pixels. A mask takes in the layers right under it. In SWF it's a real mask as long as it's solid and has no pictures in it, and otherwise it's baked. A layer's blend mode mixes its finished picture, effects and all, with everything under it, also from inside a mask or a scene. Whatever puts several layers together first, such as a blur or a fade on a whole scene, keeps their blending among themselves. SWF has 8 of our 16 modes. A layer with one of the others is baked together with everything under it, which makes a big file. Flash's Subtract, Invert, Alpha and Erase are missing here, and a `.fla` that uses them gets a note.
+
+**Memory:** a blur needs textures of its own size, so dragging its size used to fill the graphics memory until the whole computer stopped. Effects now keep at most 256 MB on top of what one draw needs, and what's far outside the window isn't blurred in.
 
 **Watch out for:** shapes with the same paint merge. Two gradients should only merge if they're the same gradient in the same place.
 
@@ -123,6 +125,7 @@ Every milestone has its own pass mark, and all of these too:
 - [ ] Undo that uses less memory in long films. Each step copies a whole layer today
 - [ ] Exports that stop holding on to more memory with every clip
 - [ ] GIF and MOV export
+- [ ] A frame counter as an option for exports: the frame number on the picture itself, for checking and giving notes
 - [ ] "Collect everything": a project and all its files in one folder
 
 **Editing**
@@ -131,10 +134,15 @@ Every milestone has its own pass mark, and all of these too:
 - [ ] Deleting a clip and closing the gap it leaves, in one step
 - [x] Stretching several items at once: select them, hold Alt and pull the end of one, and they all stretch in proportion. It works on video, sound, scenes and drawings together
 - [ ] Easier speed changes: right-click a video or sound to type a speed, pick a preset or fit it to a length. The app has speed today, but only as a number in the properties and through the Stretch tool
+- [ ] Option+drag to copy whatever is selected, on the stage and on the timeline
+- [ ] Arrow keys to nudge what's selected on the stage by a pixel, or by ten with Shift. With nothing selected they step through frames, as they do now
+- [x] Locking a layer, so nothing on it can be selected on the stage or changed by accident. Only what's about the whole project still reaches it, such as the frame rate and the colors of swatches. Done early, along with M7
+- [ ] Copying the frames of a layer without what's in them: the same lengths and keyframes, with empty drawings to fill in
+- [ ] A grid around each pixel when you're zoomed in close on a painting
 - [ ] Choosing whether a sound keeps its pitch when its speed changes. It always does today
 - [ ] Effect layers: an effect with a start and an end that changes everything under it, picture and sound. **The design is waiting on you**, see section 8
 
-**Watch out for:** Alt already means "insert" while you drag an item by its middle. Pulling the end of an item is a different drag, so the two don't clash.
+**Watch out for:** Alt already means "insert" while you drag an item by its middle. Pulling the end of an item is a different drag, so the two don't clash. Option+drag to copy does clash with it, because Option and Alt are the same key. So inserting has to move to another key, and we pick that one together.
 
 **How:** a frozen layer's frames go in a cache folder outside the project, so projects stay small. Lost frames are made again.
 
@@ -161,6 +169,7 @@ Every milestone has its own pass mark, and all of these too:
   - Following an arc, and snapping the spacing to halves, thirds or quarters
   - Moving a drawing in the onion skin without moving the real one
   - Choosing its colors and strength
+  - Snapping to what's in it while drawing and moving, vector points most of all
 - [ ] Changing the drawings on several frames at once: move, scale, turn, recolor and erase
 - [ ] Shape tweens, with matching points you can set when the guess is wrong
 - [ ] `.fla` shape tweens come over as shape tweens, not as a drawing for each frame
@@ -374,7 +383,14 @@ Brushes belong to the person and not to a project, because what's painted with t
 | Freezing | M8 |
 | Showing whether playback is real time or lagging | M8 |
 | GIF and MOV | M8 |
+| Frame counter on exports | M8 |
 | "Collect everything" | M8 |
+| Option+drag to copy | M8 |
+| Arrow keys to nudge | M8 |
+| Layer locking | M8, done with M7 |
+| Copying frames without their content | M8 |
+| Pixel grid when zoomed in | M8 |
+| Snapping to the onion skin | M10 |
 | Deleting empty space and moving later things earlier | M8 |
 | Stretching several clips at once | M8 |
 | Editing the speed of video and audio | M8, and M12 for speed that changes over time |

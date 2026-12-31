@@ -4,6 +4,7 @@
 
 mod blends;
 mod moon;
+mod paper;
 mod pixels;
 mod tune;
 
@@ -33,7 +34,7 @@ fn main() {
     tune::save(&sounds);
     // One can be made by itself, which doesn't need the files.
     let only = args.next().map(|n| n.to_string_lossy().into_owned());
-    let all: [(&str, &dyn Fn() -> Project); 8] = [
+    let all: [(&str, &dyn Fn() -> Project); 9] = [
         ("M1 Timeline", &timeline),
         ("M2 Drawing", &drawing),
         ("M3 Video and audio", &|| video(&from)),
@@ -41,6 +42,7 @@ fn main() {
         ("M5 The Moon Slipped", &|| moon::film(&sounds)),
         ("M6 Guides and names", &guides),
         ("M7a Blend modes", &blends::street),
+        ("M7b Shadows and pivots", &paper::windmill),
         ("M15a Pixel brushes", &pixels::campfire),
     ];
     for (name, make) in all.into_iter().filter(|(name, _)| only.as_ref().is_none_or(|o| name.starts_with(o))) {

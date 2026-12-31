@@ -16,6 +16,8 @@ pub fn about(action: Action) -> &'static str {
         Action::Export => "Make a video, picture or SWF file from the project.",
         Action::MakeScene => "Turn this into a scene you can reuse. Changing the scene changes it everywhere.",
         Action::LinesToFills => "Turn lines into shapes of the same size, so their edges can be pulled and reshaped.",
+        Action::SelectColor => "Select everything on this frame that's the same color.",
+        Action::TieColor => "Everything in the project that's exactly this color will change along with one locked swatch. Colors in gradients, effects and pixels stay as they are.",
         Action::OpenScene => "Go inside the scene to change it. You can also double-click it on the stage.",
         Action::LeaveScene => "Go back to the timeline this scene is on.",
         Action::Tween => "Move it from one place to another over time.",
@@ -51,6 +53,7 @@ pub fn about(action: Action) -> &'static str {
         Action::MaskLayer => "The layers under a mask only show where the mask has artwork.",
         Action::MaskedLayer => "A masked layer only shows where the mask over it has artwork.",
         Action::HideLayer => "Hide the current layer, picture and sound.",
+        Action::LockLayer => "Nothing on a locked layer can be changed by accident. Clicks on the stage go to what's under it.",
         Action::Preview => "Make a quick video of this timeline and play it, to see it at full speed. Play shows the artwork itself.",
         Action::Record => "Record your voice from the playhead.",
         Action::Shortcuts => "Everything you can do from the keyboard.",
@@ -92,7 +95,7 @@ impl App {
         let words = match self.tool {
             Tool::Select | Tool::Lasso if self.picked_groups() == (1, 0) => "Double-click the group to change what's inside. Drag to move it, or drag a handle to resize or turn it.",
             Tool::Select | Tool::Lasso if self.picked_several() => "Drag to move them all. Shift-click takes one out or adds another.",
-            Tool::Select | Tool::Lasso if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
+            Tool::Select | Tool::Lasso if self.picked.is_some() => "Drag to move it, a handle to resize or turn it, or the small circle to turn it around another point. M makes it move over time, and F8 makes it a scene.",
             Tool::Lasso if self.selection.is_empty() => "Draw around something to select it. Then drag it to move it, or draw another loop.",
             Tool::Select | Tool::Lasso => match self.selection.as_slice() {
                 [] if !self.opened().is_empty() => "You're inside a group. Press Esc, or double-click an empty place, to go back out.",

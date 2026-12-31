@@ -73,6 +73,8 @@ pub enum Tool {
 
 pub struct App {
     pub editor: Editor,
+    /// When to look for work left by a crash again.
+    look_again: Option<Instant>,
     pub(crate) autosave: Autosave,
     pub(crate) folders: Folders,
     pub(crate) user: Values,
@@ -194,6 +196,7 @@ impl App {
             recent: crate::recent::load(&folders.recent),
             editor,
             autosave: Autosave::start(&folders.recovery),
+            look_again: None,
             folders,
             user,
             unsaved_settings: false,
@@ -248,7 +251,9 @@ impl App {
         if let Some(path) = open {
             app.open(&path);
         }
-        if !left_behind.is_empty() {
+        if left_behind.is_empty() {
+            app.look_again = Some(Instant::now() + recovery::QUIET + Duration::from_secs(2));
+        } else {
             app.dialog = Some(Dialog::Recover(left_behind));
         }
         app
@@ -544,6 +549,23 @@ impl App {
         }
     }
 
+    /// Looks for work left by a crash once more, some time after starting. An app that was only just
+    /// force quit can still seem to be open before that. Recovering replaces what's open, so it waits
+    /// until none of that is unsaved.
+    fn look_again(&mut self, ctx: &egui::Context) {
+        let Some(when) = self.look_again else { return };
+        let wait = when.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else if self.dialog.is_none() && self.playing.is_none() && !self.editor.unsaved() {
+            self.look_again = None;
+            let found = recovery::find(&self.folders.recovery);
+            if !found.is_empty() {
+                self.dialog = Some(Dialog::Recover(found));
+            }
+        }
+    }
+
     /// Opens work left by a crash. The old recovery file goes once the new one is written.
     pub(crate) fn recover(&mut self, found: Found) {
         match found.open() {
@@ -598,6 +620,7 @@ impl eframe::App for App {
         self.poll_export();
         self.dropped_files(&ctx);
         self.tick(&ctx);
+        self.look_again(&ctx);
         self.drop_stale_picks();
         self.drop_stale_groups();
 

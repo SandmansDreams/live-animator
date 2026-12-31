@@ -983,6 +983,7 @@ pub(crate) fn set_rate_keeping_frames(p: &mut Project, rate: Rate, clips: bool) 
             let apart = both.windows(2).any(|w| w[0].end() > w[1].start).then(|| Layer {
                 items: std::mem::take(&mut still),
                 hidden: layer.hidden,
+                locked: layer.locked,
                 guide: layer.guide,
                 masking: if layer.masking == Masking::Masked { Masking::Masked } else { Masking::None },
                 blend: layer.blend,

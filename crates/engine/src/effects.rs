@@ -19,6 +19,10 @@ pub enum What {
     Tint,
     Channels,
     Glow,
+    Shadow,
+    InnerShade,
+    ColoredGlow,
+    Bevel,
     Grain,
     Vignette,
     Fade,
@@ -113,9 +117,20 @@ const fn knob(key: &'static str, name: &'static str, (min, max): (f32, f32), usu
     Knob { key, name, min, max, usual, unit, kind: KnobKind::Number }
 }
 
-const fn mixed(key: &'static str, usual: f32) -> Knob {
-    Knob { key, name: "Color", min: 0.0, max: 255.0, usual, unit: "", kind: KnobKind::Mixed }
+const fn switch(key: &'static str, name: &'static str, usual: f32) -> Knob {
+    Knob { key, name, min: 0.0, max: 1.0, usual, unit: "", kind: KnobKind::Switch }
 }
+
+const fn mixed(key: &'static str, name: &'static str, usual: f32) -> Knob {
+    Knob { key, name, min: 0.0, max: 255.0, usual, unit: "", kind: KnobKind::Mixed }
+}
+
+/// More than 100 % makes something soft harder, and closer to its edges.
+const STRENGTH: Knob = knob("strength", "Strength", (0.0, 10_000.0), 100.0, " %");
+/// How much of a blur there is in each direction. One of them at 0 looks like something moving fast.
+const WIDE: Knob = knob("wide", "Sideways", (0.0, 100.0), 100.0, " %");
+const TALL: Knob = knob("tall", "Up and down", (0.0, 100.0), 100.0, " %");
+const CUT: Knob = switch("cut", "Cut out the artwork", 0.0);
 
 pub const ALL: &[About] = &[
     About {
@@ -154,7 +169,9 @@ pub const ALL: &[About] = &[
         side: Side::Picture,
         knobs: &[
             knob("size", "Size", (0.0, 500.0), 10.0, " px"),
-            Knob { key: "edges", name: "Keep edges sharp", min: 0.0, max: 1.0, usual: 0.0, unit: "", kind: KnobKind::Switch },
+            WIDE,
+            TALL,
+            switch("edges", "Keep edges sharp", 0.0),
         ],
     },
     About {
@@ -175,7 +192,7 @@ pub const ALL: &[About] = &[
         name: "Tint",
         help: "Mix a color into everything. At 100 %, it's all that color.",
         side: Side::Picture,
-        knobs: &[mixed("red", 255.0), mixed("green", 128.0), mixed("blue", 0.0), knob("amount", "Amount", (0.0, 100.0), 50.0, " %")],
+        knobs: &[mixed("red", "Color", 255.0), mixed("green", "Color", 128.0), mixed("blue", "Color", 0.0), knob("amount", "Amount", (0.0, 100.0), 50.0, " %")],
     },
     About {
         what: What::Channels,
@@ -200,6 +217,88 @@ pub const ALL: &[About] = &[
             knob("size", "Size", (0.0, 500.0), 40.0, " px"),
             knob("strength", "Strength", (0.0, 300.0), 80.0, " %"),
             knob("least", "Only brighter than", (0.0, 100.0), 50.0, " %"),
+        ],
+    },
+    About {
+        what: What::Shadow,
+        name: "Drop Shadow",
+        help: "A shadow on whatever is behind it.",
+        side: Side::Picture,
+        knobs: &[
+            mixed("red", "Color", 0.0),
+            mixed("green", "Color", 0.0),
+            mixed("blue", "Color", 0.0),
+            knob("opacity", "Opacity", (0.0, 100.0), 50.0, " %"),
+            knob("size", "Softness", (0.0, 500.0), 12.0, " px"),
+            WIDE,
+            TALL,
+            knob("distance", "Distance", (0.0, 2_000.0), 12.0, " px"),
+            knob("angle", "Angle", (-3_600.0, 3_600.0), 45.0, "°"),
+            STRENGTH,
+            CUT,
+            switch("alone", "Only the shadow", 0.0),
+        ],
+    },
+    About {
+        what: What::InnerShade,
+        name: "Inner Shade",
+        help: "Shade along the inside of its edges, for quick shading on a character.",
+        side: Side::Picture,
+        knobs: &[
+            mixed("red", "Color", 0.0),
+            mixed("green", "Color", 0.0),
+            mixed("blue", "Color", 0.0),
+            knob("opacity", "Opacity", (0.0, 100.0), 40.0, " %"),
+            knob("size", "Softness", (0.0, 500.0), 12.0, " px"),
+            WIDE,
+            TALL,
+            knob("distance", "Distance", (0.0, 2_000.0), 16.0, " px"),
+            knob("angle", "Angle", (-3_600.0, 3_600.0), 45.0, "°"),
+            STRENGTH,
+            CUT,
+        ],
+    },
+    About {
+        what: What::ColoredGlow,
+        name: "Colored Glow",
+        help: "Light of any color around its edges, or an outline if it isn't soft.",
+        side: Side::Picture,
+        knobs: &[
+            mixed("red", "Color", 255.0),
+            mixed("green", "Color", 220.0),
+            mixed("blue", "Color", 90.0),
+            knob("opacity", "Opacity", (0.0, 100.0), 100.0, " %"),
+            knob("size", "Size", (0.0, 500.0), 20.0, " px"),
+            WIDE,
+            TALL,
+            Knob { usual: 200.0, ..STRENGTH },
+            switch("inside", "Inside the edges", 0.0),
+            CUT,
+        ],
+    },
+    About {
+        what: What::Bevel,
+        name: "Bevel",
+        help: "Make it look raised, with light on one side and shade on the other.",
+        side: Side::Picture,
+        knobs: &[
+            mixed("red", "Light", 255.0),
+            mixed("green", "Light", 255.0),
+            mixed("blue", "Light", 255.0),
+            knob("opacity", "Light opacity", (0.0, 100.0), 70.0, " %"),
+            mixed("dark_red", "Shade", 0.0),
+            mixed("dark_green", "Shade", 0.0),
+            mixed("dark_blue", "Shade", 0.0),
+            knob("dark_opacity", "Shade opacity", (0.0, 100.0), 50.0, " %"),
+            knob("size", "Softness", (0.0, 500.0), 8.0, " px"),
+            WIDE,
+            TALL,
+            knob("distance", "Distance", (0.0, 2_000.0), 6.0, " px"),
+            knob("angle", "Angle", (-3_600.0, 3_600.0), 45.0, "°"),
+            STRENGTH,
+            switch("inside", "Inside the edges", 1.0),
+            switch("outside", "Outside the edges", 0.0),
+            CUT,
         ],
     },
     About {
@@ -271,6 +370,13 @@ impl What {
     pub fn about(self) -> &'static About {
         // Every kind is in the list, which a test checks.
         ALL.iter().find(|a| a.what == self).unwrap_or(&ALL[0])
+    }
+}
+
+impl What {
+    /// Whether it's only about the edges of something.
+    pub fn needs_edges(self) -> bool {
+        matches!(self, What::Shadow | What::InnerShade | What::ColoredGlow | What::Bevel)
     }
 }
 
@@ -404,6 +510,11 @@ impl Effect {
         }
     }
 
+    /// How far it blurs sideways and up and down.
+    pub(crate) fn softness(&self, t: Tick) -> Vec2 {
+        Vec2::new(self.get("wide", t), self.get("tall", t)) * (self.get("size", t) / 100.0)
+    }
+
     /// Whether it has anything to do with how something sounds.
     pub fn is_heard(&self) -> bool {
         !self.off && self.what.about().side != Side::Picture
@@ -463,7 +574,12 @@ impl Project {
     }
     /// Whether an effect would do anything there. Pictures can't be heard, and sounds can't be seen.
     pub fn takes(&self, on: Target, what: What) -> bool {
-        let Target::Item(id) = on else { return true };
+        let id = match on {
+            Target::Item(id) => id,
+            Target::Layer(_) | Target::Timeline(Some(_)) => return true,
+            // It takes in the background, so it doesn't have any edges.
+            Target::Timeline(None) => return !what.needs_edges(),
+        };
         self.items().find(|i| i.id == id).is_some_and(|item| match what.about().side {
             Side::Both => true,
             Side::Picture => item.sound().is_none(),
@@ -513,7 +629,7 @@ mod tests {
     #[test]
     fn every_kind_is_described_once() {
         use What::*;
-        for w in [Position, Opacity, Blur, Color, Tint, Channels, Glow, Grain, Vignette, Fade, Volume, Pan, Equalizer, Compressor, Reverb] {
+        for w in [Position, Opacity, Blur, Color, Tint, Channels, Glow, Shadow, InnerShade, ColoredGlow, Bevel, Grain, Vignette, Fade, Volume, Pan, Equalizer, Compressor, Reverb] {
             assert_eq!(ALL.iter().filter(|a| a.what == w).count(), 1, "{w:?}");
             assert_eq!(w.about().what, w);
         }

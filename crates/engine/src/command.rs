@@ -49,6 +49,9 @@ pub enum Command {
     /// `to` is its place in the finished list, 0 being the top.
     MoveLayer { layer: Id, to: usize },
     HideLayer { layer: Id, hidden: bool },
+    /// Stops everything else in this list from changing what's on a layer, or how it looks. Only what's
+    /// about the whole project still does: the frame rate, and the colors of swatches.
+    LockLayer { layer: Id, locked: bool },
     /// Adds a mask layer right over a layer, which it masks.
     AddMask { over: Id },
     /// Makes a layer a mask for the one under it, puts it in the mask above it, or makes it a normal
@@ -161,6 +164,9 @@ pub enum Command {
     AddKey { item: Id, frame: i64 },
     DeleteKey { item: Id, frame: i64 },
     MoveKey { item: Id, frame: i64, to: i64 },
+    /// Moves the point an item turns and scales around, which is among its own places. Everything stays
+    /// where it is at each keyframe.
+    SetPivot { item: Id, pivot: Vec2 },
     /// Bends the path from a keyframe to the next one, or makes it straight. The first is number 0.
     BendPath { item: Id, key: usize, bend: Option<Bend> },
     /// How the keyframe at or before `frame` moves on to the next one.
@@ -171,6 +177,9 @@ pub enum Command {
     AddSwatch(Swatch),
     ChangeSwatch(Swatch),
     DeleteSwatch(Id),
+    /// Ties everything in the project that's exactly this color to a swatch, which gets added if it's
+    /// new, and locked. Colors in gradients, effects and pixels can't be tied to one.
+    TieColor { color: Color, to: Swatch },
     /// Everything stays at the same moment, and moves to the nearest new frame.
     SetRate(Rate),
     /// Everything stays on the same frame, so it plays faster or slower. Clips stay where they are
@@ -245,6 +254,7 @@ pub struct CopiedItem {
 
 type Outcome = Result<Done, Refused>;
 
+const LOCKED: Refused = Refused("That would change a locked layer. Click its padlock to unlock it first.");
 const EMPTY: Refused = Refused("There's no drawing here.");
 pub(crate) const GONE: Refused = Refused("That isn't in the project any more.");
 
@@ -258,6 +268,8 @@ impl Command {
             Command::MoveLayer { .. } => "Reorder Layers",
             Command::HideLayer { hidden: true, .. } => "Hide Layer",
             Command::HideLayer { .. } => "Show Layer",
+            Command::LockLayer { locked: true, .. } => "Lock Layer",
+            Command::LockLayer { .. } => "Unlock Layer",
             Command::SetGuide { guide: true, .. } => "Turn into Guide Layer",
             Command::SetGuide { .. } | Command::SetMasking { masking: Masking::None, .. } => "Turn into Normal Layer",
             Command::SetBlend { .. } => "Change Blend Mode",
@@ -328,6 +340,7 @@ impl Command {
             Command::AddKey { .. } => "Add Keyframe",
             Command::DeleteKey { .. } => "Delete Keyframe",
             Command::MoveKey { .. } => "Move Keyframe",
+            Command::SetPivot { .. } => "Move Pivot",
             Command::BendPath { bend: None, .. } => "Straighten Path",
             Command::BendPath { .. } => "Bend Path",
             Command::SetEase { .. } => "Change Easing",
@@ -336,6 +349,7 @@ impl Command {
             Command::AddSwatch(_) => "Add Swatch",
             Command::ChangeSwatch(_) => "Change Swatch",
             Command::DeleteSwatch(_) => "Delete Swatch",
+            Command::TieColor { .. } => "Tie Color to Swatch",
             Command::SetRate(_) | Command::SetRateKeepingFrames { .. } => "Change Frame Rate",
             Command::SetStage(..) => "Change Stage Size",
             Command::SetBackground(_) => "Change Background",
@@ -385,6 +399,7 @@ impl Command {
             | Command::RenameLayer { layer, .. }
             | Command::MoveLayer { layer, .. }
             | Command::HideLayer { layer, .. }
+            | Command::LockLayer { layer, .. }
             | Command::SetGuide { layer, .. }
             | Command::SetBlend { layer, .. }
             | Command::AddMask { over: layer }
@@ -421,6 +436,7 @@ impl Command {
             | Command::AddKey { item, .. }
             | Command::DeleteKey { item, .. }
             | Command::MoveKey { item, .. }
+            | Command::SetPivot { item, .. }
             | Command::BendPath { item, .. }
             | Command::SetEase { item, .. }
             | Command::RenameGroup { item, .. }
@@ -475,6 +491,19 @@ impl Command {
                 let old = p.palette.iter().find(|s| s.id == *id).cloned().ok_or(GONE)?;
                 palette::untie(&mut p, *id, old.color);
                 Arc::make_mut(&mut p.palette).retain(|s| s.id != *id);
+            }
+            Command::TieColor { color, to } => {
+                let plain = Paint::Color(*color);
+                if palette::count(&p, std::slice::from_ref(&plain)) == 0 {
+                    return Err(Refused("Nothing in the project is painted with exactly that color, or all of it is tied to a swatch already."));
+                }
+                let to = Swatch { locked: true, ..to.clone() };
+                palette::repaint(&mut p, &plain, &Paint::Swatch(to.id));
+                let all = Arc::make_mut(&mut p.palette);
+                match all.iter_mut().find(|s| s.id == to.id) {
+                    Some(s) => *s = to,
+                    None => all.push(to),
+                }
             }
             Command::RenameScene { scene, name } => {
                 let name = name.trim();
@@ -581,10 +610,21 @@ impl Command {
                 self.apply_to(p.timeline_mut(home).ok_or(GONE)?, &around, &mut done)?;
             }
         }
+        if !self.reaches_everything() && !keeps_locked(project, &p) {
+            return Err(LOCKED);
+        }
         p.timelines_mut().for_each(masks::tidy);
         arrange::tidy_links(&mut p);
         arrange::tidy_transitions(&mut p);
         Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes, layer: done.layer })
+    }
+
+    /// Whether it's about the whole project, so locked layers go along with it.
+    fn reaches_everything(&self) -> bool {
+        matches!(
+            self,
+            Command::SetRate(_) | Command::SetRateKeepingFrames { .. } | Command::ChangeSwatch(_) | Command::DeleteSwatch(_) | Command::TieColor { .. } | Command::DeleteScene(_)
+        )
     }
 
     /// The commands that only change one timeline.
@@ -611,6 +651,7 @@ impl Command {
                 masks::move_layer(t, n, *to);
             }
             Command::HideLayer { layer, hidden } => layer_mut(t, *layer)?.hidden = *hidden,
+            Command::LockLayer { layer, locked } => layer_mut(t, *layer)?.locked = *locked,
             Command::SetGuide { layer, guide } => {
                 let n = place(t, *layer)?;
                 if *guide && t.layers[n].masking == Masking::Mask {
@@ -849,6 +890,12 @@ impl Command {
                 i.remove_key(n);
                 straighten_last(i);
             }
+            Command::SetPivot { item, pivot } => {
+                if !pivot.is_finite() {
+                    return Err(Refused("The pivot has to be somewhere."));
+                }
+                item_mut(t, *item)?.motion_mut().ok_or(GONE)?.set_pivot(*pivot);
+            }
             Command::BendPath { item, key, bend } => {
                 let i = item_mut(t, *item)?.motion_mut().ok_or(GONE)?;
                 if key + 1 >= i.keys.len() || bend.is_some_and(|b| !b.leave.is_finite() || !b.arrive.is_finite()) {
@@ -1030,6 +1077,14 @@ fn new_cel(timeline: &mut Timeline, layer: Id, rate: Rate, frame: i64, hold: i64
 
 // ----- drawings -----------------------------------------------------------------------------------
 
+/// Whether every locked layer is still there, with the same things on it.
+fn keeps_locked(was: &Project, now: &Project) -> bool {
+    let same = |was: &Timeline, now: Option<&Timeline>| {
+        was.layers.iter().filter(|l| l.locked).all(|l| now.and_then(|t| t.layers.iter().find(|n| n.id == l.id)).is_some_and(|n| Arc::ptr_eq(l, n) || n.is_as_locked(l)))
+    };
+    same(&was.main, Some(&now.main)) && was.scenes.iter().all(|s| same(&s.timeline, now.scene(s.id).map(|s| &*s.timeline)))
+}
+
 const SCENE_HERE: Refused = Refused("There's a scene here. Draw on another layer, or double-click the scene to draw inside it.");
 
 const CLIP_HERE: Refused = Refused("There's a clip here. Draw on another layer, or break the clip into frames to draw on it.");
@@ -1049,6 +1104,9 @@ fn refuse_undrawable(item: &Item) -> Result<(), Refused> {
 fn can_draw(layer: &Layer, rate: Rate, frame: i64) -> Result<bool, Refused> {
     if layer.hidden {
         return Err(Refused("That layer is hidden. Show it before drawing on it."));
+    }
+    if layer.locked {
+        return Err(LOCKED);
     }
     let t = rate.frames(frame.max(0));
     match layer.item_at(t) {
@@ -1098,7 +1156,7 @@ fn put_free(t: &mut Timeline, rate: Rate, layer: Id, item: Item) -> Result<(), R
     let n = place(t, layer)?;
     let fills = |i: &Item| i.contains(item.start) && matches!(&i.kind, Kind::Cel(d) if d.is_empty());
     let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end() && !fills(i));
-    if taken || t.layers[n].hidden {
+    if taken || !t.layers[n].in_reach() {
         add_layer_over(t, n);
     }
     put(Arc::make_mut(&mut t.layers[n]), item, rate);
@@ -1568,7 +1626,7 @@ fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (a
                 }
                 let row = place(t, layer)?;
                 let taken: Vec<&Item> = overlapping(&t.layers[row], at, at + len).collect();
-                if t.layers[row].hidden || onto == Onto::NewLayer || (onto == Onto::FreeSpace && !taken.is_empty()) {
+                if !t.layers[row].in_reach() || onto == Onto::NewLayer || (onto == Onto::FreeSpace && !taken.is_empty()) {
                     add_layer_over(t, row);
                     layer = t.layers[row].id;
                     if m.kind == MediaKind::Audio {
@@ -1623,7 +1681,7 @@ fn row_for_sound(t: &mut Timeline, picture: Id, nth: usize, from: Tick, to: Tick
     let top = place(t, picture).unwrap_or(0);
     let guide = t.layers.get(top).is_some_and(|l| l.guide);
     let good = |l: &Layer| {
-        !l.hidden && l.guide == guide && !l.items.is_empty() && l.items.iter().all(|i| i.sound().is_some()) && overlapping(l, from, to).all(|i| i.link.is_some_and(|k| going.contains(&k)))
+        l.in_reach() && l.guide == guide && !l.items.is_empty() && l.items.iter().all(|i| i.sound().is_some()) && overlapping(l, from, to).all(|i| i.link.is_some_and(|k| going.contains(&k)))
     };
     if let Some(n) = (top + 1..t.layers.len()).find(|n| good(&t.layers[*n])) {
         return n;

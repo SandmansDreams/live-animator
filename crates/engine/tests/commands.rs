@@ -186,6 +186,56 @@ fn hidden_layers_are_not_in_the_picture() {
 }
 
 #[test]
+fn a_locked_layer_only_changes_with_the_whole_project() {
+    let mut e = editor();
+    let l = layer(&e, 0);
+    e.run(&Command::Draw { layer: l, frame: 0, hold: 4, shapes: vec![square()] }).unwrap();
+    let cel = e.project().main.layers[0].items[0].id;
+    e.run(&Command::AddLayer { beside: Some(l), below: false, guide: false }).unwrap();
+    let above = layer(&e, 0);
+    let other = new_cel(&mut e, 0, 0, 2);
+    e.run(&Command::LockLayer { layer: l, locked: true }).unwrap();
+    let locked = e.project().clone();
+    let effect = Command::AddEffect { on: vec![Target::Layer(l)], what: What::Blur };
+    for c in [
+        Command::Draw { layer: l, frame: 0, hold: 1, shapes: vec![square()] },
+        Command::Draw { layer: l, frame: 9, hold: 1, shapes: vec![square()] },
+        Command::DeleteItems(vec![cel]),
+        // Not even as part of something bigger.
+        Command::DeleteItems(vec![other, cel]),
+        Command::Extend { items: vec![other, cel], frame: 0 },
+        Command::MoveItems { items: vec![other], by: rate().frames(1), layers: 1, insert: false },
+        Command::MoveItems { items: vec![other], by: rate().frames(1), layers: 1, insert: true },
+        Command::Tween(vec![cel]),
+        Command::DeleteLayer(l),
+        Command::SetGuide { layer: l, guide: true },
+        Command::SetBlend { layer: l, blend: Blend::Multiply },
+        Command::SetMasking { layer: above, masking: Masking::Mask },
+        effect.clone(),
+        Command::Together(vec![Command::RenameLayer { layer: above, name: "Top".into() }, effect]),
+    ] {
+        assert!(e.run(&c).is_err(), "{c:?} got through");
+        assert_eq!(*e.project(), locked, "{c:?}");
+    }
+    assert!(Command::Draw { layer: l, frame: 0, hold: 1, shapes: vec![square()] }.draw_loosely(e.project()).is_err());
+    // It still shows, and what's about the layer itself, or about everything, still works.
+    assert_eq!(evaluate(e.project(), Tick::ZERO).drawings.len(), 1);
+    e.run(&Command::DeleteItems(vec![other])).unwrap();
+    e.run(&Command::RenameLayer { layer: l, name: "Done".into() }).unwrap();
+    e.run(&Command::MoveLayer { layer: l, to: 0 }).unwrap();
+    e.run(&Command::HideLayer { layer: l, hidden: true }).unwrap();
+    e.run(&Command::SetRate(Rate::whole(12).unwrap())).unwrap();
+    // What would go on it gets a layer of its own.
+    e.run(&Command::HideLayer { layer: l, hidden: false }).unwrap();
+    let layers = e.project().main.layers.len();
+    e.run(&Command::PlaceMedia { media: vec![media(MediaKind::Image, 0.0, 0)], layer: l, at: Tick(Tick::PER_SECOND), skip: Tick::ZERO, onto: Onto::Overwrite }).unwrap();
+    assert_eq!(e.project().main.layers.len(), layers + 1);
+    e.run(&Command::LockLayer { layer: l, locked: false }).unwrap();
+    e.run(&Command::DeleteItems(vec![cel])).unwrap();
+    check(e.project());
+}
+
+#[test]
 fn changing_the_rate_keeps_the_moment_and_every_drawing() {
     let mut e = editor();
     new_cel(&mut e, 0, 24, 24);
@@ -362,6 +412,36 @@ fn emptying_keeps_the_frames() {
 }
 
 #[test]
+fn a_moved_pivot_leaves_it_where_it_is_at_every_keyframe() {
+    let mut e = editor();
+    let l = layer(&e, 0);
+    let id = new_cel(&mut e, 0, 0, 25);
+    e.run(&Command::Draw { layer: l, frame: 0, hold: 1, shapes: vec![square()] }).unwrap();
+    e.run(&Command::Tween(vec![id])).unwrap();
+    let motion = |e: &Editor| e.project().main.layers[0].items[0].motion().unwrap().clone();
+    let old = motion(&e);
+    let place = scene::Place { turn: 180.0, scale: geom::Vec2::new(2.0, 1.0), skew: 10.0, at: old.keys[0].place.at + geom::Vec2::new(300.0, 0.0) };
+    e.run(&Command::SetPlaces { places: vec![(id, place)], frame: 24 }).unwrap();
+    let old = motion(&e);
+    let corner = old.pivot - geom::Vec2::new(40.0, 25.0);
+    e.run(&Command::SetPivot { item: id, pivot: corner }).unwrap();
+    let new = motion(&e);
+    assert_eq!(new.pivot, corner);
+    let apart = |frame: i64, p: geom::Vec2| new.matrix_at(rate().frames(frame)).apply(p).distance(old.matrix_at(rate().frames(frame)).apply(p));
+    for p in [geom::Vec2::ZERO, geom::Vec2::new(90.0, 0.0), geom::Vec2::new(0.0, 90.0)] {
+        assert!(apart(0, p) < 0.01 && apart(24, p) < 0.01, "it moved on a keyframe");
+    }
+    // In between, it's the new pivot that goes straight.
+    let halfway = (new.keys[0].place.at + new.keys[1].place.at) * 0.5;
+    assert!(new.matrix_at(rate().frames(12)).apply(corner).distance(halfway) < 0.01);
+    assert!(apart(12, corner) > 20.0);
+    e.undo();
+    assert_eq!(motion(&e), old);
+    assert!(e.run(&Command::SetPivot { item: id, pivot: geom::Vec2::new(f32::NAN, 0.0) }).is_err());
+    check(e.project());
+}
+
+#[test]
 fn a_bent_path_is_followed_evenly_and_survives_its_keyframes_changing() {
     let mut e = editor();
     let l = layer(&e, 0);
@@ -478,7 +558,7 @@ fn random_editing_never_breaks_the_timeline() {
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
             let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
             let edge = if r.bool() { Edge::Start } else { Edge::End };
-            let c = match r.u8(..48) {
+            let c = match r.u8(..50) {
                 0 => Command::AddLayer { beside: Some(l), below: r.bool(), guide: r.bool() },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
@@ -534,11 +614,21 @@ fn random_editing_never_breaks_the_timeline() {
                     Command::Paint { layer: l, frame, hold: r.i64(1..4), pixels, how }
                 }
                 44 => Command::SetMasking { layer: l, masking: [Masking::Mask, Masking::Masked, Masking::None][r.usize(..3)] },
+                48 => Command::SetPivot { item: one, pivot: place.at },
+                // Unlocked more often, or soon nothing could be changed any more.
+                49 => Command::LockLayer { layer: l, locked: r.u8(..3) == 0 },
                 47 => Command::SetBlend { layer: l, blend: [Blend::Multiply, Blend::Add, Blend::Normal][r.usize(..3)] },
                 37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };
             let worked = e.run(&c).is_ok();
+            if !matches!(c, Command::SetRate(_) | Command::SetRateKeepingFrames { .. }) {
+                let on = |p: &Project, id: Id| p.timeline(p.home(id)?)?.layer(id).map(|l| l.items.iter().map(|i| (i.id, i.start, i.len, i.kind.clone())).collect::<Vec<_>>());
+                for l in p.scenes.iter().map(|s| &s.timeline).chain([&p.main]).flat_map(|t| &t.layers).filter(|l| l.locked) {
+                    let scene_went = matches!(c, Command::DeleteScene(_)) && p.home(l.id) != Some(None);
+                    assert!(scene_went || on(&p, l.id) == on(e.project(), l.id), "seed {seed}: {c:?} changed a locked layer");
+                }
+            }
             // These push things along, and never cover any of them.
             if worked && matches!(c, Command::Extend { .. } | Command::ExtendTo { .. } | Command::Stretch { .. } | Command::SetSpeed { .. }) {
                 let now: Vec<Id> = e.project().timeline(which).unwrap().layers.iter().flat_map(|l| l.items.iter().map(|i| i.id)).collect();

@@ -20,6 +20,11 @@ const EVERY: Duration = Duration::from_millis(500);
 /// The same for a power cut, which only what has reached the disk survives. Waiting for that can
 /// take a slow disk so long that the next writes would be late, so it's done less often.
 const FLUSH_EVERY: Duration = Duration::from_secs(5);
+/// How often a window with unsaved work shows that it's still alive, in a file next to it.
+const ALIVE_EVERY: Duration = Duration::from_secs(2);
+/// Work whose window has been quiet for this long is offered, even if it's locked. An app that was
+/// force quit while the graphics driver was stuck can hold on to its files until a restart.
+pub const QUIET: Duration = Duration::from_secs(8);
 
 /// A project, and where it was last saved.
 pub type Snapshot = (Arc<Project>, Option<PathBuf>);
@@ -113,9 +118,25 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
     let mut next_write = Instant::now();
     // When what's written has to be on the disk, if it isn't yet.
     let mut flush: Option<Instant> = None;
+    let mut alive = Instant::now();
+    // What's in the file, in case that has to be made again.
+    let mut written: Option<Snapshot> = None;
     loop {
-        // Sleep until there's a message, or it's time to write what's waiting or to flush.
-        let message = match waiting.as_ref().map(|_| next_write).into_iter().chain(flush).min() {
+        if store.is_some() && Instant::now() >= alive {
+            if !path.exists() {
+                // Another window took it for left over, which can happen when the computer wakes up.
+                store = None;
+                waiting = waiting.or(written.take());
+                continue;
+            }
+            // Not in the recovery file itself: opening and closing that would drop its lock.
+            let _ = std::fs::write(beside(&path, ALIVE), []);
+            alive = Instant::now() + ALIVE_EVERY;
+        }
+        // Sleep until there's a message, or it's time to write what's waiting, to flush, or to show
+        // that it's alive.
+        let next = store.as_ref().map(|_| alive);
+        let message = match waiting.as_ref().map(|_| next_write).into_iter().chain(flush).chain(next).min() {
             Some(when) => receive.recv_timeout(when.saturating_duration_since(Instant::now())),
             None => receive.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -126,14 +147,15 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
                 continue;
             }
             Ok(Message::Saved) => {
-                (store, waiting, flush) = (None, None, None);
+                (store, waiting, written, flush) = (None, None, None, None);
                 remove(&path);
                 continue;
             }
             Ok(Message::Settle(done)) => {
                 let result = waiting.as_ref().map_or(Ok(()), |snapshot| write(&mut store, dir, &path, snapshot));
                 if result.is_ok() {
-                    if waiting.take().is_some() {
+                    if waiting.is_some() {
+                        written = waiting.take();
                         flush.get_or_insert(Instant::now() + FLUSH_EVERY);
                     }
                     let _ = done.send(());
@@ -157,7 +179,7 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
         if let Some(snapshot) = waiting.as_ref().filter(|_| now >= next_write) {
             match write(&mut store, dir, &path, snapshot) {
                 Ok(()) => {
-                    waiting = None;
+                    written = waiting.take();
                     flush.get_or_insert(now + FLUSH_EVERY);
                     set(problem, None);
                 }
@@ -206,11 +228,39 @@ fn write(store: &mut Option<Store>, dir: &Path, path: &Path, (project, saved_at)
     })
 }
 
+const ALIVE: &str = "-alive";
+
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
 fn remove(path: &Path) {
     // The log goes first. Without its file it would be left behind for good.
-    for end in ["-wal", "-shm", "-journal", ""] {
-        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    for end in ["-wal", "-shm", "-journal", ALIVE, ""] {
+        let _ = std::fs::remove_file(beside(path, end));
     }
+}
+
+/// When a recovery file was last touched by its window.
+fn touched(file: &Path) -> SystemTime {
+    let when = |end| beside(file, end).metadata().and_then(|m| m.modified()).ok();
+    ["", "-wal", ALIVE].into_iter().filter_map(when).max().unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Copies work out of a locked file that nobody has touched for a while, and returns the copy. The
+/// original only goes once the copy is known to be good.
+fn take_over(file: &Path) -> Option<PathBuf> {
+    // A time in the future means the clock has changed, and says nothing.
+    if touched(file).elapsed().ok()? < QUIET {
+        return None;
+    }
+    let copy = file.with_file_name(format!("{:016x}.{EXTENSION}", fastrand::u64(..)));
+    let copied = ["", "-wal"].into_iter().filter(|end| beside(file, end).exists()).try_for_each(|end| std::fs::copy(beside(file, end), beside(&copy, end)).map(|_| ()));
+    let good = copied.is_ok() && connect(&copy).and_then(|db| file::read(&db)).is_ok();
+    remove(if good { file } else { &copy });
+    good.then_some(copy)
 }
 
 /// Work left behind by a crash.
@@ -242,17 +292,28 @@ fn connect(file: &Path) -> Result<Connection, Error> {
     Ok(db)
 }
 
+fn is_locked(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+}
+
 /// Everything left behind by crashes, newest first. Projects open in another window are skipped.
 pub fn find(dir: &Path) -> Vec<Found> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut found: Vec<Found> = entries
         .filter_map(|e| {
-            let file = e.ok()?.path();
+            let mut file = e.ok()?.path();
             if file.extension()? != EXTENSION {
                 return None;
             }
-            let path: Option<String> = connect(&file).ok()?.query_row("SELECT path FROM origin WHERE id = 1", [], |r| r.get(0)).ok()?;
-            let when = file.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let when = touched(&file);
+            let origin = |file: &Path| connect(file).ok().map(|db| db.query_row("SELECT path FROM origin WHERE id = 1", [], |r| r.get::<_, Option<String>>(0)));
+            let path = match origin(&file)? {
+                Err(why) if is_locked(&why) => {
+                    file = take_over(&file)?;
+                    origin(&file)?.ok()?
+                }
+                other => other.ok()?,
+            };
             Some(Found { file, path: path.map(PathBuf::from), when })
         })
         .collect();

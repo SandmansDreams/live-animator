@@ -64,12 +64,18 @@ pub enum Look {
     Arrive(f32),
     /// Holds a crossfade together.
     Whole,
-    Blur { size: f32, edges: bool },
+    /// Sideways, and up and down.
+    Blur { size: Vec2, edges: bool },
     /// Each from -1 to 1, and `hue` in degrees.
     Color { brightness: f32, contrast: f32, saturation: f32, warmth: f32, hue: f32 },
     /// Every color in it changes in the same way.
     Tone(Tone),
     Glow { size: f32, strength: f32, least: f32 },
+    /// A shadow, shade or glow in the shape of what it's on: moved over by `by`, softened and made
+    /// `strength` times as strong. It's under it, or on it and only along the edges.
+    Shadow { color: Color, size: Vec2, by: Vec2, strength: f32, inside: bool, rest: Rest },
+    /// Light on the edges facing away from `by`, and shade on the ones facing that way.
+    Bevel { light: Color, dark: Color, size: Vec2, by: Vec2, strength: f32, inside: bool, outside: bool, rest: Rest },
     /// A different `seed` gives different specks.
     Grain { strength: f32, size: f32, seed: u32 },
     Vignette { strength: f32, size: f32, softness: f32 },
@@ -78,6 +84,17 @@ pub enum Look {
     /// Mixes with what's under it in some other way than covering it. What's under it is everything
     /// before it in the group that it's right inside of.
     Blend(Blend),
+}
+
+/// What becomes of the artwork that something has a shadow of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rest {
+    #[default]
+    Shown,
+    /// There's a hole in its shape.
+    Cut,
+    /// Not there, so all of the shadow shows.
+    Hidden,
 }
 
 impl Placed {
@@ -239,7 +256,7 @@ impl Picture {
                 }
                 What::Opacity => (part("amount") < 1.0).then_some(Look::Fade(part("amount"))),
                 What::Fade => Some(e.faded(t, len)).filter(|f| *f < 1.0).map(Look::Fade),
-                What::Blur => (get("size") > 0.0).then_some(Look::Blur { size: get("size") * scale, edges: get("edges") > 0.5 }),
+                What::Blur => Some(e.softness(t) * scale).filter(|s| *s != Vec2::ZERO).map(|size| Look::Blur { size, edges: get("edges") > 0.5 }),
                 What::Color => {
                     let look =
                         Look::Color { brightness: part("brightness"), contrast: part("contrast"), saturation: part("saturation"), warmth: part("warmth"), hue: get("hue") };
@@ -248,6 +265,7 @@ impl Picture {
                 }
                 What::Tint | What::Channels => e.tone(t).filter(|t| *t != Tone::SAME).map(Look::Tone),
                 What::Glow => (get("strength") > 0.0).then_some(Look::Glow { size: get("size") * scale, strength: part("strength"), least: part("least") }),
+                What::Shadow | What::InnerShade | What::ColoredGlow | What::Bevel => edging(e, t, scale),
                 What::Grain => (get("strength") > 0.0).then_some(Look::Grain { strength: part("strength"), size: get("size") * scale, seed }),
                 What::Vignette => {
                     (get("strength") > 0.0).then_some(Look::Vignette { strength: part("strength"), size: part("size"), softness: part("softness") })
@@ -260,6 +278,34 @@ impl Picture {
         }
         at
     }
+}
+
+/// What an effect on the edges of something does at a moment.
+fn edging(e: &Effect, t: Tick, scale: f32) -> Option<Look> {
+    let get = |key: &str| e.get(key, t);
+    let yes = |key: &str| get(key) > 0.5;
+    let color = |keys: [&str; 3], opacity: &str| {
+        let [r, g, b] = keys.map(|k| get(k).round() as u8);
+        Color([r, g, b, (get(opacity) * 2.55).round() as u8])
+    };
+    let first = color(["red", "green", "blue"], "opacity");
+    let (size, strength) = (e.softness(t) * scale, get("strength") / 100.0);
+    // Light comes from the same side whichever way something is turned.
+    let (down, across) = get("angle").to_radians().sin_cos();
+    let by = Vec2::new(across, down) * (get("distance") * scale);
+    let rest = if yes("cut") { Rest::Cut } else { Rest::Shown };
+    let inside = e.what == What::InnerShade || yes("inside");
+    let look = match e.what {
+        What::Bevel => Look::Bevel { light: first, dark: color(["dark_red", "dark_green", "dark_blue"], "dark_opacity"), size, by, strength, inside, outside: yes("outside"), rest },
+        What::Shadow if yes("alone") => Look::Shadow { color: first, size, by, strength, inside, rest: Rest::Hidden },
+        _ => Look::Shadow { color: first, size, by, strength, inside, rest },
+    };
+    let nothing = match look {
+        Look::Bevel { light, dark, inside, outside, .. } => (light.0[3] == 0 && dark.0[3] == 0) || by == Vec2::ZERO || !(inside || outside),
+        _ => first.0[3] == 0,
+    };
+    // Without the artwork, nothing is something too.
+    (rest != Rest::Shown || yes("alone") || !(nothing || strength <= 0.0)).then_some(look)
 }
 
 /// The one question everything else asks: what does the project look like at `t`?

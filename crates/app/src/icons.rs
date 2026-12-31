@@ -14,6 +14,9 @@ pub const BRUSH_TIP: &str = p::DOTS_THREE_CIRCLE;
 pub const RESET: &str = p::ARROW_COUNTER_CLOCKWISE;
 pub const FIND: &str = p::MAGNIFYING_GLASS;
 pub const RECENT: &str = p::CLOCK_COUNTER_CLOCKWISE;
+pub const PIVOT: &str = p::CROSSHAIR;
+pub const LOCKED: &str = p::LOCK_SIMPLE;
+pub const UNLOCKED: &str = p::LOCK_SIMPLE_OPEN;
 pub const EASING: &str = p::BEZIER_CURVE;
 
 pub fn of(action: Action) -> &'static str {
@@ -35,6 +38,8 @@ pub fn of(action: Action) -> &'static str {
         Action::SelectAll => p::SELECTION_ALL,
         Action::Rename => p::TEXTBOX,
         Action::MakeScene | Action::ScenesPanel => FILM_SLATE,
+        Action::SelectColor => p::SELECTION_PLUS,
+        Action::TieColor => p::LINK_SIMPLE,
         Action::LinesToFills => p::LINE_SEGMENTS,
         Action::OpenScene => p::SIGN_IN,
         Action::LeaveScene => p::ARROW_BEND_UP_LEFT,
@@ -64,6 +69,7 @@ pub fn of(action: Action) -> &'static str {
         Action::NewGuide | Action::GuideLayer => p::RULER,
         Action::NewMask | Action::MaskLayer | Action::MaskedLayer => p::MASK_HAPPY,
         Action::HideLayer => EYE,
+        Action::LockLayer => LOCKED,
         Action::Play => PLAY,
         Action::Preview => p::MONITOR_PLAY,
         Action::Record => p::MICROPHONE,

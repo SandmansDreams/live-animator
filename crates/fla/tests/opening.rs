@@ -139,6 +139,58 @@ fn text_stays_text_unless_titles_cannot_do_it() {
     assert!(!titles.iter().any(|t| t.contains("wraps") || t.contains("Corpus")), "{titles:?}");
 }
 
+/// A copy of a sample with some of its text changed.
+fn changed(name: &str, file: &str, from: &str, to: &str) -> (Project, Vec<String>, tempfile::TempDir) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            if e.path().is_dir() { copy(&e.path(), &to.join(e.file_name())) } else { std::fs::copy(e.path(), to.join(e.file_name())).unwrap(); }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let there = dir.path().join(name);
+    copy(&sample(name), &there);
+    let was = std::fs::read_to_string(there.join(file)).unwrap();
+    assert!(was.contains(from), "{file} doesn't have {from}");
+    std::fs::write(there.join(file), was.replace(from, to)).unwrap();
+    let o = fla::open(&there, &dir.path().join("media")).unwrap();
+    (o.project, o.notes, dir)
+}
+
+/// Flash has no margin around text that only shows, so its letters begin right where its box does.
+#[test]
+fn text_is_exactly_where_flash_puts_it() {
+    let (p, notes, _dir) = changed("text", "DOMDocument.xml", "Corpus&#xD;", "HHH&#xD;");
+    if notes.iter().any(|n| n.contains("no fonts")) {
+        return;
+    }
+    let letters = evaluate(&p, engine::Tick::ZERO).drawings.iter().flat_map(|d| d.drawing.shapes().iter().map(|s| s.path.bounds().transformed(&d.at)).collect::<Vec<_>>()).filter(|b| b.min.y < 60.0 && b.min.x > 10.0 && b.max.x < 200.0).fold(Rect::EMPTY, |a, b| a.union(&b));
+    // The box is at 20, 16, and an H at this size starts about 2 pixels into its own space.
+    assert!((20.0..23.0).contains(&letters.min.x), "{letters:?}");
+}
+
+/// In Flash that's only for whoever is working on the symbol.
+#[test]
+fn a_layer_hidden_inside_a_symbol_still_shows() {
+    let shown = |p: &Project| evaluate(p, engine::Tick::ZERO).drawings.len();
+    let (whole, _, _dir) = open("symbols");
+    let (p, notes, _dir) = changed("symbols", "LIBRARY/Parts/Badge.xml", "<DOMLayer ", "<DOMLayer visible=\"false\" ");
+    assert_eq!(shown(&p), shown(&whole));
+    assert!(!notes.iter().any(|n| n.contains("hidden")), "{notes:?}");
+    // On the main timeline, it's hidden on the stage in Flash too.
+    let (p, notes, _dir) = changed("symbols", "DOMDocument.xml", "<DOMLayer ", "<DOMLayer visible=\"false\" ");
+    assert_eq!(shown(&p), 0);
+    assert!(notes.iter().any(|n| n.contains("hidden layers")), "{notes:?}");
+}
+
+#[test]
+fn a_locked_layer_stays_locked() {
+    let (p, _, _dir) = changed("symbols", "DOMDocument.xml", "<DOMLayer ", "<DOMLayer locked=\"true\" ");
+    assert!(p.main.layers.iter().all(|l| l.locked));
+    let (p, _, _dir) = open("symbols");
+    assert!(p.main.layers.iter().all(|l| !l.locked));
+}
+
 /// AniCraft's own preview plays on past scripts, so there's nothing there to compare with.
 #[test]
 fn a_symbol_that_a_script_stops_stays_stopped() {
@@ -336,4 +388,19 @@ fn blend_modes_come_over_and_what_we_lack_is_said() {
     println!("{blends:?} {notes:?}");
     assert_eq!(blends, ["Add", "Difference", "Hard Light", "Multiply", "Overlay", "Screen"]);
     assert!(notes.iter().any(|n| n.contains("Subtract, Invert")));
+}
+
+#[test]
+fn filters_come_over_as_effects() {
+    use engine::What;
+    let (p, notes, _dir) = open("filters");
+    let effects: Vec<_> = p.items().flat_map(|i| &i.effects).collect();
+    let count = |what| effects.iter().filter(|e| e.what == what).count();
+    assert_eq!([What::Shadow, What::InnerShade, What::ColoredGlow, What::Bevel, What::Blur, What::Color].map(count), [4, 0, 2, 2, 1, 1]);
+    let get = |what, n: usize, key: &str| effects.iter().filter(|e| e.what == what).nth(n).unwrap().get(key, engine::Tick::ZERO);
+    let shadows: Vec<_> = (0..4).map(|n| (get(What::Shadow, n, "distance"), get(What::Shadow, n, "cut"), get(What::Shadow, n, "alone"))).collect();
+    assert!(shadows.contains(&(6.0, 0.0, 0.0)) && shadows.contains(&(4.0, 1.0, 0.0)) && shadows.contains(&(5.0, 0.0, 1.0)), "{shadows:?}");
+    // 8 across and 2 down.
+    assert_eq!((get(What::Blur, 0, "wide"), get(What::Blur, 0, "tall")), (100.0, 25.0));
+    assert!(notes.iter().any(|n| n == "2 glows and bevels with gradients (now with plain colors)"), "{notes:?}");
 }

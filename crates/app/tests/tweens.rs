@@ -207,3 +207,64 @@ fn the_path_of_a_tween_bends_and_straightens() {
     assert!(near(seen(&w, 23)[0], (1380, 640)));
     assert_eq!(w.state().editor.can_undo(), Some("Bend Path"));
 }
+
+#[test]
+fn the_pivot_can_be_dragged_and_things_turn_and_scale_around_it() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::R);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (760.0, 340.0), (1160.0, 740.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 900.0, 500.0);
+    plain(&mut w, Key::F8);
+    let motion = |w: &Window| w.state().project().main.layers[0].items[0].motion().unwrap().clone();
+    let middle = motion(&w).pivot;
+    // Close to the corner, it snaps to it.
+    drag_stage(&mut w, (960.0, 540.0), (764.0, 734.0), Modifiers::NONE);
+    assert_eq!(w.state().editor.can_undo(), Some("Move Pivot"));
+    let corner = motion(&w).pivot;
+    assert!((corner - middle).distance(geom::Vec2::new(-200.0, 200.0)) < 0.5, "{corner:?} from {middle:?}");
+    assert!(near(seen(&w, 0)[0], (960, 540)), "moving the pivot moved the scene");
+    picture(&mut w, "pivot");
+    // A quarter turn goes around that corner.
+    let top = on_stage(&w, 960.0, 340.0) - eframe::egui::vec2(0.0, 22.0);
+    let c = on_stage(&w, 760.0, 740.0);
+    let to = c + (top - c).rot90();
+    drag(&mut w, top, to, Modifiers::SHIFT);
+    let at = seen(&w, 0)[0];
+    assert!(near(at, (560, 540)), "{at:?}");
+    key(&mut w, CMD, Key::Z);
+    // So does scaling with Alt.
+    drag_stage(&mut w, (1160.0, 340.0), (1260.0, 240.0), Modifiers::ALT);
+    assert!(near(seen(&w, 0)[0], (1010, 490)), "{:?}", seen(&w, 0));
+    key(&mut w, CMD, Key::Z);
+    push(&mut w, "Center Pivot");
+    assert!(motion(&w).pivot.distance(middle) < 0.5);
+    assert!(w.query_by_label("Center Pivot").is_none());
+}
+
+#[test]
+fn shapes_have_a_pivot_while_they_are_selected() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    plain(&mut w, Key::R);
+    push(&mut w, "Outline it");
+    drag_stage(&mut w, (760.0, 340.0), (1160.0, 740.0), Modifiers::NONE);
+    plain(&mut w, Key::V);
+    click_stage(&mut w, 940.0, 520.0);
+    let project = w.state().project().clone();
+    drag_stage(&mut w, (960.0, 540.0), (1100.0, 540.0), Modifiers::NONE);
+    assert_eq!(*w.state().project(), project, "a pivot of shapes isn't kept in the project");
+    let half = |w: &mut Window| {
+        let top = on_stage(w, 960.0, 340.0) - eframe::egui::vec2(0.0, 22.0);
+        let c = on_stage(w, 1100.0, 540.0);
+        drag(w, top, c + (c - top), Modifiers::SHIFT);
+    };
+    half(&mut w);
+    assert!(near(seen(&w, 0)[0], (1240, 540)), "{:?}", seen(&w, 0));
+    // It stays where it was put when they've moved, and goes along with them when they're dragged.
+    let f = w.state().picked.as_ref().unwrap();
+    let pivot = f.by.apply(f.pivot.unwrap());
+    assert!(pivot.distance(geom::Vec2::new(1100.0, 540.0)) < 1.0, "{pivot:?}");
+}

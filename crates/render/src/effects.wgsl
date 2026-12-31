@@ -9,6 +9,8 @@ struct How {
     // What each means depends on the pass.
     a: vec4f,
     b: vec4f,
+    c: vec4f,
+    d: vec4f,
 }
 
 @group(0) @binding(0) var first: texture_2d<f32>;
@@ -71,10 +73,10 @@ fn chance(p: vec2i, seed: u32) -> f32 {
     return vec4f(clamp(plain(c), vec3f(0.0), vec3f(1.0)) + bit, clamp(c.a, 0.0, 1.0));
 }
 
-// Half the size each way.
+// Half the size, in the directions where `a` is 2.
 @fragment fn shrink(in: Corner) -> @location(0) vec4f {
     let size = vec2f(textureDimensions(first));
-    return textureSampleLevel(first, smoothly, floor(in.at.xy) * 2.0 / size + 1.0 / size, 0.0);
+    return textureSampleLevel(first, smoothly, (floor(in.at.xy) + 0.5) * how.a.xy / size, 0.0);
 }
 
 // Along `a.xy`, spread out by `a.z` pixels.
@@ -117,6 +119,40 @@ fn blurred(in: Corner) -> vec4f {
     let glow = blurred(in) * how.b.y;
     let a = min(c.a + glow.a * (1.0 - c.a), 1.0);
     return vec4f(min(c.rgb + glow.rgb, vec3f(a)), a);
+}
+
+// How much there is of the blurred version, `by` pixels further.
+fn soft_at(in: Corner, by: vec2f) -> f32 {
+    return textureSampleLevel(second, smoothly, (in.at.xy + by) * how.a.xy, 0.0).a;
+}
+
+// Puts something inside the edges of the artwork and something outside them, both premultiplied.
+fn with_artwork(c: vec4f, inside: vec4f, outside: vec4f) -> vec4f {
+    let on = inside * c.a;
+    let under = outside * (1.0 - c.a);
+    if how.b.z > 0.5 { return on + under; }
+    return on + c * (1.0 - inside.a) + under;
+}
+
+// `a.zw` is how far it's moved. `b` is the strength, whether it's inside, and what becomes of the
+// artwork. `c` is the color.
+@fragment fn shadow(in: Corner) -> @location(0) vec4f {
+    let c = here(in);
+    let soft = soft_at(in, -how.a.zw);
+    let inside = how.b.y > 0.5;
+    let shade = how.c * clamp(select(soft, 1.0 - soft, inside) * how.b.x, 0.0, 1.0);
+    if how.b.z > 1.5 { return shade * select(1.0, c.a, inside); }
+    if inside { return with_artwork(c, shade, vec4f(0.0)); }
+    return with_artwork(c, vec4f(0.0), shade);
+}
+
+// The same, with whether it's outside too in `b.w`, the light in `c` and the shade in `d`.
+@fragment fn bevel(in: Corner) -> @location(0) vec4f {
+    let c = here(in);
+    // Above 0 on the edges that face the light.
+    let facing = clamp((soft_at(in, how.a.zw) - soft_at(in, -how.a.zw)) * how.b.x, -1.0, 1.0);
+    let edge = select(how.d * -facing, how.c * facing, facing > 0.0);
+    return with_artwork(c, edge * how.b.y, edge * how.b.w);
 }
 
 // `a` is brightness, contrast, saturation and warmth, and `b.x` the hue.

@@ -73,6 +73,9 @@ pub struct Layer {
     /// Neither seen nor heard.
     #[serde(default)]
     pub hidden: bool,
+    /// Nothing on it can be changed, or picked on the stage. It still shows, and it's still exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Only here to work from. It's left out of every export, and of the scene's instances.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guide: bool,
@@ -236,7 +239,7 @@ impl Paint {
     }
     /// Whether two shapes painted with these look like the same color. Where a gradient lies doesn't
     /// matter.
-    pub(crate) fn alike(&self, o: &Paint) -> bool {
+    pub fn alike(&self, o: &Paint) -> bool {
         match (self, o) {
             (Paint::Gradient(a), Paint::Gradient(b)) => a.placed(b.place) == **b,
             _ => self == o,
@@ -429,7 +432,15 @@ impl Item {
 
 impl Layer {
     pub fn new(name: impl Into<String>) -> Layer {
-        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, masking: Masking::None, blend: Blend::Normal, items: Vec::new(), effects: Vec::new() }
+        Layer { id: Id::new(), name: name.into(), hidden: false, locked: false, guide: false, masking: Masking::None, blend: Blend::Normal, items: Vec::new(), effects: Vec::new() }
+    }
+    /// Whether what's on it can be picked and changed on the stage.
+    pub fn in_reach(&self) -> bool {
+        !self.hidden && !self.locked
+    }
+    /// Whether everything that a lock looks after is the same: what's on it, and how that looks.
+    pub(crate) fn is_as_locked(&self, was: &Layer) -> bool {
+        self.items == was.items && self.effects == was.effects && (self.guide, self.masking, self.blend) == (was.guide, was.masking, was.blend)
     }
     /// Whether it's seen and heard. Guides only are on the timeline that's being worked on.
     pub fn shows(&self, guides: bool) -> bool {

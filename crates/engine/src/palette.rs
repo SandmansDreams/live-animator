@@ -58,22 +58,37 @@ pub fn color_of(palette: &[Swatch], paint: &Paint) -> Color {
 
 /// Turns everything tied to a locked swatch into its plain color.
 pub(crate) fn untie(project: &mut Project, swatch: Id, color: Color) {
-    let tied = Paint::Swatch(swatch);
+    repaint(project, &Paint::Swatch(swatch), &Paint::Color(color));
+}
+
+/// How many shapes and titles in the project have one of these paints. Artwork used in several places
+/// counts once.
+pub fn count(project: &Project, paints: &[Paint]) -> usize {
+    let has = |p: &Paint| paints.iter().any(|q| p.alike(q));
+    let titles = project.items().filter_map(|i| i.title()).collect::<Vec<_>>();
+    // The letters of a title aren't shapes to anyone.
+    let mut seen: std::collections::HashSet<Id> = titles.iter().map(|t| t.drawing.id).collect();
+    let shapes: usize = project.drawings().filter(|d| seen.insert(d.id)).map(|d| d.shapes().iter().filter(|s| has(&s.paint)).count()).sum();
+    shapes + titles.iter().filter(|t| has(&t.words.paint)).count()
+}
+
+/// Gives everything in the project that has one paint another one.
+pub(crate) fn repaint(project: &mut Project, from: &Paint, to: &Paint) {
     let mut done: std::collections::HashMap<Id, Arc<Drawing>> = std::collections::HashMap::new();
-    let titles = project.timelines_mut().flat_map(|t| &mut t.layers).filter(|l| l.items.iter().any(|i| i.title().is_some_and(|t| t.words.paint == tied)));
+    let titles = project.timelines_mut().flat_map(|t| &mut t.layers).filter(|l| l.items.iter().any(|i| i.title().is_some_and(|t| t.words.paint == *from)));
     for item in titles.flat_map(|l| &mut Arc::make_mut(l).items) {
         if let Kind::Title(t) = &mut item.kind
-            && t.words.paint == tied
+            && t.words.paint == *from
         {
-            t.words.paint = Paint::Color(color);
+            t.words.paint = to.clone();
         }
     }
     for d in project.drawings_mut() {
         if let Some(new) = done.get(&d.id) {
             *d = new.clone();
-        } else if d.shapes().iter().any(|s| s.paint == tied) {
-            let freed = d.shapes().iter().map(|s| if s.paint == tied { Shape { paint: Paint::Color(color), ..s.clone() } } else { s.clone() });
-            let new = Arc::new(d.with(freed.collect()));
+        } else if d.shapes().iter().any(|s| s.paint == *from) {
+            let painted = d.shapes().iter().map(|s| if s.paint == *from { Shape { paint: to.clone(), ..s.clone() } } else { s.clone() });
+            let new = Arc::new(d.with(painted.collect()));
             done.insert(d.id, new.clone());
             *d = new;
         }

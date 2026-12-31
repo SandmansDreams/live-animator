@@ -535,3 +535,33 @@ fn blend_modes_in_an_swf() {
     assert_eq!((all.len(), inside.len(), pictures), (11, 0, 10));
     assert_eq!(export::limits(s.editor.project(), false).baked.unwrap(), "Soft Light layers with everything under them");
 }
+
+#[test]
+fn shadows_glows_and_blurs_in_an_swf() {
+    use engine::What;
+    let mut s = Set::new();
+    let (layer, item) = s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 10);
+    for what in [What::Shadow, What::Bevel, What::Blur] {
+        s.run(Command::AddEffect { on: vec![Target::Item(item)], what });
+    }
+    let filters = |s: &Set| {
+        let file = read(&s.make(SWF, "a.swf"));
+        let tags = file.tags();
+        let placed = tags.iter().filter_map(|t| if let swf::Tag::PlaceObject(p) = t { p.filters.clone() } else { None }).collect::<Vec<_>>();
+        (placed, count(&tags, is_bitmap), count(&tags, |t| matches!(t, swf::Tag::DefineSprite(_))))
+    };
+    // All of them are Flash's own, on one thing, in the same order.
+    let (placed, pictures, sprites) = filters(&s);
+    let [swf::Filter::DropShadowFilter(shadow), swf::Filter::BevelFilter(bevel), swf::Filter::BlurFilter(blur)] = placed[0].as_slice() else { panic!("{placed:?}") };
+    assert_eq!((placed.len(), pictures, sprites), (1, 0, 1));
+    assert!((shadow.angle.to_f32() - 45f32.to_radians()).abs() < 1e-3 && (shadow.distance.to_f32() - 12.0).abs() < 1e-3 && !shadow.is_inner() && !shadow.hide_object() && shadow.color.a == 128);
+    assert!(bevel.is_inner() && !bevel.is_on_top() && bevel.num_passes() == 3 && bevel.highlight_color.r == 255);
+    assert_eq!((blur.blur_x.to_f32(), blur.num_passes()), (10.0, 3));
+    assert_eq!(export::limits(s.editor.project(), false), export::Limits::default());
+    // A fade around it fades the shadow too, without a picture.
+    s.run(Command::AddEffect { on: vec![Target::Layer(layer)], what: What::Opacity });
+    let effect = s.editor.project().effects(Target::Layer(layer)).unwrap()[0].id;
+    s.run(Command::SetKnob { on: Target::Layer(layer), effect, to: vec![("amount".into(), 50.0)], frame: 0 });
+    let (placed, pictures, _) = filters(&s);
+    assert_eq!((placed.len(), placed[0].len(), pictures), (1, 3, 0));
+}

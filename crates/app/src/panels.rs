@@ -367,6 +367,9 @@ impl App {
                 *if self.coloring_lines { &mut self.line } else { &mut self.fill } = new.paint();
             }
         }
+        if button(ui, icons::of(Action::TieColor), "Tie Color to Swatch").on_hover_text(crate::help::about(Action::TieColor)).clicked() {
+            self.tie_color(Some(s.clone()));
+        }
         if button(ui, icons::TRASH, "Delete Swatch").clicked() {
             self.run(&Command::DeleteSwatch(s.id));
         }
@@ -500,6 +503,9 @@ impl App {
                 field(ui, "Turn", &mut p.turn, 1.0, "°", false);
                 field(ui, "Skew", &mut p.skew, 1.0, "°", true);
             });
+        }
+        if self.selection_frame().is_some_and(|f| f.is_off_center()) && button(ui, icons::PIVOT, "Center Pivot").on_hover_text("Turn and scale around the middle again. The pivot is the small circle on the stage, and you can drag it.").clicked() {
+            self.center_pivot();
         }
         // Until it moves, there's Create Motion Tween instead.
         if tweened(item).is_none() {

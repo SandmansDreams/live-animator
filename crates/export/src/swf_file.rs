@@ -8,7 +8,7 @@ use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
 use engine::pixels::Area;
 use engine::picture::outermost;
-use engine::{Blend, Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Pixels, Placed, Project, Shape, Still, Tick, Tone, What};
+use engine::{Blend, Color, Drawing, Effect, Gradient, Group, Id, Item, Look, Masking, MediaKind, Paint, Past, Picture, Pixels, Placed, Project, Rest, Shape, Still, Tick, Tone, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
 use kurbo::{CubicBez, ParamCurve, Point as At, QuadBez};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use swf::write::write_tag;
 use swf::{
-    AudioCompression, BitmapFormat, ColorTransform, Compression, DefineBitsJpeg3, DefineBitsLossless, FileAttributes, FillStyle, Fixed8, Fixed16, GradientInterpolation, GradientRecord, GradientSpread, Header, LineStyle, Matrix,
+    AudioCompression, BevelFilter, BevelFilterFlags, BitmapFormat, BlurFilter, BlurFilterFlags, ColorTransform, Compression, DefineBitsJpeg3, DefineBitsLossless, DropShadowFilter, DropShadowFilterFlags, FileAttributes, FillStyle, Filter, Fixed8, Fixed16, GradientInterpolation, GradientRecord, GradientSpread, Header, LineStyle, Matrix,
     PlaceObject, PlaceObjectAction, Point, PointDelta, Rectangle, RemoveObject, ShapeFlag, ShapeRecord, ShapeStyles, SoundFormat, SoundStreamHead, Sprite, StyleChangeData, Tag, Twips,
 };
 
@@ -61,7 +61,12 @@ pub fn limits(project: &Project, hidden: bool) -> Limits {
     for_each_timeline(project, None, &mut |t| {
         let layers = t.layers.iter().filter(|l| !l.hidden);
         let effects = layers.flat_map(|l| l.effects.iter().chain(l.items.iter().flat_map(|i| &i.effects))).chain(&t.effects);
-        for e in effects.filter(|e| !e.off && matches!(e.what, What::Blur | What::Color | What::Glow | What::Grain | What::Vignette)) {
+        let bakes = |e: &Effect| match e.what {
+            What::Blur => e.get("edges", Tick::ZERO) > 0.5,
+            What::Color | What::Glow | What::Grain | What::Vignette => true,
+            _ => false,
+        };
+        for e in effects.filter(|e| !e.off && bakes(e)) {
             baked.insert(e.what.about().name.to_lowercase());
         }
         for l in t.layers.iter().filter(|l| !l.hidden && l.masking != Masking::Mask && own_blend(l.blend).is_none()) {
@@ -73,6 +78,10 @@ pub fn limits(project: &Project, hidden: bool) -> Limits {
             if l.items.iter().any(|i| see_through(i) || i.clip().is_some_and(|_| i.motion().is_some()) || i.effects.iter().any(fades)) || l.effects.iter().any(fades) {
                 baked.insert("masks with pictures or see-through parts in them".to_owned());
             }
+        }
+        // With the background in it, a blur of everything can't be SWF's own.
+        if std::ptr::eq(t, Arc::as_ptr(&project.main)) && t.effects.iter().any(|e| !e.off && e.what == What::Blur) {
+            baked.insert("blur".to_owned());
         }
         if shown(t).any(|i| i.into.is_some()) {
             baked.insert("crossfades".to_owned());
@@ -141,7 +150,7 @@ pub(crate) fn write(reel: &mut Reel, video: bool, count: i64, to: &Path, progres
 }
 
 /// Something on the stage.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Thing {
     /// What it is, by its number in the file.
     id: u16,
@@ -153,15 +162,14 @@ struct Thing {
     /// How many of the things right on top of it this is a mask for. If it's any, it isn't shown.
     masks: u16,
     blend: Blend,
+    /// Shadows and such, the first one first. Flash does these before it changes the colors.
+    filters: Vec<Filter>,
 }
 
 impl Thing {
-    /// Everything about it, as numbers.
-    fn key(&self) -> [i32; 16] {
-        let Matrix { a, b, c, d, tx, ty } = self.at;
-        let [r, g, b2] = self.times.map(|v| v.get().into());
-        let [x, y, z] = self.plus.map(i32::from);
-        [self.id.into(), a.get(), b.get(), c.get(), d.get(), tx.get(), ty.get(), self.alpha.get().into(), r, g, b2, x, y, z, self.masks.into(), self.blend as i32]
+    /// Whether nothing is done to it but moving it around.
+    fn is_plain(&self) -> bool {
+        self.masks == 0 && self.blend == Blend::Normal && self.alpha == Fixed8::ONE && self.times == [Fixed8::ONE; 3] && self.plus == [0; 3]
     }
 }
 
@@ -179,7 +187,7 @@ impl Around {
 
     fn thing(&self, id: u16, at: Matrix) -> Thing {
         let Tone { times, plus } = self.tone;
-        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16), masks: 0, blend: Blend::Normal }
+        Thing { id, at, alpha: Fixed8::from_f32(self.alpha), times: times.map(Fixed8::from_f32), plus: plus.map(|v| (v * 255.0).round() as i16), masks: 0, blend: Blend::Normal, filters: Vec::new() }
     }
 }
 
@@ -201,7 +209,7 @@ struct Book<'a> {
     masks: HashMap<Vec<(Id, [u32; 6])>, Arc<Drawing>>,
     baked: VecDeque<(Picture, Option<Baked>)>,
     /// Things that were put together so they could be blended as one.
-    sprites: HashMap<Vec<[i32; 16]>, u16>,
+    sprites: HashMap<String, u16>,
     /// What's on the stage now, bottom first.
     showing: Vec<Thing>,
 }
@@ -245,7 +253,7 @@ impl Book<'_> {
             if old == new {
                 continue;
             }
-            let same = matches!((old, new), (Some(a), Some(b)) if (a.id, a.masks, a.blend) == (b.id, b.masks, b.blend));
+            let same = matches!((old, new), (Some(a), Some(b)) if (a.id, a.masks, a.blend, a.filters.is_empty()) == (b.id, b.masks, b.blend, b.filters.is_empty()));
             if old.is_some() && !same {
                 self.put(&Tag::RemoveObject(RemoveObject { depth, character_id: None }))?;
             }
@@ -314,6 +322,24 @@ impl Book<'_> {
                     let mut things = Vec::new();
                     self.run(picture, (g.from, g.to), inner, &Around::NOTHING, &mut things)?;
                     out.extend(self.sprite(things)?.map(|t| Thing { blend, ..t }));
+                }
+                _ if let Some(filter) = filter(&g.look) => {
+                    let mut things = Vec::new();
+                    self.run(picture, (g.from, g.to), inner, &Around::NOTHING, &mut things)?;
+                    // A filter only changes the colors of the thing it's on after that, so it can only be
+                    // on the same one if it doesn't.
+                    let sprite = match things.as_slice() {
+                        [one] if !one.is_plain() => self.sprite_of(things)?,
+                        // Another one of these can go on the same thing.
+                        [one] if !one.filters.is_empty() => things.pop(),
+                        _ => self.sprite(things)?,
+                    };
+                    if let Some(mut t) = sprite {
+                        t.filters.push(filter);
+                        let Tone { times, plus } = around.tone;
+                        (t.alpha, t.times, t.plus) = (Fixed8::from_f32(around.alpha), times.map(Fixed8::from_f32), plus.map(|v| (v * 255.0).round() as i16));
+                        out.push(t);
+                    }
                 }
                 Look::Fade(a) => out.extend(self.bake(part(picture, g, inner), &Around { alpha: around.alpha * a, ..*around })?),
                 _ => out.extend(self.bake(part(picture, g, with(groups, g, inner)), around)?),
@@ -467,16 +493,24 @@ impl Book<'_> {
     }
 
     /// Puts things together as one. Blending is only for those: they'd each be blended with the ones
-    /// under them otherwise, and Flash itself never blends a loose drawing.
+    /// under them otherwise, and Flash itself never blends a loose drawing. Filters are too.
     fn sprite(&mut self, mut things: Vec<Thing>) -> Result<Option<Thing>, Stopped> {
-        let Some(first) = things.first().copied() else { return Ok(None) };
-        let plain = Around::NOTHING.thing(first.id, matrix(&Affine::IDENTITY, 1));
         // One thing can be moved around without a new sprite for every frame.
-        let alone = things.len() == 1;
-        if alone {
-            things = vec![Thing { blend: first.blend, ..plain }];
+        if things.len() == 1
+            && let Some(one) = things.pop()
+        {
+            let inner = Thing { blend: one.blend, ..Around::NOTHING.thing(one.id, matrix(&Affine::IDENTITY, 1)) };
+            return Ok(self.sprite_of(vec![inner])?.map(|t| Thing { id: t.id, blend: Blend::Normal, ..one }));
         }
-        let key: Vec<_> = things.iter().map(Thing::key).collect();
+        self.sprite_of(things)
+    }
+
+    /// The same, with everything about the things kept inside it.
+    fn sprite_of(&mut self, things: Vec<Thing>) -> Result<Option<Thing>, Stopped> {
+        if things.is_empty() {
+            return Ok(None);
+        }
+        let key = format!("{things:?}");
         let id = match self.sprites.get(&key) {
             Some(id) => *id,
             None => {
@@ -488,7 +522,7 @@ impl Book<'_> {
                 id
             }
         };
-        Ok(Some(if alone { Thing { id, blend: Blend::Normal, ..first } } else { Thing { id, ..plain } }))
+        Ok(Some(Around::NOTHING.thing(id, matrix(&Affine::IDENTITY, 1))))
     }
 
     /// Adds a picture, and a rectangle filled with it to put on the stage.
@@ -602,6 +636,37 @@ fn own_blend(b: Blend) -> Option<swf::BlendMode> {
         Blend::ColorBurn | Blend::ColorDodge | Blend::SoftLight | Blend::Exclusion | Blend::Hue | Blend::Saturation | Blend::Color | Blend::Luminosity => return None,
     })
 }
+/// The same thing as one of SWF's filters, if it has it. Three rounds of its blur look just like ours.
+fn filter(look: &Look) -> Option<Filter> {
+    const ROUNDS: u8 = 3;
+    let part = |v: f32| Fixed16::from_f32(v);
+    // The most it can hold.
+    let strong = |v: f32| Fixed8::from_f32(v.min(127.0));
+    let (angle, far) = match look {
+        Look::Shadow { by, .. } | Look::Bevel { by, .. } => (part(by.y.atan2(by.x)), part(by.length())),
+        _ => (Fixed16::ZERO, Fixed16::ZERO),
+    };
+    Some(match *look {
+        Look::Blur { size, edges: false } => Filter::BlurFilter(Box::new(BlurFilter { blur_x: part(size.x), blur_y: part(size.y), flags: BlurFilterFlags::from_passes(ROUNDS) })),
+        Look::Shadow { color: c, size, strength, inside, rest, .. } => {
+            let mut flags = DropShadowFilterFlags::from_passes(ROUNDS);
+            flags.set(DropShadowFilterFlags::INNER_SHADOW, inside);
+            flags.set(DropShadowFilterFlags::KNOCKOUT, rest == Rest::Cut);
+            flags.set(DropShadowFilterFlags::COMPOSITE_SOURCE, rest != Rest::Hidden);
+            Filter::DropShadowFilter(Box::new(DropShadowFilter { color: color(c), blur_x: part(size.x), blur_y: part(size.y), angle, distance: far, strength: strong(strength), flags }))
+        }
+        Look::Bevel { light, dark, size, strength, inside, outside, rest, .. } => {
+            let mut flags = BevelFilterFlags::from_passes(ROUNDS) | BevelFilterFlags::COMPOSITE_SOURCE;
+            flags.set(BevelFilterFlags::INNER_SHADOW, inside && !outside);
+            flags.set(BevelFilterFlags::ON_TOP, inside && outside);
+            flags.set(BevelFilterFlags::KNOCKOUT, rest == Rest::Cut);
+            let (highlight_color, shadow_color) = (color(light), color(dark));
+            Filter::BevelFilter(Box::new(BevelFilter { shadow_color, highlight_color, blur_x: part(size.x), blur_y: part(size.y), angle, distance: far, strength: strong(strength), flags }))
+        }
+        _ => return None,
+    })
+}
+
 /// Whether something in there is blended with the rest of it. What's around it has to wait for that.
 fn blends(groups: &[Group]) -> bool {
     groups.iter().any(|g| matches!(g.look, Look::Blend(_)))
@@ -663,7 +728,7 @@ fn squeeze(bytes: &[u8]) -> Vec<u8> {
 
 fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'static> {
     PlaceObject {
-        version: if t.blend == Blend::Normal { 2 } else { 3 },
+        version: if t.blend == Blend::Normal && t.filters.is_empty() { 2 } else { 3 },
         action,
         depth,
         matrix: Some(t.at),
@@ -681,7 +746,7 @@ fn place(action: PlaceObjectAction, depth: u16, t: &Thing) -> PlaceObject<'stati
         name: None,
         clip_depth: (t.masks > 0).then(|| depth.saturating_add(t.masks)),
         class_name: None,
-        filters: None,
+        filters: (!t.filters.is_empty()).then(|| t.filters.clone()),
         background_color: None,
         blend_mode: own_blend(t.blend).filter(|b| *b != swf::BlendMode::Normal),
         clip_actions: None,

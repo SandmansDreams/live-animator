@@ -1,7 +1,8 @@
 //! Effects that need finished pixels, such as blur. Each group is drawn into a texture of its own,
 //! goes through these passes, and is then drawn as an image.
 
-use engine::Look;
+use engine::{Color, Look, Rest};
+use geom::Vec2;
 use std::collections::HashMap;
 use vello::peniko::ImageData;
 use vello::wgpu::{self, util::DeviceExt};
@@ -11,6 +12,9 @@ const SOFT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FINAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Textures that haven't been needed for this many draws are given up.
 const IDLE: u64 = 60;
+/// With more than this many bytes in textures, those the last draw didn't need go at once. While the
+/// size of a blur is dragged, every step can need hundreds of megabytes in sizes of its own.
+const PLENTY: u64 = 256 << 20;
 /// The widest a blur gets in one pass, in pixels. Wider ones are done at a smaller size.
 const WIDEST: f32 = 4.0;
 
@@ -43,6 +47,19 @@ pub struct Place {
 
 type Four = [f32; 4];
 
+fn premultiplied(c: Color) -> Four {
+    let [r, g, b, a] = c.0.map(|v| f32::from(v) / 255.0);
+    [r * a, g * a, b * a, a]
+}
+/// Which of the ways to treat the artwork it is, as a number.
+fn remains(rest: Rest) -> f32 {
+    match rest {
+        Rest::Shown => 0.0,
+        Rest::Cut => 1.0,
+        Rest::Hidden => 2.0,
+    }
+}
+
 /// Whether something has to be done to pixels, instead of while drawing.
 pub fn needs_pixels(look: &Look) -> bool {
     !matches!(look, Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Masked { .. } | Look::Blend(_))
@@ -51,7 +68,9 @@ pub fn needs_pixels(look: &Look) -> bool {
 /// How far around the edge a look can bring things in from, in pixels.
 pub fn reach(look: &Look, scale: f32) -> u32 {
     match look {
-        Look::Blur { size, .. } | Look::Glow { size, .. } => (size * scale * 1.5).ceil() as u32,
+        Look::Blur { size, .. } => (size.x.max(size.y) * scale * 1.5).ceil() as u32,
+        Look::Glow { size, .. } => (size * scale * 1.5).ceil() as u32,
+        Look::Shadow { size, by, .. } | Look::Bevel { size, by, .. } => ((size.x.max(size.y) * 1.5 + by.length()) * scale).ceil() as u32,
         _ => 0,
     }
 }
@@ -91,7 +110,7 @@ impl Effects {
             });
             (name, made)
         };
-        let passes = ["load", "extend", "finish", "shrink", "spread", "soften", "bright", "shine", "recolor", "tone", "grain", "vignette"].map(pass).into();
+        let passes = ["load", "extend", "finish", "shrink", "spread", "soften", "bright", "shine", "shadow", "bevel", "recolor", "tone", "grain", "vignette"].map(pass).into();
         let linear = wgpu::FilterMode::Linear;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: linear, min_filter: linear, ..Default::default() });
         Effects { layout, passes, sampler, pool: Vec::new(), draw: 0 }
@@ -99,13 +118,19 @@ impl Effects {
 
     /// Call before each drawing of the stage.
     pub fn begin(&mut self, renderer: &mut Renderer) {
-        self.draw += 1;
-        for old in self.pool.extract_if(.., |s| s.used + IDLE < self.draw) {
+        let idle = if self.bytes() > PLENTY { 0 } else { IDLE };
+        for old in self.pool.extract_if(.., |s| s.used + idle < self.draw) {
             if let Some(i) = old.image {
                 renderer.unregister_texture(i);
             }
         }
         self.pool.iter_mut().for_each(|s| s.busy = false);
+        self.draw += 1;
+    }
+    /// How much graphics memory it's holding on to.
+    pub fn bytes(&self) -> u64 {
+        let one = |t: &wgpu::Texture| u64::from(t.width()) * u64::from(t.height()) * if t.format() == SOFT { 8 } else { 4 };
+        self.pool.iter().map(|s| one(&s.texture)).sum()
     }
 
     fn take(&mut self, device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat, scene: bool) -> usize {
@@ -140,11 +165,11 @@ impl Effects {
         renderer.render_to_texture(device, queue, scene, &view, &params).map_err(|e| e.to_string())?;
 
         let mut work = Work { effects: self, device, commands: device.create_command_encoder(&Default::default()), at: *at };
-        let mut now = work.pass("load", drawn, None, at.size, [0.0; 4], [0.0; 4]);
+        let mut now = work.pass("load", drawn, None, at.size, &[]);
         work.done(drawn);
         if at.whole && looks.iter().any(|l| reach(l, 1.0) > 0) {
             let m = at.to_pixels.m;
-            let next = work.pass("extend", now, None, at.size, [m[0], m[2], m[4], 0.0], [m[1], m[3], m[5], 0.0]);
+            let next = work.pass("extend", now, None, at.size, &[[m[0], m[2], m[4], 0.0], [m[1], m[3], m[5], 0.0]]);
             work.done(now);
             now = next;
         }
@@ -153,7 +178,7 @@ impl Effects {
             work.done(now);
             now = next;
         }
-        let last = work.pass("finish", now, None, at.size, [0.0; 4], [0.0; 4]);
+        let last = work.pass("finish", now, None, at.size, &[]);
         work.done(now);
         queue.submit([work.commands.finish()]);
 
@@ -179,11 +204,12 @@ impl Work<'_> {
         self.effects.pool[n].busy = false;
     }
 
-    fn pass(&mut self, name: &str, first: usize, second: Option<usize>, size: (u32, u32), a: Four, b: Four) -> usize {
+    fn pass(&mut self, name: &str, first: usize, second: Option<usize>, size: (u32, u32), with: &[Four]) -> usize {
         let out = self.effects.take(self.device, size, if name == "finish" { FINAL } else { SOFT }, false);
         let back = self.at.to_pixels.inverse().unwrap_or(geom::Affine::IDENTITY).m;
         let stage = [self.at.stage.0 as f32, self.at.stage.1 as f32, 0.0, 0.0];
-        let how = [[back[0], back[2], back[4], 0.0], [back[1], back[3], back[5], 0.0], stage, a, b];
+        let more = |n: usize| with.get(n).copied().unwrap_or_default();
+        let how = [[back[0], back[2], back[4], 0.0], [back[1], back[3], back[5], 0.0], stage, more(0), more(1), more(2), more(3)];
         let bytes: Vec<u8> = how.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let how = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
         let e = &*self.effects;
@@ -213,29 +239,36 @@ impl Work<'_> {
         out
     }
 
-    /// Blurs into a smaller texture. Also says how to get from pixels to places in it.
-    fn blur(&mut self, from: usize, spread: f32) -> (usize, [f32; 2]) {
+    /// Blurs into a smaller texture, by a size on the stage. Also says how to get from pixels to
+    /// places in it.
+    fn blur(&mut self, from: usize, much: Vec2) -> (usize, [f32; 2]) {
         let mut size = self.at.size;
-        let (mut now, mut shrunk) = (from, 1.0);
-        while spread / shrunk > WIDEST && size.0.min(size.1) > 8 {
-            let small = (size.0.div_ceil(2), size.1.div_ceil(2));
-            let next = self.pass("shrink", now, None, small, [0.0; 4], [0.0; 4]);
+        // Each direction by itself: one that's hardly blurred can't lose any detail.
+        let spread = much * (self.at.to_pixels.mean_scale() / 2.0);
+        let (mut now, mut shrunk) = (from, Vec2::new(1.0, 1.0));
+        loop {
+            let by = |spread: f32, shrunk: f32, side: u32| if spread / shrunk > WIDEST && side > 8 { 2 } else { 1 };
+            let (x, y) = (by(spread.x, shrunk.x, size.0), by(spread.y, shrunk.y, size.1));
+            if (x, y) == (1, 1) {
+                break;
+            }
+            let small = (size.0.div_ceil(x), size.1.div_ceil(y));
+            let next = self.pass("shrink", now, None, small, &[[x as f32, y as f32, 0.0, 0.0]]);
             if now != from {
                 self.done(now);
             }
-            (now, size, shrunk) = (next, small, shrunk * 2.0);
+            (now, size, shrunk) = (next, small, Vec2::new(shrunk.x * x as f32, shrunk.y * y as f32));
         }
         // Shrinking and growing again blur a little themselves.
-        let already = if shrunk > 1.0 { 0.25 } else { 0.0 };
-        let left = ((spread / shrunk).powi(2) - already).max(0.01).sqrt();
-        for along in [[1.0, 0.0], [0.0, 1.0]] {
-            let next = self.pass("spread", now, None, size, [along[0], along[1], left, 0.0], [0.0; 4]);
+        let left = |spread: f32, shrunk: f32| ((spread / shrunk).powi(2) - if shrunk > 1.0 { 0.25 } else { 0.0 }).max(0.01).sqrt();
+        for with in [[1.0, 0.0, left(spread.x, shrunk.x), 0.0], [0.0, 1.0, left(spread.y, shrunk.y), 0.0]] {
+            let next = self.pass("spread", now, None, size, &[with]);
             if now != from {
                 self.done(now);
             }
             now = next;
         }
-        (now, [1.0 / (shrunk * size.0 as f32), 1.0 / (shrunk * size.1 as f32)])
+        (now, [1.0 / (shrunk.x * size.0 as f32), 1.0 / (shrunk.y * size.1 as f32)])
     }
 
     fn look(&mut self, look: &Look, from: usize) -> usize {
@@ -243,31 +276,46 @@ impl Work<'_> {
         let scale = self.at.to_pixels.mean_scale();
         match *look {
             Look::Blur { size: much, edges } => {
-                let (soft, part) = self.blur(from, much * scale / 2.0);
-                let out = self.pass("soften", from, Some(soft), size, [part[0], part[1], 0.0, 0.0], [f32::from(u8::from(edges)), 0.0, 0.0, 0.0]);
+                let (soft, part) = self.blur(from, much);
+                let out = self.pass("soften", from, Some(soft), size, &[[part[0], part[1], 0.0, 0.0], [f32::from(u8::from(edges)), 0.0, 0.0, 0.0]]);
                 self.done(soft);
                 out
             }
             Look::Glow { size: much, strength, least } => {
                 let b = [least, strength, 0.0, 0.0];
-                let bright = self.pass("bright", from, None, size, [0.0; 4], b);
-                let (soft, part) = self.blur(bright, much * scale / 2.0);
+                let bright = self.pass("bright", from, None, size, &[[0.0; 4], b]);
+                let (soft, part) = self.blur(bright, Vec2::new(much, much));
                 self.done(bright);
-                let out = self.pass("shine", from, Some(soft), size, [part[0], part[1], 0.0, 0.0], b);
+                let out = self.pass("shine", from, Some(soft), size, &[[part[0], part[1], 0.0, 0.0], b]);
+                self.done(soft);
+                out
+            }
+            Look::Shadow { color, size: much, by, strength, inside, rest } => {
+                let (soft, part) = self.blur(from, much);
+                let with = [[part[0], part[1], by.x * scale, by.y * scale], [strength, f32::from(u8::from(inside)), remains(rest), 0.0], premultiplied(color)];
+                let out = self.pass("shadow", from, Some(soft), size, &with);
+                self.done(soft);
+                out
+            }
+            Look::Bevel { light, dark, size: much, by, strength, inside, outside, rest } => {
+                let (soft, part) = self.blur(from, much);
+                let sides = [strength, f32::from(u8::from(inside)), remains(rest), f32::from(u8::from(outside))];
+                let with = [[part[0], part[1], by.x * scale, by.y * scale], sides, premultiplied(light), premultiplied(dark)];
+                let out = self.pass("bevel", from, Some(soft), size, &with);
                 self.done(soft);
                 out
             }
             Look::Color { brightness, contrast, saturation, warmth, hue } => {
-                self.pass("recolor", from, None, size, [brightness, contrast, saturation, warmth], [hue.to_radians(), 0.0, 0.0, 0.0])
+                self.pass("recolor", from, None, size, &[[brightness, contrast, saturation, warmth], [hue.to_radians(), 0.0, 0.0, 0.0]])
             }
             Look::Tone(t) => {
                 let ([a, b, c], [d, e, f]) = (t.times, t.plus);
-                self.pass("tone", from, None, size, [a, b, c, 0.0], [d, e, f, 0.0])
+                self.pass("tone", from, None, size, &[[a, b, c, 0.0], [d, e, f, 0.0]])
             }
             // A float holds whole numbers up to 16 million exactly.
-            Look::Grain { strength, size: speck, seed } => self.pass("grain", from, None, size, [strength, speck, 0.0, 0.0], [(seed & 0xFF_FFFF) as f32, 0.0, 0.0, 0.0]),
-            Look::Vignette { strength, size: clear, softness } => self.pass("vignette", from, None, size, [strength, clear, softness, 0.0], [0.0; 4]),
-            Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Masked { .. } | Look::Blend(_) => self.pass("load", from, None, size, [0.0; 4], [0.0; 4]),
+            Look::Grain { strength, size: speck, seed } => self.pass("grain", from, None, size, &[[strength, speck, 0.0, 0.0], [(seed & 0xFF_FFFF) as f32, 0.0, 0.0, 0.0]]),
+            Look::Vignette { strength, size: clear, softness } => self.pass("vignette", from, None, size, &[[strength, clear, softness, 0.0]]),
+            Look::Fade(_) | Look::Arrive(_) | Look::Whole | Look::Masked { .. } | Look::Blend(_) => self.pass("load", from, None, size, &[]),
         }
     }
 }

@@ -12,6 +12,7 @@ const INSIDE: &[Action] = &[Action::EditShapes, Action::OpenScene, Action::MakeS
 const ARRANGE: &[Action] = &[Action::Extend, Action::ExtendTo, Action::RemoveFrame, Action::SplitHere, Action::Crossfade, Action::BreakApart, Action::Group, Action::Ungroup, Action::Rename, Action::Link, Action::Unlink];
 /// Artwork and points. Frames have these with everything else about arranging them.
 const GROUPS: &[Action] = &[Action::Group, Action::Ungroup];
+const COLORS: &[Action] = &[Action::SelectColor, Action::TieColor];
 const EDIT: &[Action] = &[Action::Cut, Action::Copy, Action::Paste, Action::Delete, Action::RemoveItems];
 const NOTHING: &[Action] = &[Action::Paste, Action::SelectAll, Action::FitStage];
 
@@ -23,7 +24,8 @@ impl App {
             (true, false) if self.points.is_some() => &[GROUPS, NOTHING],
             (true, _) => &[NOTHING],
             (false, true) => &[TWEENS, KEYS, INSIDE, ARRANGE, EDIT],
-            (false, false) if self.picked.is_some() => &[TWEENS, INSIDE, GROUPS, EDIT],
+            (false, false) if self.picked.is_some() => &[TWEENS, INSIDE, GROUPS, COLORS, EDIT],
+            (false, false) if self.selected_title().is_some() => &[TWEENS, KEYS, INSIDE, COLORS, EDIT],
             (false, false) => &[TWEENS, KEYS, INSIDE, EDIT],
         };
         let key_here = self.key_here();

@@ -150,6 +150,15 @@ impl Motion {
         Motion { pivot, keys: vec![Key { at: Tick::ZERO, place: Place::at(at), ease: Ease::Even, bend: None }] }
     }
 
+    /// Turns and scales around another point from now on. At every keyframe it's still where it was, but
+    /// it can get from one to the next in another way.
+    pub(crate) fn set_pivot(&mut self, pivot: Vec2) {
+        for k in &mut self.keys {
+            k.place.at = k.place.matrix(self.pivot).apply(pivot);
+        }
+        self.pivot = pivot;
+    }
+
     /// Where it is at a moment counted from its start.
     pub fn place_at(&self, t: Tick) -> Place {
         let after = self.keys.partition_point(|k| k.at <= t);

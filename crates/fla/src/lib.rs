@@ -6,6 +6,7 @@
 mod art;
 mod convert;
 mod files;
+mod filters;
 mod masks;
 mod moves;
 
@@ -136,7 +137,7 @@ fn counted(n: usize, what: &str) -> String {
         w => w.to_owned(),
     };
     let thing = match thing {
-        "shadows, glows and bevels" => "shadow, glow or bevel".into(),
+        "glows and bevels" => "glow or bevel".into(),
         t => t.rsplit_once(' ').map_or_else(|| one(t), |(first, last)| format!("{first} {}", one(last))),
     };
     format!("1 {thing}{}", rest.replacen(" that move ", " that moves ", 1))

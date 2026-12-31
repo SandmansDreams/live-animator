@@ -70,7 +70,7 @@ fn effects_nest_the_way_things_do() {
     assert!(matches!(p.groups[0].look, Look::Vignette { .. }));
     assert_eq!(p.groups[1].look, Look::Fade(0.5));
     // Doubling the layer's size doubles the blur in it.
-    assert_eq!(p.groups[2].look, Look::Blur { size: 8.0, edges: false });
+    assert_eq!(p.groups[2].look, Look::Blur { size: geom::Vec2::new(8.0, 8.0), edges: false });
     // Around the middle of the stage, then across.
     assert_eq!(p.drawings[0].at.apply(Vec2::new(100.0, 50.0)), Vec2::new(130.0, 50.0));
     assert_eq!(p.drawings[0].at.apply(Vec2::new(0.0, 0.0)), Vec2::new(-70.0, -50.0));
@@ -335,4 +335,36 @@ fn tints_mix_a_color_in_and_can_change_over_time() {
     let p = t.at(0);
     let Look::Tone(tone) = p.groups[0].look else { panic!() };
     assert_eq!(tone.on(Color([200, 10, 0, 255])), Color([55, 10, 51, 255]));
+}
+
+#[test]
+fn shadows_glows_and_bevels() {
+    let mut t = T::new(&[24]);
+    let on = Target::Item(t.ids[0]);
+    let e = t.add(on, What::Shadow);
+    let Look::Shadow { color, size, by, inside: false, rest: Rest::Shown, .. } = t.at(0).groups[0].look else { panic!() };
+    assert_eq!((color, size), (Color([0, 0, 0, 128]), geom::Vec2::new(12.0, 12.0)));
+    assert!(by.x > 0.0 && (by.x - by.y).abs() < 1e-3, "down and to the right");
+    t.set(on, e, "tall", 0.0, 0);
+    t.set(on, e, "angle", 180.0, 0);
+    t.set(on, e, "alone", 1.0, 0);
+    let Look::Shadow { size, by, rest: Rest::Hidden, .. } = t.at(0).groups[0].look else { panic!() };
+    assert!(size == geom::Vec2::new(12.0, 0.0) && by.distance(geom::Vec2::new(-12.0, 0.0)) < 1e-3);
+    // Without any color it does nothing, unless what it's on is hidden.
+    t.set(on, e, "opacity", 0.0, 0);
+    assert_eq!(t.at(0).groups.len(), 1);
+    t.set(on, e, "alone", 0.0, 0);
+    assert!(t.at(0).groups.is_empty());
+
+    for (what, inside) in [(What::InnerShade, true), (What::ColoredGlow, false)] {
+        t.add(on, what);
+        let look = t.at(0).groups[0].look;
+        assert!(matches!(look, Look::Shadow { inside: i, .. } if i == inside), "{look:?}");
+    }
+    t.add(on, What::Bevel);
+    assert!(matches!(t.at(0).groups[0].look, Look::Bevel { inside: true, outside: false, .. }));
+    // The whole film has no edges to put one on, but a scene does.
+    for what in [What::Shadow, What::InnerShade, What::ColoredGlow, What::Bevel] {
+        assert!(!t.e.project().takes(Target::Timeline(None), what) && t.e.project().takes(Target::Timeline(Some(Id(1))), what));
+    }
 }

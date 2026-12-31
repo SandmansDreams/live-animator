@@ -70,6 +70,10 @@ _Avoid_: Muted, disabled
 A layer that's only there to work from, such as a rough sketch or a reference video. It shows on the timeline it belongs to, but never in an export or in the instances of a scene.
 _Avoid_: Reference layer, template layer
 
+**Locked layer**:
+A layer whose artwork can't be changed, or selected on the stage, until it's unlocked. It still shows and it's still exported. Unrelated to a locked swatch.
+_Avoid_: Frozen layer, protected layer
+
 **Mask layer**:
 A layer that decides which parts of the masked layers right under it show: only where it has artwork, and less where that's see-through. It isn't seen itself, except on the stage while it's the current layer.
 _Avoid_: Matte, clipping layer
@@ -217,6 +221,10 @@ _Avoid_: Palette color
 **Locked swatch**:
 A swatch that stays tied to everything colored with it, so changing it changes all of them.
 _Avoid_: Global color, linked color
+
+**Pivot**:
+The place something turns and scales around. It starts in the middle, and can be dragged.
+_Avoid_: Anchor point, registration point, transformation point
 
 ### Text
 

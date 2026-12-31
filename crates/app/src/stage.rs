@@ -88,7 +88,7 @@ struct Split {
 /// How many frames ahead to have pictures ready while playing.
 const AHEAD: i64 = 10;
 /// Shown while something is being scaled.
-const SCALE_HINT: &str = if cfg!(target_os = "macos") { "Hold Option to scale from the center, or Shift to keep its shape." } else { "Hold Alt to scale from the center, or Shift to keep its shape." };
+const SCALE_HINT: &str = if cfg!(target_os = "macos") { "Hold Option to scale around the pivot, or Shift to keep its shape." } else { "Hold Alt to scale around the pivot, or Shift to keep its shape." };
 
 /// Something being done with the pointer held down. Places are on the timeline being edited.
 enum Gesture {
@@ -746,6 +746,8 @@ impl App {
     fn press_select(&mut self, at: Vec2, on_screen: Pos2, reach: f32, keys: egui::Modifiers, onto: &impl Fn(Vec2) -> Pos2) -> Option<Gesture> {
         if let Some(frame) = self.selection_frame().filter(|_| self.selected_pixels().is_none())
             && let Some(handle) = frame.handle_at(on_screen, onto)
+            // Those keys select more, or less.
+            && !(handle == Handle::Pivot && (keys.shift || keys.command))
         {
             return Some(Gesture::Handle { handle, from: at, frame, start: self.start() });
         }
@@ -810,6 +812,23 @@ impl App {
                 }
                 Some(Gesture::Box { from: at, or: None })
             }
+        }
+    }
+
+    /// Moves what the selection turns around. For whole items that's kept, and for shapes only until
+    /// something else is selected.
+    pub(crate) fn set_pivot(&mut self, pivot: Vec2) {
+        if let Some(p) = &mut self.picked {
+            p.pivot = Some(pivot);
+        } else if let [item] = self.selection[..] {
+            self.try_out(Command::SetPivot { item, pivot });
+        }
+    }
+    /// Puts it back in the middle.
+    pub(crate) fn center_pivot(&mut self) {
+        if let Some(f) = self.selection_frame() {
+            self.set_pivot(f.rect.center());
+            self.commit();
         }
     }
 
@@ -888,7 +907,7 @@ impl App {
             }
             Gesture::Handle { handle, from, frame, start } => match frame.pull(*handle, *from, at, keys.shift, keys.alt) {
                 Pull::Turn(degrees) => {
-                    let c = frame.center();
+                    let c = frame.turns_around();
                     let turn = Affine::translate(c.x, c.y).mul(&Affine::rotate(degrees.to_radians())).mul(&Affine::translate(-c.x, -c.y));
                     self.try_moving(start, &turn, |p| Place { turn: p.turn + degrees, at: turn.apply(p.at), ..*p });
                 }
@@ -899,6 +918,13 @@ impl App {
                     let whole = frame.at.mul(&local).mul(&frame.at.inverse().unwrap_or(Affine::IDENTITY));
                     self.try_moving(start, &whole, |p| Place { scale: Vec2::new(p.scale.x * by.x, p.scale.y * by.y), at: whole.apply(p.at), ..*p });
                 }
+                Pull::Pivot(to) if self.trying.is_some() || (at - *from).length() * scale >= STILL => {
+                    // It snaps to the box, which is where a joint often is.
+                    let spot = frame.nearest_spot(to);
+                    let near = frame.at.apply(spot).distance(frame.at.apply(to)) * scale < SNAP_REACH;
+                    self.set_pivot(if near && !keys.command { spot } else { to });
+                }
+                Pull::Pivot(_) => {}
             },
             Gesture::Bend { item, key, path, grab, from } => {
                 if self.trying.is_some() || (at - *from).length() * scale >= STILL {
@@ -1264,6 +1290,7 @@ impl App {
             Tool::Lasso if !self.grabs(place(at), at, REACH / scale, onto) => CursorIcon::Crosshair,
             Tool::Select | Tool::Lasso => match self.selection_frame().filter(|_| self.selected_pixels().is_none()).and_then(|f| f.handle_at(at, onto)) {
                 Some(Handle::Turn) => CursorIcon::Grab,
+                Some(Handle::Pivot) => CursorIcon::PointingHand,
                 Some(Handle::Scale(x, y)) => match (x, y) {
                     (0, _) => CursorIcon::ResizeVertical,
                     (_, 0) => CursorIcon::ResizeHorizontal,

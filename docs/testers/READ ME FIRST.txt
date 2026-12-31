@@ -63,6 +63,8 @@ FINDING YOUR WAY AROUND
   Right-click a layer's name
                    New Mask Layer adds a layer that decides which parts of the
                    one under it show. Pick another layer to see the result
+  Padlock          Next to a layer's name. Locks it, so nothing on it can be
+                   changed by accident and clicks go to what's under it
   , and .          Go to the cel before or after this one on your layer. With
                    Shift, or with the arrow keys, go one frame at a time
   Space            Play or pause

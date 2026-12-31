@@ -3,7 +3,7 @@
 use crate::app::App;
 use eframe::egui::{self, Pos2, Stroke, pos2, vec2};
 use engine::art::{self, Grab};
-use engine::{Change, Command, Drawing, Id, Kind, Shape, groups};
+use engine::{Change, Command, Drawing, Id, Kind, Paint, Shape, Swatch, groups};
 use geom::{Affine, Rect, Vec2};
 use std::sync::Arc;
 
@@ -18,6 +18,8 @@ pub struct Picked {
     pub shapes: Vec<usize>,
     /// How far they've been moved since.
     pub by: Affine,
+    /// What they turn around, before `by`, if it isn't the middle.
+    pub pivot: Option<Vec2>,
     /// The drawing in the project that shows all this. If it's another one now, this is stale.
     pub now: Id,
     /// What's picked on other layers along with this. Those have nothing in here themselves.
@@ -55,6 +57,7 @@ impl Picked {
             let (all, shapes) = art::put_down(self.from.shapes(), &self.shapes, &self.moved().collect::<Vec<_>>());
             self.shapes = shapes;
             self.from = Arc::new(Drawing::new(all));
+            self.pivot = self.pivot.map(|p| self.by.apply(p));
             self.by = Affine::IDENTITY;
         }
         self
@@ -74,6 +77,8 @@ impl Picked {
 pub struct Frame {
     pub rect: Rect,
     pub at: Affine,
+    /// What it turns around, in the same space as `rect`.
+    pub pivot: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,11 +86,20 @@ pub enum Handle {
     /// Which sides it moves: -1 for left or top, 1 for right or bottom, 0 for neither.
     Scale(i8, i8),
     Turn,
+    /// The point that it turns around.
+    Pivot,
 }
 
 const SCALES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
 const GRIP: f32 = 7.0;
 const STALK: f32 = 22.0;
+/// The pivot is easier to miss than the other handles, so that it isn't in the way of moving things.
+const PIVOT_GRIP: f32 = 5.0;
+/// In a box smaller than this on screen, a pivot in the middle would be in the way of dragging the
+/// whole thing, which is mostly done by its middle. Zooming in makes room for it.
+const PIVOT_ROOM: f32 = 100.0;
+/// Unless it's this far from the middle.
+const PIVOT_AWAY: f32 = 20.0;
 
 impl Frame {
     fn point(&self, x: i8, y: i8) -> Vec2 {
@@ -102,6 +116,24 @@ impl Frame {
     pub fn center(&self) -> Vec2 {
         self.at.apply(self.point(0, 0))
     }
+    /// The point it turns around, on the timeline being edited.
+    pub fn turns_around(&self) -> Vec2 {
+        self.at.apply(self.pivot)
+    }
+    /// Whether the pivot has been put anywhere but in the middle.
+    pub fn is_off_center(&self) -> bool {
+        self.pivot.distance(self.rect.center()) > 0.01
+    }
+    fn shows_pivot(&self, to_screen: &impl Fn(Vec2) -> Pos2) -> bool {
+        let side = |a: (i8, i8), b: (i8, i8)| to_screen(self.at.apply(self.point(a.0, a.1))).distance(to_screen(self.at.apply(self.point(b.0, b.1))));
+        let off = to_screen(self.turns_around()).distance(to_screen(self.center()));
+        off >= PIVOT_AWAY || side((-1, 0), (1, 0)).min(side((0, -1), (0, 1))) >= PIVOT_ROOM
+    }
+    /// The corner, side or middle of the box that's closest to a place in it.
+    pub fn nearest_spot(&self, p: Vec2) -> Vec2 {
+        let spots = SCALES.iter().map(|(x, y)| self.point(*x, *y));
+        spots.fold(self.rect.center(), |best, q| if q.distance(p) < best.distance(p) { q } else { best })
+    }
     /// Where the turning handle is on screen.
     fn stalk(&self, to_screen: &impl Fn(Vec2) -> Pos2) -> (Pos2, Pos2) {
         let top = to_screen(self.at.apply(self.point(0, -1)));
@@ -114,6 +146,10 @@ impl Frame {
             return Some(Handle::Turn);
         }
         let near = |(x, y): &(i8, i8)| to_screen(self.at.apply(self.point(*x, *y))).distance(p);
+        let pivot = to_screen(self.turns_around());
+        if pivot.distance(p) <= PIVOT_GRIP && self.shows_pivot(to_screen) {
+            return Some(Handle::Pivot);
+        }
         let best = SCALES.iter().filter(|s| near(s) <= GRIP).min_by(|a, b| near(a).total_cmp(&near(b)))?;
         Some(Handle::Scale(best.0, best.1))
     }
@@ -131,19 +167,26 @@ impl Frame {
             let r = egui::Rect::from_center_size(corner(x, y), vec2(8.0, 8.0));
             paint.rect(r, 1, egui::Color32::WHITE, Stroke::new(1.5, color), egui::StrokeKind::Middle);
         }
+        if self.shows_pivot(to_screen) {
+            let p = to_screen(self.turns_around());
+            paint.circle(p, 4.5, egui::Color32::TRANSPARENT, Stroke::new(3.0, egui::Color32::WHITE));
+            paint.circle(p, 4.5, egui::Color32::TRANSPARENT, Stroke::new(1.5, color));
+            paint.circle_filled(p, 1.5, color);
+        }
     }
 
     /// What dragging a handle does: how much it scales each way with the opposite side staying
-    /// put, or the middle with `centered`, or how far it turns.
+    /// put, or the pivot with `centered`, how far it turns, or where the pivot goes.
     pub fn pull(&self, handle: Handle, from: Vec2, to: Vec2, even: bool, centered: bool) -> Pull {
         match handle {
             Handle::Turn => {
-                let (a, b) = (from - self.center(), to - self.center());
+                let (a, b) = (from - self.turns_around(), to - self.turns_around());
                 let turn = (a.cross(b).atan2(a.dot(b))).to_degrees();
                 Pull::Turn(if even { (turn / 15.0).round() * 15.0 } else { turn })
             }
+            Handle::Pivot => Pull::Pivot(self.at.inverse().map_or(self.pivot, |back| self.pivot + back.apply(to) - back.apply(from))),
             Handle::Scale(x, y) => {
-                let fixed = if centered { self.point(0, 0) } else { self.point(-x, -y) };
+                let fixed = if centered { self.pivot } else { self.point(-x, -y) };
                 let back = self.at.inverse().unwrap_or(Affine::IDENTITY);
                 let (was, is) = (self.point(x, y) - fixed, back.apply(to) - back.apply(from));
                 let along = |side: i8, was: f32, is: f32| if side == 0 || was.abs() < 1e-3 { 1.0 } else { keep_off_zero((was + is) / was) };
@@ -168,6 +211,8 @@ pub enum Pull {
     /// `fixed` is in the box's own space.
     Scale { by: Vec2, fixed: Vec2 },
     Turn(f32),
+    /// Where it is now, in the box's own space.
+    Pivot(Vec2),
 }
 
 /// What's under the pointer on the stage.
@@ -242,8 +287,8 @@ impl App {
         if self.picked.is_none() || self.trying.is_some() {
             return;
         }
-        let stale = |p: &Picked| p.frame != self.frame() || self.drawing_on(p.layer).is_none_or(|d| d.id != p.now);
-        let gone = |id: &Id| self.timeline().item(*id).is_none_or(|(_, i)| !i.contains(self.playhead));
+        let stale = |p: &Picked| p.frame != self.frame() || self.is_locked(p.layer) || self.drawing_on(p.layer).is_none_or(|d| d.id != p.now);
+        let gone = |id: &Id| self.timeline().item(*id).is_none_or(|(n, i)| !i.contains(self.playhead) || self.timeline().layers[n].locked);
         if self.picks().any(stale) || self.picked.iter().flat_map(|p| &p.items).any(gone) {
             let (mut picks, mut items) = (self.picks().cloned().collect::<Vec<_>>(), self.picked_items());
             picks.retain(|p| !stale(p));
@@ -352,7 +397,7 @@ impl App {
         if !shapes.is_empty() {
             self.shaping = self.timeline().layer(layer).and_then(|l| l.item_at(self.playhead)).filter(|i| i.tween.is_some()).map(|i| i.id);
         }
-        self.picked = (!shapes.is_empty()).then(|| Picked { layer, frame: self.frame(), from, shapes, by: Affine::IDENTITY, now: now.id, others: Vec::new(), items: Vec::new() });
+        self.picked = (!shapes.is_empty()).then(|| Picked { layer, frame: self.frame(), from, shapes, by: Affine::IDENTITY, pivot: None, now: now.id, others: Vec::new(), items: Vec::new() });
     }
 
     /// Shows what a change to the picked shapes would do, without making it yet.
@@ -438,7 +483,7 @@ impl App {
         }
         if let Some(p) = &self.picked {
             let rect = p.bounds(&p.by);
-            return (rect.width() + rect.height() > 0.0).then_some(Frame { rect, at: self.drawing_lies(p.layer).mul(&p.by) });
+            return (rect.width() + rect.height() > 0.0).then_some(Frame { rect, at: self.drawing_lies(p.layer).mul(&p.by), pivot: p.pivot.unwrap_or(rect.center()) });
         }
         let [one] = self.selection.as_slice() else { return None };
         self.instance_frame(*one)
@@ -449,7 +494,7 @@ impl App {
         let timeline = self.timeline();
         let (n, item) = timeline.item(id)?;
         let moves = item.motion().is_some() || self.is_loose_pixels(item);
-        if !moves || !item.contains(self.playhead) || timeline.layers[n].hidden {
+        if !moves || !item.contains(self.playhead) || !timeline.layers[n].in_reach() {
             return None;
         }
         let now = p.rate.frames(self.frame());
@@ -460,7 +505,7 @@ impl App {
             Kind::Title(t) => t.bounds(),
             Kind::Cel(_) | Kind::Group(_) => item.drawing_at(self.playhead)?.bounds().fold(Rect::EMPTY, |a, b| a.union(&b)),
         };
-        (!rect.is_empty()).then(|| Frame { rect, at: self.lies_at(item, now) })
+        (!rect.is_empty()).then(|| Frame { rect, at: self.lies_at(item, now), pivot: item.motion().map_or(rect.center(), |m| m.pivot) })
     }
 
     /// Whether it's a video or image covering the whole stage, which is easy to move by mistake.
@@ -481,7 +526,8 @@ impl App {
         let picture = self.shown_now();
         let timeline = self.timeline();
         for (_, p) in picture.drawings.iter().enumerate().rev().filter(|(n, _)| !picture.is_masked(*n, at)) {
-            let Some((n, item)) = timeline.item(p.item) else { continue };
+            // What's under something on a locked layer can still be got at.
+            let Some((n, item)) = timeline.item(p.item).filter(|(n, _)| !timeline.layers[*n].locked) else { continue };
             let Some(back) = p.at.inverse() else { continue };
             let (local, reach) = (back.apply(at), reach / p.at.mean_scale().max(1e-3));
             let layer = timeline.layers[n].id;
@@ -523,7 +569,7 @@ impl App {
             geom::planar::intersect(&its, art::RULE, along).is_none_or(|both| !both.is_empty())
         };
         let timeline = self.timeline().clone();
-        let showing = timeline.layers.iter().filter(|l| !l.hidden).filter_map(|l| l.item_at(self.playhead));
+        let showing = timeline.layers.iter().filter(|l| l.in_reach()).filter_map(|l| l.item_at(self.playhead));
         self.selection = showing
             .filter(|i| !self.is_backdrop(i.id))
             .filter(|i| self.instance_frame(i.id).is_some_and(touched))
@@ -535,7 +581,7 @@ impl App {
     }
     /// `false` if none of the shapes on a layer are inside.
     fn pick_shapes_inside(&mut self, layer: Id, along: &geom::Path) -> bool {
-        let shows = self.timeline().layer(layer).is_some_and(|l| !l.hidden) && !self.moves_whole(layer);
+        let shows = self.timeline().layer(layer).is_some_and(|l| l.in_reach()) && !self.moves_whole(layer);
         let Some(d) = self.drawing_on(layer).filter(|_| shows) else { return false };
         let within = along.transformed(&self.drawing_from(layer));
         let Some((shapes, inside)) = art::cut(d.shapes(), &within, self.opened_on(layer)).filter(|c| !c.1.is_empty()) else { return false };
@@ -554,6 +600,72 @@ impl App {
                 Some((layer, drawing, shape))
             }
         }
+    }
+}
+
+/// Colors, wherever they're used.
+impl App {
+    /// Selects every shape and title that shows now and has the same color as something selected.
+    pub(crate) fn select_color(&mut self) {
+        let mut paints: Vec<Paint> = self.picks().flat_map(|p| p.shapes.iter().filter_map(|n| Some(p.from.shapes().get(*n)?.paint.clone()))).collect();
+        let timeline = self.timeline().clone();
+        let title = |i: &engine::Item| i.title().map(|t| t.words.paint.clone());
+        paints.extend(self.picked_items().iter().filter_map(|id| title(timeline.item(*id)?.1)));
+        let has = |p: &Paint| paints.iter().any(|q| q.alike(p));
+
+        let (layer, shaping, lines) = (self.layer, self.shaping, self.coloring_lines);
+        let mut layers: Vec<&engine::Layer> = timeline.layers.iter().map(|l| &**l).filter(|l| l.in_reach()).collect();
+        // The current one stays the one that's worked on.
+        layers.sort_by_key(|l| l.id != layer);
+        let items: Vec<Id> = layers.iter().filter_map(|l| l.item_at(self.playhead)).filter(|i| title(i).is_some_and(|p| has(&p))).map(|i| i.id).collect();
+        let mut picks = Vec::new();
+        for l in layers {
+            let Some(d) = self.drawing_on(l.id).filter(|_| !self.moves_whole(l.id) && l.item_at(self.playhead).is_some_and(|i| i.title().is_none())) else { continue };
+            let same = (0..d.shapes().len()).filter(|n| has(&d.shapes()[*n].paint)).collect();
+            self.pick(l.id, d, same);
+            picks.extend(self.picked.take());
+            self.shaping = shaping;
+        }
+        self.layer = picks.first().map_or(layer, |p| p.layer);
+        self.coloring_lines = lines;
+        let here = picks.iter().map(|p| p.shapes.len()).sum::<usize>() + items.len();
+        self.set_picks(picks, items);
+        let more = engine::palette::count(self.project(), &paints).saturating_sub(here);
+        self.say(match more {
+            0 => format!("Selected {here}. Nothing else in the project has this color."),
+            1 => format!("Selected {here}. There is 1 more in the project with this color. Tie Color to Swatch changes them all together."),
+            _ => format!("Selected {here}. There are {more} more in the project with this color. Tie Color to Swatch changes them all together."),
+        });
+    }
+
+    /// Ties everything in the project that has the current color to a locked swatch: this one, or else
+    /// one with that color, or a new one.
+    pub(crate) fn tie_color(&mut self, swatch: Option<Swatch>) {
+        let palette = self.project().palette.clone();
+        let color = swatch.as_ref().map_or_else(|| self.coloring(), |s| s.color);
+        let same = || palette.iter().filter(|s| s.color == color).max_by_key(|s| s.locked).cloned();
+        let to = swatch.or_else(same).unwrap_or_else(|| Swatch::new(format!("Color {}", palette.len() + 1), color));
+        let (id, plain) = (to.id, Paint::Color(color));
+        let count = engine::palette::count(self.project(), std::slice::from_ref(&plain));
+        let (mut picks, items) = (self.picks().cloned().collect::<Vec<_>>(), self.picked_items());
+        if self.run_for(&Command::TieColor { color, to }).is_none() {
+            return;
+        }
+        for paint in [&mut self.fill, &mut self.line] {
+            if *paint == plain {
+                *paint = Paint::Swatch(id);
+            }
+        }
+        self.swatch = Some(id);
+        // The same shapes are still in the same order.
+        picks.retain(|p| p.from.id == p.now);
+        for p in &mut picks {
+            if let Some(now) = self.drawing_on(p.layer) {
+                (p.now, p.from) = (now.id, now);
+            }
+        }
+        self.set_picks(picks, items);
+        self.say(format!("Tied {count} to the swatch. Changing it in the Colors panel changes them all."));
     }
 }
 
