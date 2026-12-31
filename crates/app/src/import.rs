@@ -192,7 +192,7 @@ impl App {
         if paths.is_empty() || self.dialog.is_some() {
             return;
         }
-        if let Some(project) = paths.iter().find(|p| p.extension().is_some_and(|e| e == engine::file::EXTENSION)) {
+        if let Some(project) = paths.iter().find(|p| p.extension().is_some_and(|e| e == engine::file::EXTENSION) || fla::is_fla(p)) {
             return self.unless_unsaved(Then::OpenThis(project.clone()), ctx);
         }
         let to = match self.files_at(ctx) {

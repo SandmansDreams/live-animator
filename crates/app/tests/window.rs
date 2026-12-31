@@ -407,3 +407,46 @@ fn the_system_can_end_full_screen() {
         assert_eq!(w.state().full_screen, expected);
     }
 }
+
+#[test]
+fn a_dropped_fla_file_becomes_a_project() {
+    let dir = folder();
+    let path = dir.path().join("Angry Face.fla");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../fla/tests/files/flash8-tester.fla"), &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut w = window(&dir, "dark");
+    let stage = find(&w, "Stage").center();
+    drop_files(&mut w, stage, &[&path]);
+    let began = Instant::now();
+    while w.query_by_label("Angry Face is now a project").is_none() {
+        assert!(began.elapsed() < Duration::from_secs(20), "it never opened");
+        std::thread::sleep(Duration::from_millis(10));
+        w.step();
+    }
+    w.run_steps(3);
+    picture(&mut w, "converted");
+    push(&mut w, "OK");
+    let (name, layers) = (w.state().editor.name(), w.state().project().main.layers.len());
+    assert_eq!((name.as_str(), layers, w.state().editor.unsaved()), ("Angry Face", 7, true));
+    assert!(w.state().editor.path.is_none(), "saving would write over the original");
+    key(&mut w, Modifiers::NONE, Key::ArrowRight);
+    picture(&mut w, "converted-open");
+
+    // It's kept like any other work, and the original is left alone.
+    let to = dir.path().join("Angry Face.live");
+    assert!(w.state_mut().save_to(&to));
+    assert_eq!(engine::file::open(&to).unwrap(), **w.state().editor.project());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // Something that only looks like one leaves this project open.
+    let bad = dir.path().join("Bad.fla");
+    std::fs::write(&bad, "not one at all").unwrap();
+    w.state_mut().open(&bad);
+    let began = Instant::now();
+    while w.query_by_label_contains("Bad couldn't be opened").is_none() {
+        assert!(began.elapsed() < Duration::from_secs(20), "it never said why");
+        std::thread::sleep(Duration::from_millis(10));
+        w.step();
+    }
+    assert_eq!(w.state().editor.name(), "Angry Face");
+}

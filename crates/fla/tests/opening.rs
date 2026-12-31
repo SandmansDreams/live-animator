@@ -1,0 +1,192 @@
+//! Opens files made to use everything the format has, and checks each frame against where AniCraft
+//! puts things. The files are AniCraft's own; see THIRD_PARTY.md.
+
+use anicraft_doc as ani;
+use engine::{Kind, Project, evaluate, file};
+use geom::Rect;
+use std::path::PathBuf;
+
+fn sample(name: &str) -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files")).join(name)
+}
+fn open(name: &str) -> (Project, Vec<String>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fla::open(&sample(name), &dir.path().join("media")).unwrap_or_else(|why| panic!("{name}: {why}"));
+    (o.project, o.notes, dir)
+}
+fn original(name: &str) -> ani::Document {
+    let path = sample(name);
+    if path.is_dir() { anicraft_xfl::import_path(&path).unwrap().0 } else { anicraft_fla::import(&std::fs::read(path).unwrap()).unwrap().0 }
+}
+
+/// The area of each thing on a frame, bottom first, as AniCraft has it.
+fn theirs(doc: &ani::Document, frame: u32) -> Vec<Rect> {
+    let shown = ani::evaluate(doc, frame);
+    let seen = shown.items.iter().filter(|i| i.masks.is_none() && !i.guide && !i.path.cmds.is_empty());
+    seen.map(|i| {
+        let b = i.path.transformed(&i.transform).bounds();
+        Rect::new(b.min.x, b.min.y, b.max.x, b.max.y)
+    })
+    .collect()
+}
+
+/// The same, as we have it. A shape's line and fill count as one thing.
+fn ours(p: &Project, frame: i64) -> Vec<Rect> {
+    let mut all = Vec::new();
+    for d in &evaluate(p, p.rate.frames(frame)).drawings {
+        all.extend(d.drawing.still().map(|s| s.bounds().transformed(&d.at)));
+        let shapes = d.drawing.shapes();
+        for (n, s) in shapes.iter().enumerate() {
+            if n == 0 || shapes[n - 1].path != s.path {
+                all.push(s.path.transformed(&d.at).bounds());
+            }
+        }
+    }
+    all
+}
+fn near(a: &Rect, b: &Rect) -> bool {
+    a.min.distance(b.min) < 0.6 && a.max.distance(b.max) < 0.6
+}
+
+#[test]
+fn everything_is_where_it_was_on_every_frame() {
+    for name in ["bitmaps", "colour", "filters", "gradients", "guides", "masks", "primitives", "scenes", "shapes", "sounds", "symbols", "tweens", "unknowns", "video"] {
+        let (p, _, _dir) = open(name);
+        let doc = original(name);
+        let frames = doc.frame_count();
+        assert_eq!(p.rate.count(p.main.end()), i64::from(frames), "{name} has another length");
+        for frame in 0..frames {
+            let (a, b) = (theirs(&doc, frame), ours(&p, i64::from(frame)));
+            assert_eq!(a.len(), b.len(), "{name}, frame {frame}\n{a:?}\n{b:?}");
+            for (a, b) in a.iter().zip(&b) {
+                assert!(near(a, b), "{name}, frame {frame}: {a:?} came out at {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_from_flash_8_opens() {
+    let (p, notes, _dir) = open("flash8-tester.fla");
+    let doc = original("flash8-tester.fla");
+    assert_eq!((p.stage, p.rate.fps(), p.main.layers.len()), ((550, 400), 12.0, 7));
+    let whole = |all: Vec<Rect>| all.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+    for frame in 0..24 {
+        let (a, b) = (whole(theirs(&doc, frame)), whole(ours(&p, i64::from(frame))));
+        // Its fonts can be different ones on this computer, but they take up about the same room.
+        assert!(a.min.distance(b.min) < 12.0 && a.max.distance(b.max) < 12.0, "frame {frame}: {a:?} came out at {b:?}");
+    }
+    assert!(notes.iter().any(|n| n.contains("shape tween")), "{notes:?}");
+}
+
+#[test]
+fn tweens_stay_tweens() {
+    let (p, notes, _dir) = open("tweens");
+    let tweened = p.items().filter(|i| i.motion().is_some_and(|m| m.keys.len() > 1)).collect::<Vec<_>>();
+    assert!(tweened.len() >= 4, "only {} are tweened", tweened.len());
+    let most = tweened.iter().map(|i| i.motion().unwrap().keys.len()).max().unwrap();
+    assert!(most <= 13, "one has {most} keyframes in 13 frames");
+    // A shape tween has a drawing for each frame.
+    assert!(p.items().any(|i| matches!(&i.kind, Kind::Group(c) if c.len() == 12)), "{notes:?}");
+}
+
+#[test]
+fn it_can_be_saved_and_opened_again() {
+    for name in ["symbols", "bitmaps", "sounds", "tweens", "text", "flash8-tester.fla"] {
+        let (p, _, dir) = open(name);
+        let path = dir.path().join("Saved.live");
+        file::save(&p, &path).unwrap();
+        let back = file::open(&path).unwrap();
+        assert!(back == p, "{name} came back different");
+        assert!(p.media.iter().all(|m| m.path.is_file()));
+    }
+}
+
+#[test]
+fn sounds_start_where_they_did() {
+    let (p, notes, _dir) = open("sounds");
+    let doc = original("sounds");
+    // Working out where each one plays is AniCraft's job there, so this asks for the same thing.
+    let rate = 44_100;
+    let mut theirs: Vec<i64> = anicraft_doc::sound::voices(&doc, rate).iter().map(|v| (v.at as f64 / f64::from(rate) * p.rate.fps()).round() as i64).collect();
+    let mut ours: Vec<i64> = p.items().filter(|i| i.sound().is_some()).map(|i| p.rate.nearest(i.start)).collect();
+    theirs.sort_unstable();
+    ours.sort_unstable();
+    assert!(!theirs.is_empty() && theirs.iter().all(|t| ours.contains(t)), "{theirs:?} came out at {ours:?}\n{notes:?}");
+    assert!(p.items().filter(|i| i.sound().is_some()).all(|i| i.end() <= p.main.end()));
+}
+
+#[test]
+fn text_stays_text_unless_titles_cannot_do_it() {
+    let (p, _, _dir) = open("text");
+    let titles: Vec<&str> = p.items().filter_map(|i| i.title()).map(|t| t.words.text.as_str()).collect();
+    assert!(titles.contains(&"type here"), "{titles:?}");
+    // One of these wraps, and the other has two sizes and colors.
+    assert!(!titles.iter().any(|t| t.contains("wraps") || t.contains("Corpus")), "{titles:?}");
+}
+
+/// AniCraft's own preview plays on past scripts, so there's nothing there to compare with.
+#[test]
+fn a_symbol_that_a_script_stops_stays_stopped() {
+    let (p, _, _dir) = open("interactive");
+    let door = p.scenes.iter().find(|s| s.name == "Door").unwrap();
+    assert!(p.rate.count(door.timeline.end()) > 1);
+    let still = p.scenes.iter().find(|s| s.name == "Door, frame 1").unwrap();
+    let placed: Vec<engine::Id> = p.items().filter_map(|i| i.instance()).map(|i| i.scene).collect();
+    assert!(placed.contains(&still.id) && !placed.contains(&door.id));
+}
+
+#[test]
+fn files_already_beside_it_are_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let first = fla::open(&sample("bitmaps"), &media).unwrap().project;
+    let again = fla::open(&sample("bitmaps"), &media).unwrap().project;
+    let paths = |p: &Project| p.media.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&first), paths(&again), "the same files should be used again");
+    let changed = &first.media[0].path;
+    std::fs::write(changed, b"someone's own work").unwrap();
+    let third = fla::open(&sample("bitmaps"), &media).unwrap().project;
+    assert_ne!(third.media[0].path, *changed);
+    assert_eq!(std::fs::read(changed).unwrap(), b"someone's own work");
+}
+
+#[test]
+fn damaged_files_are_refused_and_never_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = std::fs::read(sample("flash8-tester.fla")).unwrap();
+    let path = dir.path().join("damaged.fla");
+    let mut refused = 0;
+    for n in 0..60 {
+        let mut bytes = whole.clone();
+        if n % 2 == 0 {
+            bytes.truncate(whole.len() * n / 60);
+        } else {
+            for k in 0..40 {
+                let at = (n * 7919 + k * 104_729) % bytes.len();
+                bytes[at] ^= (n * 31 + k) as u8;
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        if let Err(why) = fla::open(&path, &dir.path().join("media")) {
+            assert!(!why.is_empty() && !why.contains("AniCraft"), "{why}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 10);
+    assert!(fla::open(&dir.path().join("missing.fla"), dir.path()).is_err());
+    std::fs::write(&path, "not one at all").unwrap();
+    assert!(fla::open(&path, dir.path()).is_err());
+}
+
+#[test]
+fn a_layer_showing_a_scene_goes_round_as_it_did() {
+    // Every symbol is as long as it was, empty frames included.
+    for name in ["symbols", "interactive", "scripts"] {
+        let (p, _, _dir) = open(name);
+        for s in &original(name).library {
+            let ours = p.scenes.iter().find(|x| x.name == s.name).unwrap();
+            assert_eq!(p.rate.count(ours.timeline.end()), i64::from(s.timeline.frame_count()), "{name}: {}", s.name);
+        }
+    }
+}

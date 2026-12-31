@@ -1,6 +1,7 @@
 //! Questions, problems and the settings screen.
 
 use crate::app::App;
+use crate::convert::Converting;
 use crate::exporting::Sheet;
 use crate::theme;
 use eframe::egui::{self, RichText};
@@ -27,6 +28,10 @@ pub enum Dialog {
     /// The app is closing before a file is finished.
     StillExporting,
     Problem(String),
+    /// Reading another program's file.
+    Converting(Converting),
+    /// What's different in a file that was just converted.
+    Converted { name: String, notes: Vec<String> },
     /// A video that was just placed has another frame rate than the project.
     Rates { name: String, rate: Rate },
 }
@@ -45,6 +50,23 @@ impl App {
                 });
                 if !r.inner && !r.should_close() {
                     self.dialog = Some(Dialog::Problem(why));
+                }
+            }
+            Dialog::Converting(converting) => self.converting_ui(converting, ctx),
+            Dialog::Converted { name, notes } => {
+                let r = egui::Modal::new(id).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.heading(format!("{name} is now a project"));
+                    ui.label("The original stays as it was. This is what's different here:");
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 240.0).show(ui, |ui| {
+                        notes.iter().for_each(|n| drop(ui.label(format!("•  {n}"))));
+                    });
+                    ui.add_space(10.0);
+                    ui.button("OK").clicked()
+                });
+                if !r.inner && !r.should_close() {
+                    self.dialog = Some(Dialog::Converted { name, notes });
                 }
             }
             Dialog::Rates { name, rate } => {

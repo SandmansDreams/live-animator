@@ -18,6 +18,8 @@ pub struct Editor {
     saved: Option<Arc<Project>>,
     /// Where it was last saved.
     pub path: Option<PathBuf>,
+    /// What to call it until it's saved.
+    called: Option<String>,
 }
 
 /// What the interface needs to know after a change.
@@ -32,10 +34,14 @@ impl Editor {
     /// A project that has never been saved.
     pub fn new(project: Project) -> Editor {
         let project = Arc::new(project);
-        Editor { saved: Some(project.clone()), project, undo: Vec::new(), redo: Vec::new(), path: None }
+        Editor { saved: Some(project.clone()), project, undo: Vec::new(), redo: Vec::new(), path: None, called: None }
     }
     pub fn opened(project: Project, path: PathBuf) -> Editor {
         Editor { path: Some(path), ..Editor::new(project) }
+    }
+    /// Made from another program's file, so it hasn't been saved yet.
+    pub fn converted(project: Project, name: String) -> Editor {
+        Editor { called: Some(name), saved: None, ..Editor::new(project) }
     }
     /// Brought back after a crash, so it counts as unsaved.
     pub fn recovered(project: Project, path: Option<PathBuf>) -> Editor {
@@ -88,6 +94,7 @@ impl Editor {
         self.saved.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &self.project))
     }
     pub fn name(&self) -> String {
-        self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
+        let saved = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
+        saved.or_else(|| self.called.clone()).unwrap_or_else(|| "Untitled".into())
     }
 }

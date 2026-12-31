@@ -228,7 +228,7 @@ fn random_editing_never_breaks_the_timeline() {
             let some: Vec<Id> = all.iter().copied().filter(|_| r.u8(..4) == 0).collect();
             let one = if all.is_empty() { Id(0) } else { all[r.usize(..all.len())] };
             let frame = r.i64(0..40);
-            let place = Place { at: geom::Vec2::new(r.f32() * 500.0, r.f32() * 500.0), scale: geom::Vec2::new(1.5, 0.5), turn: r.f32() * 360.0 };
+            let place = Place { at: geom::Vec2::new(r.f32() * 500.0, r.f32() * 500.0), scale: geom::Vec2::new(1.5, 0.5), turn: r.f32() * 360.0, skew: r.f32() * 60.0 };
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
             let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
             let edge = if r.bool() { Edge::Start } else { Edge::End };

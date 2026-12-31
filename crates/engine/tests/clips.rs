@@ -222,7 +222,7 @@ fn breaking_into_frames_shows_the_same_pictures() {
     let v = media(MediaKind::Video, 2.0, 30, 1);
     let made = t.place(&v, 0, 0.51, Onto::Overwrite);
     t.run(Command::AddKey { item: made[0], frame: 30 });
-    let place = Place { at: geom::Vec2::new(100.0, 100.0), scale: geom::Vec2::new(0.5, 0.5), turn: 10.0 };
+    let place = Place { at: geom::Vec2::new(100.0, 100.0), scale: geom::Vec2::new(0.5, 0.5), turn: 10.0, skew: 0.0 };
     t.run(Command::SetPlaces { places: vec![(made[0], place)], frame: 30 });
     let seen = |t: &T| -> Vec<_> {
         let p = t.0.project();

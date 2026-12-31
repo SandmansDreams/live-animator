@@ -413,6 +413,7 @@ impl App {
                 field(ui, "Width", &mut p.scale.x, 100.0, " %");
                 field(ui, "Height", &mut p.scale.y, 100.0, " %");
                 field(ui, "Turn", &mut p.turn, 1.0, "°");
+                field(ui, "Skew", &mut p.skew, 1.0, "°");
             });
         }
         // Until it moves, there's Create Motion Tween instead.
@@ -553,7 +554,8 @@ fn p_with(p: Place, name: &str, v: f32) -> Place {
         "Y" => p.at.y = v,
         "Width" => p.scale.x = v,
         "Height" => p.scale.y = v,
-        _ => p.turn = v,
+        "Turn" => p.turn = v,
+        _ => p.skew = v.clamp(-89.0, 89.0),
     }
     p
 }

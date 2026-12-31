@@ -1,0 +1,22 @@
+[package]
+name = "fla"
+description = "Turns .fla files into projects. Knows nothing about the interface"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+geom.workspace = true
+media.workspace = true
+# Reading the files. From AniCraft, locked to the commit that `geom` was copied from; see
+# THIRD_PARTY.md.
+anicraft-doc = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-fla = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-geom = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-xfl = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+
+[dev-dependencies]
+tempfile = "3"
+export.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }

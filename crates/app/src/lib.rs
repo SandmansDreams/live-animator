@@ -6,6 +6,7 @@ mod app;
 mod ask;
 mod clipboard;
 mod clips;
+mod convert;
 mod dialogs;
 mod effects;
 mod exporting;

@@ -73,7 +73,8 @@ impl App {
         // The window has to be made here, on the main thread. Only the waiting is done on another.
         match what {
             Ask::Open => {
-                let picked = project(ask).pick_file();
+                let all = [&[file::EXTENSION], fla::EXTENSIONS].concat();
+                let picked = project(ask.add_filter("Everything that opens", &all)).add_filter("FLA file", fla::EXTENSIONS).pick_file();
                 std::thread::spawn(move || done(pollster::block_on(picked).map(|f| f.path().to_owned()).into_iter().collect()));
             }
             Ask::Save(_) => {

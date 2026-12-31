@@ -145,7 +145,7 @@ impl Making {
             if !has {
                 self.run(Command::AddKey { item, frame });
             }
-            let place = Place { at: v(rest.at.x + x, rest.at.y + y), scale: v(*scale, *scale), turn: *turn };
+            let place = Place { at: v(rest.at.x + x, rest.at.y + y), scale: v(*scale, *scale), turn: *turn, skew: 0.0 };
             self.run(Command::SetPlaces { places: vec![(item, place)], frame });
             self.run(Command::SetEase { item, frame, ease: *ease });
         }

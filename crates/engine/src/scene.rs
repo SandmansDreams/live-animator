@@ -54,6 +54,13 @@ pub struct Place {
     pub scale: Vec2,
     /// Degrees, clockwise. Can go past 360 for more than one turn.
     pub turn: f32,
+    /// Degrees that its upright lines lean over by.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skew: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,17 +93,23 @@ impl Ease {
 
 impl Place {
     pub fn at(at: Vec2) -> Place {
-        Place { at, scale: Vec2::new(1.0, 1.0), turn: 0.0 }
+        Place { at, scale: Vec2::new(1.0, 1.0), turn: 0.0, skew: 0.0 }
     }
     pub fn matrix(&self, pivot: Vec2) -> Affine {
         let turned = Affine::translate(self.at.x, self.at.y).mul(&Affine::rotate(self.turn.to_radians()));
-        turned.mul(&Affine::scale(self.scale.x, self.scale.y)).mul(&Affine::translate(-pivot.x, -pivot.y))
+        let lean = Affine { m: [1.0, 0.0, self.skew.to_radians().tan(), 1.0, 0.0, 0.0] };
+        turned.mul(&lean).mul(&Affine::scale(self.scale.x, self.scale.y)).mul(&Affine::translate(-pivot.x, -pivot.y))
+    }
+    /// The place that puts things where `m` does, with the pivot at `pivot`.
+    pub fn of(m: &Affine, pivot: Vec2) -> Place {
+        let d = m.decompose();
+        Place { at: m.apply(pivot), scale: Vec2::new(d.sx, d.sy), turn: d.rotation.to_degrees(), skew: d.skew.atan().to_degrees() }
     }
     fn lerp(&self, o: &Place, t: f32) -> Place {
-        Place { at: self.at.lerp(o.at, t), scale: self.scale.lerp(o.scale, t), turn: lerp(self.turn, o.turn, t) }
+        Place { at: self.at.lerp(o.at, t), scale: self.scale.lerp(o.scale, t), turn: lerp(self.turn, o.turn, t), skew: lerp(self.skew, o.skew, t) }
     }
     pub fn is_finite(&self) -> bool {
-        self.at.is_finite() && self.scale.is_finite() && self.turn.is_finite()
+        self.at.is_finite() && self.scale.is_finite() && self.turn.is_finite() && self.skew.is_finite()
     }
 }
 

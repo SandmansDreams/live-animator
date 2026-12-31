@@ -1,0 +1,63 @@
+//! Opening files from other programs. They become projects of their own, and the files stay as they
+//! were.
+
+use crate::app::App;
+use crate::dialogs::Dialog;
+use eframe::egui;
+use engine::Editor;
+use fla::Opened;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+pub struct Converting {
+    name: String,
+    done: Receiver<Result<Opened, String>>,
+}
+
+impl App {
+    /// Reads a file in the background. Its pictures and sounds go in a folder beside it.
+    pub(crate) fn convert(&mut self, path: &Path) {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let (send, done) = channel();
+        let (path, wake) = (path.to_owned(), self.sources.wake.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(fla::open(&path, &fla::folder_for(&path)));
+            wake();
+        });
+        self.dialog = Some(Dialog::Converting(Converting { name, done }));
+    }
+
+    /// Nothing else can be done meanwhile, because this project is about to be replaced.
+    pub(crate) fn converting_ui(&mut self, converting: Converting, ctx: &egui::Context) {
+        let why = match converting.done.try_recv() {
+            Ok(Ok(Opened { project, notes })) => {
+                self.show_project(Editor::converted(project, converting.name.clone()));
+                self.changed();
+                if notes.is_empty() {
+                    self.say("It's open. Save it to keep it as a project.");
+                } else {
+                    self.dialog = Some(Dialog::Converted { name: converting.name, notes });
+                }
+                return;
+            }
+            Ok(Err(why)) => why,
+            Err(TryRecvError::Disconnected) => "This file is damaged and can't be opened.".into(),
+            Err(TryRecvError::Empty) => {
+                let r = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Opening {}…", converting.name));
+                    });
+                    ui.add_space(8.0);
+                    ui.button("Cancel").clicked()
+                });
+                if !r.inner {
+                    self.dialog = Some(Dialog::Converting(converting));
+                }
+                return;
+            }
+        };
+        self.dialog = Some(Dialog::Problem(format!("{} couldn't be opened. {why}", converting.name)));
+    }
+}

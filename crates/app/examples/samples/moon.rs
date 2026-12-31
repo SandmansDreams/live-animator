@@ -112,7 +112,7 @@ impl Making {
         let pivot = self.item(item).motion().unwrap().pivot;
         let end = poses.last().filter(|p| poses.len() > 1 && p.0 < last).map(|p| (last, p.1, p.2, p.3, p.4));
         for (frame, to, scale, turn, ease) in poses.iter().copied().chain(end) {
-            let place = Place { at: Vec2::ZERO, scale: v(scale.0, scale.1), turn };
+            let place = Place { at: Vec2::ZERO, scale: v(scale.0, scale.1), turn, skew: 0.0 };
             let place = Place { at: to + place.matrix(Vec2::ZERO).apply(pivot - about), ..place };
             if poses.len() > 1 {
                 let at = f(frame - start);
@@ -871,7 +871,7 @@ pub fn film(sounds: &File) -> Project {
     for (n, looks) in shots.iter().enumerate() {
         let rest = shots.get(n + 1).map(|next| m.run(Command::Split { items: vec![shot], at: f(next[0].0) })[0]);
         let poses: Vec<Pose> = looks.iter().map(|(frame, at, zoom, turn, ease)| {
-            let moved = Place { at: v(960.0, 540.0), scale: v(*zoom, *zoom), turn: *turn }.matrix(v(at.0, at.1)).apply(Vec2::ZERO);
+            let moved = Place { at: v(960.0, 540.0), scale: v(*zoom, *zoom), turn: *turn, skew: 0.0 }.matrix(v(at.0, at.1)).apply(Vec2::ZERO);
             (*frame, moved, (*zoom, *zoom), *turn, *ease)
         }).collect();
         // Splitting gives back both halves, or only the new one.

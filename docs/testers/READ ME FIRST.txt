@@ -48,9 +48,17 @@ a piece with its own timeline that you can use again and again.
 The Samples folder has three finished projects to open and take apart.
 
 
+IF YOU HAVE OLD FLASH FILES
+
+Use File > Open on a .fla from Flash 8 or later, or drop it on the window.
+It becomes a new project, and your original isn't touched. This is brand new,
+and a list will tell you what came out different. Gradients and masks don't
+work yet. If a file won't open or looks wrong, please tell us what's in it.
+
+
 IF YOU HAVE A TABLET
 
-Wacom and Huion tablets have never been tested on Windows. Please try:
+One Huion tablet has been tested on Windows, and no Wacom has. Please try:
 
   - Does a light touch make a thin line, and a hard one a thick line?
   - Does each stroke stay separate, and start where the pen touched?

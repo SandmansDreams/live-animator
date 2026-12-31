@@ -100,7 +100,7 @@ The stage can fill the whole screen. When a scene is too heavy to play smoothly,
 | Vector drawing | Vello (compute version) | Fastest tested. Its developers call it experimental |
 | Flash-style drawing | AniCraft's geometry code | Free to reuse. Works in our own project ([M0](docs/research/m0-results.md)) |
 | Video and audio files | FilmCraft's decoding code, from the same team | Uses the system's hardware decoder, with a pure Rust fallback. Passed M0 on generated files |
-| `.fla` files | craft-libs, from the same team | Builds on your Mac. Not yet tested on real files |
+| `.fla` files | AniCraft's readers, from the same team | Works on their 19 test files and one real file from Flash 8. Not yet tried on your own files |
 | Audio effects | FilmCraft's `audio-dsp`, instead of the one in craft-libs | Works. It came along with FilmCraft's decoding code |
 | Audio output | cpal | Works on your Mac |
 | Text for titles | parley and skrifa | Works on your Mac. Emoji don't show yet |
@@ -271,6 +271,12 @@ Fixed so far:
 - **Long strokes.** A stroke fell further behind the pointer the longer it went on, because its finished outline was worked out again after every movement. It's now shown in simple pieces until the pen is lifted. On the Mac, each movement took 32 milliseconds after 20 seconds of drawing, and now takes under 2.
 - **Long films.** Tried with two hours cut into 1,800 and 3,600 clips on the Mac. Moving everything after a cut took 4.4 seconds and now takes under 3 milliseconds. Big projects no longer lose clips to the Mac's limit on open files, and Fit Timeline shows the whole film.
 
+- **Autosave on slow disks.** Autosave waited for the disk to confirm every write, so on a slow one it fell behind, and a crash could lose about 2 seconds of work. It now writes every half second and only waits every 5 seconds. With an imitation disk that takes 0.2 seconds to confirm anything, a crash of the app loses less than half a second. A power cut can lose about 5.
+
+**Opening `.fla` files** came forward from after the prototype, because you have some to try. A `.fla` or `.xfl` opens from File > Open or by dropping it on the window. It becomes a new, unsaved project, and the original isn't touched. Drawings, symbols, tweens, text, pictures and sounds come over, and a list says what's different. Files from Flash 8 and later work. In 15 of the test files, everything is in the right place on every frame.
+
+Not brought over yet, because we don't have them ourselves: gradients and picture fills (they become one color), masks (hidden, so what they covered shows), tints and other color changes on symbols, blend modes, shadows, glows and bevels, dashed lines, and the camera. Shape tweens become a drawing for each frame. Scripts are left out, apart from a `stop()` on the first or last frame of a symbol.
+
 **Still to do for long films:** closing gaps, and memory. Each undo step keeps a copy of the whole layer it changed, about 0.4 MB with 1,800 clips on it, and exporting holds on to more with every clip it passes.
 
 **Decide here:** keep egui or replace it, and what version 1 needs.
@@ -291,7 +297,7 @@ Cut in this order: post-processing effects, voice recording, inserting, the pain
 
 | Order | What |
 |---|---|
-| 1 | Freezing, `.fla` import, shape tweens, pen tool, GIF and MOV |
+| 1 | Freezing, the rest of `.fla` import (gradients, masks, color changes, blend modes, shadows and glows), shape tweens, pen tool, GIF and MOV |
 | 2 | Live keyframing: record an object's movement while the timeline plays. Lip sync |
 | 3 | Bones |
 | 4 | Physics, saved as keyframes you can edit |

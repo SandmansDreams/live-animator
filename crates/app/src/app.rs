@@ -352,7 +352,7 @@ impl App {
     // ----- files ----------------------------------------------------------------------------------
 
     /// Swaps in another project and starts a fresh recovery file for it.
-    fn show_project(&mut self, editor: Editor) {
+    pub(crate) fn show_project(&mut self, editor: Editor) {
         self.stop();
         self.finish_merging();
         let old = std::mem::replace(&mut self.autosave, Autosave::start(&self.folders.recovery));
@@ -397,6 +397,9 @@ impl App {
     }
 
     pub fn open(&mut self, path: &Path) {
+        if fla::is_fla(path) {
+            return self.convert(path);
+        }
         match file::open(path) {
             Ok(project) => self.show_project(Editor::opened(project, path.to_owned())),
             Err(why) => self.dialog = Some(Dialog::Problem(why.to_string())),

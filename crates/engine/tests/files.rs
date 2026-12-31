@@ -153,6 +153,12 @@ fn every_older_version_still_opens() {
     assert!(cel.motion().unwrap().keys.len() == 2 && video.link == sound.link && video.link.is_some());
     assert_eq!(sound.sound().unwrap().levels.iter().map(|l| l.db).collect::<Vec<_>>(), [-6.0, 0.0]);
     assert!(p.items().all(|i| i.effects.is_empty() && i.into.is_none()) && p.main.effects.is_empty());
+
+    // From before things could be skewed.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-4.live"))).unwrap();
+    assert!(p.items().any(|i| !i.effects.is_empty()) && p.items().any(|i| i.title().is_some()));
+    let keys: Vec<_> = p.items().filter_map(|i| i.motion()).flat_map(|m| &m.keys).collect();
+    assert!(!keys.is_empty() && keys.iter().all(|k| k.place.skew == 0.0));
 }
 
 #[test]
