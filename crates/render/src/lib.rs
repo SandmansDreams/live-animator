@@ -14,7 +14,7 @@ use std::sync::Arc;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello::peniko::{self, BlendMode, Compose, Fill, ImageBrush, ImageQuality, Mix};
 use vello::wgpu;
-use vello::{AaConfig, RenderParams, Renderer, RendererOptions, Scene};
+use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
 pub struct Painter {
     renderer: Renderer,
@@ -89,7 +89,9 @@ struct Target {
 
 impl Painter {
     pub fn new(device: &wgpu::Device) -> Result<Painter, String> {
-        let renderer = Renderer::new(device, RendererOptions::default()).map_err(|e| e.to_string())?;
+        // Only the smoothing that's used. The other kinds take a while to get ready on Windows.
+        let options = RendererOptions { antialiasing_support: AaSupport::area_only(), ..RendererOptions::default() };
+        let renderer = Renderer::new(device, options).map_err(|e| e.to_string())?;
         Ok(Painter { renderer, target: None, scene: Scene::new(), ready: HashMap::new(), held: 0, palette: Arc::default(), pictures: video::Pictures::new(device), effects: Effects::new(device) })
     }
 

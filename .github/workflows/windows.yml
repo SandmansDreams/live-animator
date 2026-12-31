@@ -18,6 +18,7 @@ permissions:
 
 env:
   RUST: "1.101.0"
+  WARP: "1.0.20"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
@@ -51,18 +52,23 @@ jobs:
           retention-days: 30
       - run: cargo test --release --workspace --no-run
         if: ${{ !cancelled() }}
-      # Shows what makes drawing crash here. It can go once that's settled.
-      - run: bash tools/try-drawing.sh
+      # These computers have no graphics card, so Windows draws with software of its own, called
+      # WARP. The version built into Windows crashes on the drawing library's first picture. A newer
+      # one from Microsoft doesn't, and programs use it when it's in the folder they're in. Only the
+      # tests get it: it isn't in the folder for testers.
+      - run: |
+          curl -sSL --fail --retry 5 -o "$RUNNER_TEMP/warp.zip" "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.WARP/$WARP"
+          7z e -y "$RUNNER_TEMP/warp.zip" "-o$RUNNER_TEMP/warp" build/native/bin/x64/d3d10warp.dll
+          for folder in target/release/build/{render,export,live-animator}/*/out; do
+            cp "$RUNNER_TEMP/warp/d3d10warp.dll" "$folder/"
+          done
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 15
-      # Keeps going after a failure, so one run shows everything that's wrong. These computers have
-      # no graphics card, and the software Windows uses instead crashes when several tests draw at
-      # the same time, so they take turns.
+      # Keeps going after a failure, so one run shows everything that's wrong. The tests take turns,
+      # because getting ready to draw keeps every processor busy.
       - run: cargo test --release --workspace --no-fail-fast
         if: ${{ !cancelled() }}
         env: { RUST_TEST_THREADS: "1" }
-        timeout-minutes: 45
+        timeout-minutes: 75
       # Otherwise a run that fails would leave nothing for the next one to build on.
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}

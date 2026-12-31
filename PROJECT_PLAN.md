@@ -257,7 +257,7 @@ Throwaway tests, before anything is built on them.
 - [ ] Wacom and Huion tested on Windows
 - [ ] A few animators make something short, and we collect what annoyed them
 
-**So far:** the app and all its tests compile for Windows, but nobody has used it there yet. GitHub builds it on a real Windows machine whenever this branch is pushed, packs a folder for testers with the app, three samples, a guide and a feedback form, and then runs the tests. The first run found that saving failed on Windows. These have been fixed, and saving has worked there since. In the second run 12 test programs failed. Eleven of them draw, and crashed on a computer without a graphics card; they now take turns, and `tools/try-drawing.sh` checks whether that's the reason. The other found a real mistake in crash recovery, below.
+**So far:** the app and all its tests compile for Windows, but nobody has used it there yet. GitHub builds it on a real Windows machine whenever this branch is pushed, packs a folder for testers with the app, three samples, a guide and a feedback form, and then runs the tests. The first run found that saving failed on Windows. These have been fixed, and saving has worked there since. The tests that draw crashed there, because GitHub's computers have no graphics card and the software Windows uses instead can't cope with the drawing library. The tests now bring a newer version of that software from Microsoft. A tester's computer without a working graphics driver could crash the same way; the log says which graphics it found.
 
 Fixed so far:
 

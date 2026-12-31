@@ -10,7 +10,9 @@ use live_animator::Tool;
 use std::path::Path;
 
 fn settle(w: &mut Window) {
-    for _ in 0..2000 {
+    // Without a graphics card, getting ready to draw can take ten seconds on its own.
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(120) {
         w.step();
         if !w.state().is_exporting() {
             w.run_steps(3);

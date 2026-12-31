@@ -178,10 +178,12 @@ fn scrubbing_and_playing_follow_the_clock() {
     let began = Instant::now();
     // Redrawing only now and then mustn't slow time down.
     std::thread::sleep(Duration::from_millis(700));
+    // The redraw itself can take a while without a graphics card.
+    let should = || 20.0 + began.elapsed().as_secs_f64() * 24.0;
+    let first = should();
     w.step();
-    let should = 20.0 + began.elapsed().as_secs_f64() * 24.0;
-    let is = w.state().frame() as f64;
-    assert!((is - should).abs() <= 2.0, "on frame {is}, expected about {should:.1}");
+    let (is, last) = (w.state().frame() as f64, should());
+    assert!(is >= first - 2.0 && is <= last + 2.0, "on frame {is}, expected {first:.1} to {last:.1}");
     key(&mut w, Modifiers::NONE, Key::Space);
     assert!(w.state().playing.is_none());
     assert!(w.state().project().rate.on_grid(w.state().playhead));
@@ -351,7 +353,7 @@ fn a_force_quit_app_gets_its_work_back() {
         if line.unwrap().starts_with("drew ") {
             drew.push(Instant::now());
         }
-        if drew.first().is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+        if drew.len() > 12 && drew[0].elapsed() > Duration::from_secs(3) {
             break;
         }
     }
