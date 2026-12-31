@@ -100,7 +100,7 @@ The stage can fill the whole screen. When a scene is too heavy to play smoothly,
 | Vector drawing | Vello (compute version) | Fastest tested. Its developers call it experimental |
 | Flash-style drawing | AniCraft's geometry code | Free to reuse. Works in our own project ([M0](docs/research/m0-results.md)) |
 | Video and audio files | FilmCraft's decoding code, from the same team | Uses the system's hardware decoder, with a pure Rust fallback. Passed M0 on generated files |
-| `.fla` files | AniCraft's readers, from the same team | Works on their 19 test files and one real file from Flash 8. Not yet tried on your own files |
+| `.fla` files | AniCraft's readers, from the same team | Works on their 19 test files, one real file from Flash 8 and two of yours from CS4. We keep our own copy of the part that reads Flash 8 to CS4, because theirs couldn't read CS4 |
 | Audio effects | FilmCraft's `audio-dsp`, instead of the one in craft-libs | Works. It came along with FilmCraft's decoding code |
 | Audio output | cpal | Works on your Mac |
 | Text for titles | parley and skrifa | Works on your Mac. Emoji don't show yet |
@@ -278,7 +278,7 @@ Fixed so far:
 - **Onion skin** now shows scenes, and anything with a tween.
 - **Double-clicking the timeline** adds a keyframe: a new cel on an empty frame, a copy of a held drawing, or a keyframe on a tween.
 
-**Opening `.fla` files** came forward from after the prototype, because you have some to try. A `.fla` or `.xfl` opens from File > Open or by dropping it on the window. It becomes a new, unsaved project, and the original isn't touched. Drawings, symbols, tweens, text, pictures and sounds come over, and a list says what's different. Files from Flash 8 and later work. In 15 of the test files, everything is in the right place on every frame.
+**Opening `.fla` files** came forward from after the prototype, because you have some to try. A `.fla` or `.xfl` opens from File > Open or by dropping it on the window. It becomes a new, unsaved project, and the original isn't touched. Drawings, symbols, tweens, text, pictures and sounds come over, and a list says what's different. Files from Flash 8 and later work. CS4 was added using two of your own files, which AniCraft's reader refused: all six screens of Sprites match its SWF, apart from gradients. CS3 sits between the two and should work, but we have no file to try. In 15 of the test files, everything is in the right place on every frame.
 
 Not brought over yet, because we don't have them ourselves: gradients and picture fills (they become one color), masks (hidden, so what they covered shows), tints and other color changes on symbols, blend modes, shadows, glows and bevels, dashed lines, and the camera. Shape tweens become a drawing for each frame. Scripts are left out, apart from a `stop()` on the first or last frame of a symbol.
 

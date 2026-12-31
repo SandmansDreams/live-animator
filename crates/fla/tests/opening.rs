@@ -16,7 +16,7 @@ fn open(name: &str) -> (Project, Vec<String>, tempfile::TempDir) {
 }
 fn original(name: &str) -> ani::Document {
     let path = sample(name);
-    if path.is_dir() { anicraft_xfl::import_path(&path).unwrap().0 } else { anicraft_fla::import(&std::fs::read(path).unwrap()).unwrap().0 }
+    if path.is_dir() { anicraft_xfl::import_path(&path).unwrap().0 } else { fla_binary::import(&std::fs::read(path).unwrap()).unwrap().0 }
 }
 
 /// The area of each thing on a frame, bottom first, as AniCraft has it.

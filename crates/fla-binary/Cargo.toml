@@ -1,0 +1,15 @@
+[package]
+name = "fla-binary"
+description = "Reads .fla files from Flash 8 to CS4. Taken from AniCraft; see THIRD_PARTY.md"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anicraft-doc = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-flamedia = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-geom = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+anicraft-text = { git = "https://github.com/storytold/anicraft", rev = "fc4f9ca0523d9b213e5c411b735ebacff6e33535" }
+craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
+thiserror = "2"

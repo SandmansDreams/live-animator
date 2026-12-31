@@ -63,9 +63,9 @@ fn document(path: &Path) -> Result<(anicraft_doc::Document, Said), String> {
     if path.is_file() {
         let mut start = [0; 8];
         let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut start)).map_err(gone)?;
-        if anicraft_fla::is_legacy(&start[..read]) {
-            let (doc, r) = anicraft_fla::import(&std::fs::read(path).map_err(gone)?).map_err(|e| match e {
-                anicraft_fla::ImportError::UnsupportedVersion => "This file is from an older version of Flash than can be opened. Flash 8 and later work.".to_owned(),
+        if fla_binary::is_legacy(&start[..read]) {
+            let (doc, r) = fla_binary::import(&std::fs::read(path).map_err(gone)?).map_err(|e| match e {
+                fla_binary::ImportError::UnsupportedVersion => "This file is from an older version of Flash than can be opened. Flash 8 and later work.".to_owned(),
                 e => format!("This file is damaged and can't be opened. ({})", plain(&e.to_string())),
             })?;
             return Ok((doc, said(r.skipped, [r.kept, r.runs], r.missing_fonts)));

@@ -257,19 +257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anicraft-fla"
-version = "0.4.0"
-source = "git+https://github.com/storytold/anicraft?rev=fc4f9ca0523d9b213e5c411b735ebacff6e33535#fc4f9ca0523d9b213e5c411b735ebacff6e33535"
-dependencies = [
- "anicraft-doc",
- "anicraft-flamedia",
- "anicraft-geom",
- "anicraft-text",
- "craft-cfb",
- "thiserror 2.0.27",
-]
-
-[[package]]
 name = "anicraft-flamedia"
 version = "0.4.0"
 source = "git+https://github.com/storytold/anicraft?rev=fc4f9ca0523d9b213e5c411b735ebacff6e33535#fc4f9ca0523d9b213e5c411b735ebacff6e33535"
@@ -2735,15 +2722,27 @@ name = "fla"
 version = "0.1.0"
 dependencies = [
  "anicraft-doc",
- "anicraft-fla",
  "anicraft-geom",
  "anicraft-xfl",
  "engine",
  "export",
+ "fla-binary",
  "geom",
  "image",
  "media",
  "tempfile",
+]
+
+[[package]]
+name = "fla-binary"
+version = "0.1.0"
+dependencies = [
+ "anicraft-doc",
+ "anicraft-flamedia",
+ "anicraft-geom",
+ "anicraft-text",
+ "craft-cfb",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

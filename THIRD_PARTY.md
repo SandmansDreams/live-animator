@@ -7,6 +7,7 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 | What | Where | From | License |
 | --- | --- | --- | --- |
 | Curves, and shapes that merge and cut | `crates/geom` | [AniCraft](https://github.com/storytold/anicraft) `crates/geom`, commit `fc4f9ca0523d9b213e5c411b735ebacff6e33535`. © 2026 ArtCraft Team and the AniCraft contributors | MIT or Apache-2.0, both kept in `crates/geom` |
+| Reading `.fla` files from Flash 8 to CS4 | `crates/fla-binary` | AniCraft `crates/fla`, same commit. Changed since: reads CS4's layout and filters, and likely CS3's | MIT or Apache-2.0, both kept in `crates/fla-binary` |
 | Files for testing `.fla` files | `crates/fla/tests/files` | AniCraft's own test files, same commit. `flash8-tester.fla` was made for it by goodtestingtube | MIT, both licenses kept in the same folder |
 
 **Changed since copying:** `planar.rs` finds nearby lines by height instead of checking all of them, so merging many strokes is faster, with the same results. It also cuts straight curves with uneven handles in the right place. They used to lose the part past whatever they crossed.
@@ -27,7 +28,7 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 - **`image`** 0.25.10 and **`flate2`** write PNG, JPG and compressed data, and **`kurbo`** 0.13.2 turns curves into the kind SWF uses. All are MIT or Apache-2.0.
 - **`jpeg-encoder`** adds the Independent JPEG Group license, **`libfuzzer-sys`** adds NCSA, and **`notify`** is CC0-1.0. All three allow paid use.
 
-- **`anicraft-fla`**, **`anicraft-xfl`** and **`anicraft-doc`** read `.fla` files, with AniCraft's other parts that those need. They come straight from [AniCraft](https://github.com/storytold/anicraft) at the same commit as the copied code above, and bring in more of craft-libs at commits `ab3f6a7693b1012044e97451f6c4ac07919c92d5` and `ac3014720fcd6be775fcb45f18463cc8ef5657cf`. All are MIT or Apache-2.0, and so are the other libraries that came with them, apart from **`fontdb`** (MIT).
+- **`anicraft-xfl`** and **`anicraft-doc`** read `.fla` files from CS5 and later, with AniCraft's other parts that those need. They come straight from [AniCraft](https://github.com/storytold/anicraft) at the same commit as the copied code above, and bring in more of craft-libs at commits `ab3f6a7693b1012044e97451f6c4ac07919c92d5` and `ac3014720fcd6be775fcb45f18463cc8ef5657cf`. All are MIT or Apache-2.0, and so are the other libraries that came with them, apart from **`fontdb`** (MIT).
 
 A license to the code isn't a license to the patents on H.264, HEVC and AAC, and exporting MP4s uses two of them. That's in section 9 of the [project plan](PROJECT_PLAN.md).
 
