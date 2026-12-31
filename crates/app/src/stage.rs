@@ -180,9 +180,27 @@ impl App {
             }
             return;
         }
+        self.welcome(ui, Rect::from_min_size(corner, whole * scale));
         if usable(self.within()) {
             self.overlay(ui, &response, self.stage.on_screen.mul(&self.within()));
         }
+    }
+
+    /// Where to begin, on the stage of a project with nothing in it.
+    fn welcome(&self, ui: &egui::Ui, stage: Rect) {
+        let p = self.project();
+        if p.main.layers.iter().any(|l| !l.items.is_empty()) || !p.scenes.is_empty() || self.stage.gesture.is_some() || stage.width() < 340.0 {
+            return;
+        }
+        let Color([r, g, b, _]) = p.background;
+        let dark = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b) < 1280;
+        let ink = if dark { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(135) };
+        let paint = ui.painter().with_clip_rect(ui.painter().clip_rect().intersect(stage));
+        let top = stage.top() + stage.height() * 0.68;
+        let line = |down: f32, size: f32, text: &str| paint.text(pos2(stage.center().x, top + down), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(size), ink);
+        line(0.0, 26.0, &format!("{}  {}  {}", crate::icons::tool_icon(Tool::Brush), crate::icons::media(engine::MediaKind::Video), crate::icons::media(engine::MediaKind::Audio)));
+        line(28.0, 15.0, "Draw here to start");
+        line(48.0, 12.5, "or drop in a video, a sound or a picture");
     }
 
     pub(crate) fn stage_area(&self) -> Rect {

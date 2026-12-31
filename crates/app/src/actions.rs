@@ -71,6 +71,7 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     Fit,
+    Shortcuts,
     ShowLog,
     Tool(Tool),
 }
@@ -175,7 +176,8 @@ pub const ALL: &[Entry] = &[
     entry(Action::ZoomIn, "View", "Zoom Timeline In", &[cmd(Key::Equals), cmd(Key::Plus)], true),
     entry(Action::ZoomOut, "View", "Zoom Timeline Out", &[cmd(Key::Minus)], false),
     entry(Action::Fit, "View", "Fit Timeline", &[cmd(Key::Num0)], false),
-    entry(Action::ShowLog, "Help", "Show Log File", &[], false),
+    entry(Action::Shortcuts, "Help", "Keyboard Shortcuts…", &[cmd(Key::Slash)], false),
+    entry(Action::ShowLog, "Help", "Show Log File", &[], true),
 ];
 
 /// Whether an item is a picture or title that can be turned into drawings.
@@ -214,6 +216,8 @@ impl App {
                 return format!("Rename {what}");
             }
             Action::GuideLayer if self.timeline().layer(self.layer).is_some_and(|l| l.guide) => return "Turn into Normal Layer".to_owned(),
+            Action::Record if self.recording.is_some() => return "Stop Recording".to_owned(),
+            Action::Play => return if self.playing.is_some() { "Pause" } else { "Play" }.to_owned(),
             Action::ScenesPanel => return if self.is_on(SCENES) { "Hide Scenes Panel" } else { "Show Scenes Panel" }.to_owned(),
             _ => None,
         };
@@ -371,6 +375,7 @@ impl App {
             Action::ZoomIn => self.view.zoom(1.4, None),
             Action::ZoomOut => self.view.zoom(1.0 / 1.4, None),
             Action::Fit => self.view.fit = true,
+            Action::Shortcuts => self.dialog = Some(Dialog::Shortcuts(String::new())),
             Action::ShowLog => {
                 if let Err(why) = crate::log::show(&self.folders.log) {
                     self.dialog = Some(Dialog::Problem(format!("The log is at {}, but its folder couldn't be opened. {why}", self.folders.log.display())));

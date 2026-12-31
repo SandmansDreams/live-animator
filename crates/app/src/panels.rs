@@ -3,19 +3,24 @@
 
 use crate::actions::{ALL, Action, MENUS};
 use crate::app::{App, Tool};
+use crate::icons;
 use crate::menus::tweened;
+use crate::parts::{Look, button, entry_of, filled, grid, heading, icon_button, keys_of, primary, section, tip};
 use crate::theme::colors;
 use crate::timeline::Edit;
 use eframe::egui::{self, RichText};
 use crate::dialogs::control;
 use crate::scenes::{Named, text_field};
 use engine::palette::color_of;
-use engine::settings::{self, BRUSH, ERASER, GAP, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SCENES, SMOOTH, SNAP_POINTS};
+use engine::settings::{self, BRUSH, ERASER, GAP, LINE, LOOP, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SCENES, SMOOTH, SNAP_POINTS};
 use engine::{Change, Color, Command, Ease, Edge, Kind, Motion, Paint, Place, Rate, Swatch, Tick};
 use std::time::Duration;
 
-const TWEEN: &str = "Move it from one place to another over time (M)";
-const SCENE: &str = "Turn this into a scene you can reuse (F8)";
+/// Below this width, the buttons over the timeline are only icons.
+const NARROW: f32 = 1040.0;
+/// How big each tool's button is, and how much room they all need in one column.
+const TOOL: egui::Vec2 = egui::vec2(82.0, 41.0);
+const TOOLS_TALL: f32 = 462.0;
 
 const MESSAGE_LASTS: Duration = Duration::from_secs(5);
 
@@ -23,18 +28,22 @@ impl App {
     pub(crate) fn panels(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let c = colors(ui);
         egui::Panel::top("menus").show(ui, |ui| self.menus(ui));
-        egui::Panel::bottom("timeline").resizable(true).default_size(250.0).size_range(130.0..=700.0).show(ui, |ui| self.timeline_ui(ui));
-        egui::Panel::left("tools").resizable(false).exact_size(112.0).show(ui, |ui| self.tools(ui));
+        egui::Panel::bottom("status").resizable(false).exact_size(26.0).show(ui, |ui| self.status(ui));
+        // However small the window gets, the stage keeps most of what's above the timeline.
+        let most = (ui.available_height() * 0.6).clamp(131.0, 700.0);
+        egui::Panel::bottom("timeline").resizable(true).default_size(250.0).size_range(130.0..=most).show(ui, |ui| self.timeline_ui(ui));
+        // Two tools side by side when the window is too short for one long column.
+        let columns = if ui.available_height() < TOOLS_TALL { 2 } else { 1 };
+        egui::Panel::left("tools").resizable(false).exact_size(TOOL.x * columns as f32 + 14.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.tools(ui, columns));
+        });
         if self.is_on(SCENES) {
-            egui::Panel::left("scenes").resizable(true).default_size(150.0).size_range(120.0..=360.0).show(ui, |ui| self.scenes_panel(ui));
+            egui::Panel::left("scenes").resizable(true).default_size(168.0).size_range(130.0..=360.0).show(ui, |ui| self.scenes_panel(ui));
         }
-        egui::Panel::right("properties").resizable(true).default_size(264.0).size_range(250.0..=440.0).show(ui, |ui| {
+        egui::Panel::right("properties").resizable(true).default_size(272.0).size_range(260.0..=440.0).show(ui, |ui| {
             // Always within reach, however long the properties get.
-            egui::Panel::bottom("library").resizable(true).default_size(165.0).size_range(60.0..=600.0).show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Media").strong());
-                egui::ScrollArea::vertical().id_salt("media list").auto_shrink(false).show(ui, |ui| self.library(ui));
-            });
+            let most = (ui.available_height() * 0.5).clamp(61.0, 600.0);
+            egui::Panel::bottom("library").resizable(true).default_size(128.0).size_range(60.0..=most).show(ui, |ui| self.library(ui));
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.properties(ui));
         });
         // A color picker stays open while it's used, so its change settles when the mouse is let go.
@@ -47,10 +56,10 @@ impl App {
         }
         egui::Panel::top("breadcrumbs").show(ui, |ui| self.breadcrumbs(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.around_stage)).show(ui, |ui| self.stage_ui(ui, frame, 20.0));
+        self.toast(ui.ctx());
     }
 
     fn menus(&mut self, ui: &mut egui::Ui) {
-        let c = colors(ui);
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in MENUS {
                 ui.menu_button(menu, |ui| {
@@ -64,44 +73,88 @@ impl App {
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(why) = self.autosave.problem() {
-                    ui.colored_label(c.playhead, "Autosave isn't working").on_hover_text(why);
-                    // It keeps trying, so keep looking.
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                // Menus have their own tighter spacing.
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 3.0);
+                let export = primary(ui, true, "Export");
+                if tip(export, "Export", &keys_of(ui, entry_of(Action::Export)), crate::help::about(Action::Export)).clicked() {
+                    self.act(Action::Export, &ui.ctx().clone());
                 }
-                self.export_status(ui);
-                if let Some(text) = self.import_status() {
-                    ui.label(text);
+                let import = button(ui, icons::of(Action::Import), "Import");
+                if tip(import, "Import", &keys_of(ui, entry_of(Action::Import)), crate::help::about(Action::Import)).clicked() {
+                    self.act(Action::Import, &ui.ctx().clone());
                 }
-                if let Some((text, when)) = &self.message {
-                    if let Some(left) = MESSAGE_LASTS.checked_sub(when.elapsed()) {
-                        ui.colored_label(c.accent, text);
-                        ui.ctx().request_repaint_after(left);
-                    } else {
-                        self.message = None;
-                    }
+                ui.add_space(6.0);
+                for a in [Action::Redo, Action::Undo] {
+                    self.action_button(ui, a, Look::Icon, false);
                 }
             });
         });
     }
 
-    fn tools(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        for e in ALL.iter() {
-            let Action::Tool(tool) = e.action else { continue };
-            let key = e.keys.first().map(|k| ui.ctx().format_shortcut(k)).unwrap_or_default();
-            let button = egui::Button::selectable(self.tool == tool, e.name);
-            if ui.add_sized([96.0, 26.0], button).on_hover_text(format!("{} ({key})", e.name)).clicked() {
-                self.act(e.action, &ui.ctx().clone());
+    /// Along the bottom: what can be done next, and what the app is busy with.
+    fn status(&mut self, ui: &mut egui::Ui) {
+        let c = colors(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(why) = self.autosave.problem() {
+                ui.colored_label(c.playhead, format!("{} Autosave isn't working", icons::WARNING)).on_hover_text(why);
+                // It keeps trying, so keep looking.
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
+            self.export_status(ui);
+            if let Some(text) = self.import_status() {
+                ui.label(text);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new(icons::LIGHTBULB).color(c.faint_text));
+                ui.add(egui::Label::new(RichText::new(self.hint()).weak()).truncate());
+            });
+        });
+    }
+
+    /// Something the app has just said, over the bottom of the stage, where it's hard to miss.
+    fn toast(&mut self, ctx: &egui::Context) {
+        let Some((text, when)) = &self.message else { return };
+        let Some(left) = MESSAGE_LASTS.checked_sub(when.elapsed()) else {
+            self.message = None;
+            return;
+        };
+        ctx.request_repaint_after(left);
+        let stage = self.stage_area();
+        let area = egui::Area::new(egui::Id::unique("message")).order(egui::Order::Middle).interactable(false);
+        area.pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(stage.center_bottom() - egui::vec2(0.0, 14.0)).show(ctx, |ui| {
+            let c = colors(ui);
+            ui.set_max_width((stage.width() - 40.0).clamp(120.0, 460.0));
+            egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icons::INFO).size(16.0).color(c.accent));
+                    ui.label(text);
+                });
+            });
+        });
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui, columns: usize) {
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+        ui.add_space(4.0);
+        let all: Vec<_> = ALL.iter().filter(|e| matches!(e.action, Action::Tool(_))).collect();
+        for some in all.chunks(columns) {
+            ui.horizontal(|ui| {
+                for e in some {
+                    self.tool_button(ui, e, e.action == Action::Tool(self.tool), TOOL);
+                }
+            });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| self.well(ui, false));
-        ui.horizontal(|ui| self.well(ui, true));
+        ui.separator();
+        ui.horizontal(|ui| {
+            for lines in [false, true] {
+                ui.allocate_ui_with_layout(egui::vec2(TOOL.x / 2.0 - 1.0, 50.0), egui::Layout::top_down(egui::Align::Center), |ui| self.well(ui, lines));
+            }
+        });
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         self.tool_options(ui);
         // Colors matter most while drawing, and what's selected matters most otherwise.
         let drawing = self.tool != Tool::Select;
@@ -114,41 +167,38 @@ impl App {
             [] => {}
             [one] => self.item_properties(ui, *one),
             many => {
-                ui.label(RichText::new(format!("{} items", many.len())).strong());
+                heading(ui, icons::STACK, &format!("{} items", many.len()));
                 let cels = self.selected_cels();
                 if cels > 0 {
                     ui.label(format!("{cels} {} in all", if cels == 1 { "cel" } else { "cels" }));
                 }
             }
         }
-        ui.add_space(6.0);
-        egui::CollapsingHeader::new("Effects").default_open(true).show(ui, |ui| self.effects(ui));
+        section(ui, icons::SPARKLE, "Effects", true, |ui| self.effects(ui));
         if !drawing {
             self.colors(ui);
         }
-        egui::CollapsingHeader::new("Onion skin").default_open(false).show(ui, |ui| self.options(ui, "onion", &[ONION, ONION_BEFORE, ONION_AFTER]));
+        section(ui, icons::of(Action::OnionSkin), "Onion skin", false, |ui| self.options(ui, "onion", &[ONION, ONION_BEFORE, ONION_AFTER]));
     }
 
     fn colors(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Colors").default_open(true).show(ui, |ui| self.swatches(ui));
+        section(ui, icons::PALETTE, "Colors", true, |ui| self.swatches(ui));
     }
 
     // ----- tools and colors -----------------------------------------------------------------------
 
     fn tool_options(&mut self, ui: &mut egui::Ui) {
-        let (name, keys): (&str, &[&str]) = match self.tool {
+        let keys: &[&str] = match self.tool {
             Tool::Select if !self.selection.is_empty() => return,
-            Tool::Select => ("Select", &[SNAP_POINTS]),
-            Tool::Brush => ("Brush", &[BRUSH, SMOOTH, PRESSURE]),
-            Tool::Eraser => ("Eraser", &[ERASER, SMOOTH, PRESSURE]),
-            Tool::Line => ("Line", &[LINE]),
-            Tool::Rectangle => ("Rectangle", &[LINE]),
-            Tool::Oval => ("Oval", &[LINE]),
-            Tool::Bucket => ("Bucket", &[GAP]),
-            Tool::Dropper => ("Eyedropper", &[]),
-            Tool::Text => ("Text", &[]),
+            Tool::Select => &[SNAP_POINTS],
+            Tool::Brush => &[BRUSH, SMOOTH, PRESSURE],
+            Tool::Eraser => &[ERASER, SMOOTH, PRESSURE],
+            Tool::Line | Tool::Rectangle | Tool::Oval => &[LINE],
+            Tool::Bucket => &[GAP],
+            Tool::Dropper | Tool::Text => &[],
         };
-        ui.label(RichText::new(name).strong());
+        let e = entry_of(Action::Tool(self.tool));
+        heading(ui, icons::of(e.action), e.name);
         self.options(ui, "tool", keys);
         if matches!(self.tool, Tool::Rectangle | Tool::Oval) {
             ui.horizontal(|ui| {
@@ -156,22 +206,19 @@ impl App {
                 ui.checkbox(&mut self.with_line, "Outline it");
             });
         }
-        if self.tool == Tool::Dropper {
-            ui.label(RichText::new("Click artwork to use its color.").weak());
+        // The rest say what they do with their settings.
+        if keys.is_empty() {
+            ui.label(RichText::new(self.hint()).weak());
         }
-        if self.tool == Tool::Text {
-            ui.label(RichText::new("Click the stage to add a title, or click a title to change it.").weak());
-        }
-        ui.add_space(6.0);
     }
 
     /// Rows of settings, by their keys.
     fn options(&mut self, ui: &mut egui::Ui, salt: &str, keys: &[&str]) {
-        egui::Grid::new(salt).num_columns(2).show(ui, |ui| {
+        grid(salt).show(ui, |ui| {
             for s in keys.iter().filter_map(|k| settings::find(k)) {
                 let name = ui.label(s.name).on_hover_text(s.help).id;
                 let now = settings::get(s.key, &self.editor.project().settings, &self.user);
-                if let Some(v) = control(ui, s, &now, name) {
+                if let Some(v) = control(ui, s, &now, name, true) {
                     self.set(s.key, v);
                 }
                 ui.end_row();
@@ -189,12 +236,18 @@ impl App {
     fn well(&mut self, ui: &mut egui::Ui, lines: bool) {
         let paint = self.painting(lines);
         let mut color = color_of(&self.project().palette, paint);
+        let c = colors(ui);
+        ui.spacing_mut().interact_size = egui::vec2(32.0, 24.0);
+        let r = color_button(ui, &mut color);
         let label = ui.selectable_label(self.coloring_lines == lines, if lines { "Line" } else { "Fill" });
-        let label = label.on_hover_text(if lines { "Swatches set the line color" } else { "Swatches set the fill color" });
+        if self.coloring_lines == lines {
+            ui.painter().rect_stroke(r.rect.expand(1.5), 5, egui::Stroke::new(1.5, c.accent), egui::StrokeKind::Outside);
+        }
+        let r = r.labelled_by(label.id);
+        let label = label.on_hover_text(if lines { "The color of lines and outlines. Swatches change this one while it's marked." } else { "The color that fills shapes, and that the brush draws with. Swatches change this one while it's marked." });
         if label.clicked() {
             self.coloring_lines = lines;
         }
-        let r = color_button(ui, &mut color).labelled_by(label.id);
         if r.clicked() {
             self.coloring_lines = lines;
         }
@@ -249,7 +302,7 @@ impl App {
                 }
             }
         });
-        if ui.button("Add Swatch").on_hover_text("Keep the current color as a swatch").clicked() {
+        if button(ui, icons::PLUS, "Add Swatch").on_hover_text("Keep the current color as a swatch").clicked() {
             let new = Swatch::new(format!("Color {}", palette.len() + 1), color_of(&palette, current));
             let id = new.id;
             self.run(&Command::AddSwatch(new));
@@ -257,7 +310,7 @@ impl App {
         }
         let Some(s) = self.swatch.and_then(|id| palette.iter().find(|s| s.id == id)) else { return };
         ui.add_space(4.0);
-        egui::Grid::new("swatch").num_columns(2).show(ui, |ui| {
+        grid("swatch").show(ui, |ui| {
             let label = ui.label("Swatch").id;
             if let Some(name) = text_field(ui, ("swatch name", s.id), &s.name, 130.0, label).filter(|n| !n.trim().is_empty()) {
                 self.run(&Command::ChangeSwatch(Swatch { name: name.trim().to_owned(), ..s.clone() }));
@@ -281,7 +334,7 @@ impl App {
                 *if self.coloring_lines { &mut self.line } else { &mut self.fill } = new.paint();
             }
         }
-        if ui.button("Delete Swatch").clicked() {
+        if button(ui, icons::TRASH, "Delete Swatch").clicked() {
             self.run(&Command::DeleteSwatch(s.id));
         }
     }
@@ -291,7 +344,7 @@ impl App {
     fn shape_properties(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.picked else { return };
         let count = p.shapes.len();
-        ui.label(RichText::new(if count == 1 { "Shape".to_owned() } else { format!("{count} shapes") }).strong());
+        heading(ui, icons::of(Action::EditShapes), &if count == 1 { "Shape".to_owned() } else { format!("{count} shapes") });
         let width = p.moved().find_map(|s| s.width);
         if let Some(mut w) = width {
             ui.horizontal(|ui| {
@@ -305,22 +358,7 @@ impl App {
                 }
             });
         }
-        self.buttons(ui, &[(Action::Tween, TWEEN), (Action::TweenWhole, "Move everything in this cel together"), (Action::MakeScene, SCENE)]);
-    }
-
-    /// A button for each of these that can be used now.
-    fn buttons(&mut self, ui: &mut egui::Ui, list: &[(Action, &str)]) {
-        let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            for (action, help) in list {
-                if self.can(*action)
-                    && let Some(e) = ALL.iter().find(|e| e.action == *action)
-                    && ui.button(self.action_name(e)).on_hover_text(*help).clicked()
-                {
-                    self.act(*action, &ctx);
-                }
-            }
-        });
+        self.action_buttons(ui, &[Action::Tween, Action::TweenWhole, Action::MakeScene]);
     }
 
     fn item_properties(&mut self, ui: &mut egui::Ui, id: engine::Id) {
@@ -334,11 +372,11 @@ impl App {
             Kind::Clip(c) => project.media(c.media).map_or_else(|| "Clip".to_owned(), |m| m.name.clone()),
             Kind::Title(_) => "Title".to_owned(),
         };
-        ui.label(RichText::new(title).strong());
+        heading(ui, icons::item(&project, &item), &title);
         // Changes are worked out from where the item was before the drag began.
         let before = self.settled_timeline().item(id).map(|(_, i)| (i.start, i.len));
         let Some((start0, len0)) = before else { return };
-        egui::Grid::new("item").num_columns(2).show(ui, |ui| {
+        grid("item").show(ui, |ui| {
             if let Some((what, name)) = self.named(id).map(|(what, name)| (what, name.to_owned())) {
                 // It isn't the instance that has the name.
                 let label = ui.label(if what == Named::Group { "Name" } else { "Scene name" }).id;
@@ -380,19 +418,15 @@ impl App {
         if let Some(m) = item.motion() {
             self.motion_properties(ui, id, &item, m);
         }
-        let mut list = vec![
-            (Action::Tween, TWEEN),
-            (Action::RemoveTween, "Leave it where it is now (Shift+M)"),
-            (Action::EditShapes, "Change the artwork itself (double-click it on the stage)"),
-            (Action::OpenScene, "Go inside it (double-click it on the stage)"),
-        ];
+        let mut list = vec![Action::Tween, Action::RemoveTween, Action::EditShapes, Action::OpenScene];
         if matches!(item.kind, Kind::Cel(_) | Kind::Group(_)) {
-            list.push((Action::MakeScene, SCENE));
+            list.push(Action::MakeScene);
         }
         if item.title().is_some() {
-            list.push((Action::BreakApart, "Turn the letters into shapes, so you can change them like any drawing"));
+            list.push(Action::BreakApart);
         }
-        self.buttons(ui, &list);
+        ui.add_space(4.0);
+        self.action_buttons(ui, &list);
     }
 
     /// Where it is on the stage, and its keyframes.
@@ -403,8 +437,8 @@ impl App {
             let frame = self.frame();
             let place = i.place_at(now - item.start);
             let mut p = place;
-            egui::Grid::new("place").num_columns(2).show(ui, |ui| {
-                let mut field = |ui: &mut egui::Ui, name: &str, v: &mut f32, per: f32, unit: &str| {
+            egui::Grid::new("place").num_columns(4).min_col_width(44.0).show(ui, |ui| {
+                let mut field = |ui: &mut egui::Ui, name: &str, v: &mut f32, per: f32, unit: &str, last: bool| {
                     let label = ui.label(name).id;
                     let mut shown = *v * per;
                     let r = ui.add(egui::DragValue::new(&mut shown).speed(0.5).max_decimals(1).suffix(unit)).labelled_by(label);
@@ -413,14 +447,16 @@ impl App {
                     }
                     let places = vec![(id, Place { ..p_with(place, name, *v) })];
                     self.settle(&r, || Command::SetPlaces { places, frame });
-                    ui.end_row();
+                    if last {
+                        ui.end_row();
+                    }
                 };
-                field(ui, "X", &mut p.at.x, 1.0, " px");
-                field(ui, "Y", &mut p.at.y, 1.0, " px");
-                field(ui, "Width", &mut p.scale.x, 100.0, " %");
-                field(ui, "Height", &mut p.scale.y, 100.0, " %");
-                field(ui, "Turn", &mut p.turn, 1.0, "°");
-                field(ui, "Skew", &mut p.skew, 1.0, "°");
+                field(ui, "X", &mut p.at.x, 1.0, " px", false);
+                field(ui, "Y", &mut p.at.y, 1.0, " px", true);
+                field(ui, "Width", &mut p.scale.x, 100.0, " %", false);
+                field(ui, "Height", &mut p.scale.y, 100.0, " %", true);
+                field(ui, "Turn", &mut p.turn, 1.0, "°", false);
+                field(ui, "Skew", &mut p.skew, 1.0, "°", true);
             });
         }
         // Until it moves, there's Create Motion Tween instead.
@@ -430,11 +466,11 @@ impl App {
         ui.horizontal(|ui| {
             let ctx = ui.ctx().clone();
             let here = i.keys.iter().any(|k| item.start + k.at == now);
-            if ui.add_enabled(!here || i.keys.len() == 1, egui::Button::new("Add Keyframe")).on_hover_text("Set where it is at this moment (K)").clicked() {
-                self.act(Action::AddKey, &ctx);
-            }
-            if ui.add_enabled(here && i.keys.len() > 1, egui::Button::new("Delete Keyframe")).clicked() {
-                self.act(Action::DeleteKey, &ctx);
+            for (action, name, can) in [(Action::AddKey, "Add Keyframe", !here || i.keys.len() == 1), (Action::DeleteKey, "Delete Keyframe", here && i.keys.len() > 1)] {
+                let r = ui.add_enabled(can, egui::Button::new(name));
+                if tip(r, name, &keys_of(ui, entry_of(action)), crate::help::about(action)).clicked() {
+                    self.act(action, &ctx);
+                }
             }
         });
         // Between two keyframes, how it gets from one to the other.
@@ -463,9 +499,9 @@ impl App {
     }
 
     fn project_properties(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Project").strong());
+        heading(ui, icons::SLIDERS_HORIZONTAL, "Project");
         let project = self.project().clone();
-        egui::Grid::new("project").num_columns(2).show(ui, |ui| {
+        grid("project").show(ui, |ui| {
             let (mut w, mut h) = project.stage;
             let name = ui.label("Stage width").id;
             let r = ui.add(egui::DragValue::new(&mut w).range(1..=16_384).suffix(" px")).labelled_by(name);
@@ -520,30 +556,42 @@ impl App {
         }
     }
 
+    /// What's above the timeline: adding to it, the timeline's own tools, and playing it. Names
+    /// give way to icons when the window is narrow.
     pub(crate) fn transport(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let play = if self.playing.is_some() { "Pause" } else { "Play" };
-        for (label, action) in [("Start", Action::Start), (play, Action::Play), ("New Cel", Action::NewCel), ("New Layer", Action::NewLayer)] {
-            if ui.button(label).clicked() {
-                self.act(action, &ctx);
-            }
+        let narrow = ui.available_width() < NARROW;
+        let (named, keyed) = if narrow { (Look::Icon, Look::Icon) } else { (Look::Named, Look::Keyed) };
+        ui.spacing_mut().item_spacing.x = 4.0;
+        self.action_button(ui, Action::NewCel, named, false);
+        self.action_button(ui, Action::NewLayer, named, false);
+        ui.separator();
+        for (action, edit) in [(Action::MoveTool, Edit::Move), (Action::SplitTool, Edit::Split), (Action::StretchTool, Edit::Stretch)] {
+            self.action_button(ui, action, keyed, self.edit == edit);
         }
         ui.separator();
-        for (label, edit, help) in [
-            ("Move", Edit::Move, "Move and trim items (A)"),
-            ("Split", Edit::Split, "Click an item to split it (C). Hold Command to split between frames."),
-            ("Stretch", Edit::Stretch, "Drag an edge to make it play faster or slower. Drawings and keyframes spread out to fit (Shift+T)"),
-        ] {
-            if ui.selectable_label(self.edit == edit, label).on_hover_text(help).clicked() {
-                self.edit = edit;
-            }
+        for a in [Action::Start, Action::PreviousFrame] {
+            self.action_button(ui, a, Look::Icon, false);
         }
-        ui.separator();
-        let level = self.recording_level();
         let c = colors(ui);
-        let text = if level.is_some() { RichText::new("Stop Recording").color(c.playhead) } else { RichText::new("Record") };
-        if ui.button(text).on_hover_text("Record your voice from the playhead (Shift+R)").clicked() {
-            self.act(Action::Record, &ctx);
+        let (icon, name) = if self.playing.is_some() { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
+        let play = egui::Button::new(filled(icon, 15.0).color(c.on_accent)).fill(c.accent).min_size(egui::vec2(38.0, 26.0));
+        let r = ui.add(play);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if tip(r, name, &keys_of(ui, entry_of(Action::Play)), "").clicked() {
+            self.act(Action::Play, &ui.ctx().clone());
+        }
+        for a in [Action::NextFrame, Action::End] {
+            self.action_button(ui, a, Look::Icon, false);
+        }
+        let looping = self.is_on(LOOP);
+        if tip(icon_button(ui, icons::REPEAT, "Loop", true, looping), "Loop", "", "Start again from the beginning at the end.").clicked() {
+            self.set(LOOP, settings::Value::Toggle(!looping));
+        }
+        let level = self.recording_level();
+        let (icon, name) = if level.is_some() { (filled(icons::STOP, 16.0), "Stop Recording") } else { (RichText::new(icons::of(Action::Record)), "Record") };
+        let r = icon_button(ui, if level.is_some() { icon.color(c.playhead) } else { icon }, name, true, false);
+        if tip(r, name, &keys_of(ui, entry_of(Action::Record)), crate::help::about(Action::Record)).clicked() {
+            self.act(Action::Record, &ui.ctx().clone());
         }
         if let Some(level) = level {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(60.0, 8.0), egui::Sense::hover());

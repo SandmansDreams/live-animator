@@ -3,6 +3,7 @@
 use crate::actions::{ALL, Action, Entry};
 use crate::app::{App, Tool};
 use eframe::egui::{self, Ui};
+use crate::parts::keys_of;
 use engine::{Command, Ease, Id, Item, Motion};
 
 const TWEENS: &[Action] = &[Action::Tween, Action::TweenWhole, Action::RemoveTween];
@@ -48,8 +49,11 @@ impl App {
 
     /// A line in a menu that runs an action, with its keys. It's grayed out when it can't be used.
     pub(crate) fn menu_action(&mut self, ui: &mut Ui, e: &Entry) {
-        let keys = e.keys.first().map(|k| ui.ctx().format_shortcut(k)).unwrap_or_default();
-        if ui.add_enabled(self.can(e.action), egui::Button::new(self.action_name(e)).shortcut_text(keys)).clicked() {
+        let (can, name, keys) = (self.can(e.action), self.action_name(e), keys_of(ui, e));
+        let icon = egui::RichText::new(crate::icons::of(e.action)).size(15.0).weak();
+        let r = ui.add_enabled(can, egui::Button::new((icon, name.as_str())).gap(8.0).shortcut_text(keys));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, &name));
+        if r.clicked() {
             ui.close();
             self.act(e.action, &ui.ctx().clone());
         }
@@ -62,7 +66,8 @@ impl App {
 
     /// How something gets from the keyframe at or before `frame` to the next one.
     pub(crate) fn ease_menu(&mut self, ui: &mut Ui, item: Id, frame: i64, now: Ease) {
-        ui.menu_button("Easing", |ui| {
+        let icon = egui::RichText::new(crate::icons::EASING).size(15.0).weak();
+        let menu = ui.menu_button((icon, "Easing"), |ui| {
             for (ease, name) in Ease::ALL {
                 if ui.selectable_label(ease == now, name).clicked() {
                     ui.close();
@@ -70,6 +75,7 @@ impl App {
                 }
             }
         });
+        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Easing"));
     }
 
     /// Whether the selected item has a keyframe at the playhead that can be deleted.

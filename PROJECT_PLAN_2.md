@@ -134,8 +134,9 @@ Every milestone has its own pass mark, and all of these too:
 
 ### M9. A new look
 
-- [ ] A visual overhaul: spacing, colors, type and timeline. I'll show you two or three directions to pick from first
-- [ ] Icons for every tool and button, and for the app itself
+- [x] A visual overhaul: spacing, colors, type and timeline. You picked Studio, with each tool's name and key under its icon
+- [x] Icons for every tool and button, and for the app itself
+- [x] Hints about what to do next, descriptions for the buttons, and a list of every shortcut to search
 - [ ] Panels you can move, stack and save as layouts
 - [ ] Appearance settings
 - [ ] More than one project open, in tabs, with copy and paste between them

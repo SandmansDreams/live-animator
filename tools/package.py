@@ -48,6 +48,9 @@ def licenses(target):
     line = "\n\n" + "=" * 80 + "\n"
     out = "Live Animator is built with these libraries. Their license texts follow.\n\n" + "\n".join(summary)
     out += line + own
+    for name, file in [("Inter, the app's font", "OFL-Inter.txt"), ("Phosphor, the app's icons", "MIT-Phosphor.txt")]:
+        text = (ROOT / "crates/app/assets/fonts" / file).read_text(encoding="utf-8").strip()
+        texts.setdefault(text, []).append(name)
     for text, names in sorted(texts.items(), key=lambda t: t[1][0]):
         out += line + ", ".join(names) + "\n\n" + text
     print(f"{len(summary)} libraries, {len(texts)} license texts")

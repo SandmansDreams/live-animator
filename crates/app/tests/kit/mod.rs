@@ -277,11 +277,12 @@ pub fn right_click_stage(w: &mut Window, x: f32, y: f32) {
     let at = on_stage(w, x, y);
     right_click(w, at);
 }
-/// Everything the open menu offers. Panels can have buttons with the same names, but not there.
+/// Everything the open menu offers. A panel's button with the same name can be partly under the menu,
+/// but it isn't all inside.
 pub fn offered(w: &Window) -> Vec<(String, Rect)> {
     let menus = w.ctx.memory(|m| m.layer_ids().filter(|l| l.order == eframe::egui::Order::Foreground).filter_map(|l| m.area_rect(l.id)).collect::<Vec<_>>());
     let all = w.query_all_by_role(eframe::egui::accesskit::Role::Button);
-    all.filter(|n| menus.iter().any(|m| m.contains(n.rect().center()))).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect()
+    all.filter(|n| menus.iter().any(|m| m.contains_rect(n.rect()))).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect()
 }
 pub fn choose(w: &mut Window, name: &str) {
     let all = offered(w);

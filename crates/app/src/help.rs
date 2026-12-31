@@ -1,0 +1,146 @@
+//! What the app says about itself: what each action is for, what to do next, and the list of every
+//! shortcut.
+
+use crate::actions::{ALL, Action, MENUS};
+use crate::app::{App, Tool};
+use crate::icons;
+use crate::parts::{keys_of, strong};
+use crate::timeline::Edit;
+use eframe::egui::{self, RichText, Ui};
+
+/// What an action is for, in a sentence or two. Nothing if its name already says it.
+pub fn about(action: Action) -> &'static str {
+    match action {
+        Action::Import => "Add videos, audio and images. You can also drop files on the window.",
+        Action::Export => "Make a video, picture or SWF file from the project.",
+        Action::MakeScene => "Turn this into a scene you can reuse. Changing the scene changes it everywhere.",
+        Action::OpenScene => "Go inside the scene to change it. You can also double-click it on the stage.",
+        Action::LeaveScene => "Go back to the timeline this scene is on.",
+        Action::Tween => "Move it from one place to another over time.",
+        Action::TweenWhole => "Move everything in this cel together.",
+        Action::RemoveTween => "Stop it moving, and leave it where it is now.",
+        Action::EditShapes => "Change the artwork itself. You can also double-click it on the stage.",
+        Action::AddKey => "Set where it is at this moment.",
+        Action::DeleteKey => "Forget where it was at this moment.",
+        Action::OnionSkin => "Show faint views of the cels before and after this one.",
+        Action::ScenesPanel => "The list of every scene in the project.",
+        Action::FitStage => "Show the whole stage in the window.",
+        Action::NewCel => "Start a new drawing at the playhead, on the current layer.",
+        Action::DuplicateCel => "Start a new cel at the playhead with a copy of the current drawing.",
+        Action::Group => "Keep these cels together, so they move as one.",
+        Action::SplitHere => "Cut the item in two where the playhead is.",
+        Action::BreakApart => "Turn it into drawings you can change like any other.",
+        Action::Crossfade => "Turn one item into the next one gradually.",
+        Action::Link => "Keep these together, so moving one moves them all.",
+        Action::Unlink => "Let each part move by itself.",
+        Action::MoveTool => "Move items on the timeline. Drag their edges to make them shorter or longer.",
+        Action::SplitTool => "Click an item on the timeline to cut it in two.",
+        Action::StretchTool => "Drag an item's edge to play it faster or slower. Drawings and keyframes spread out to fit.",
+        Action::NewLayer => "Things on a higher layer cover what's on the ones below.",
+        Action::NewGuide => "A layer to work from. It's never in an export.",
+        Action::GuideLayer => "Guide layers are only here to work from. They're never in an export.",
+        Action::HideLayer => "Hide the current layer, picture and sound.",
+        Action::Preview => "Make a quick video of this timeline and play it, to see it at full speed.",
+        Action::Record => "Record your voice from the playhead.",
+        Action::Shortcuts => "Everything you can do from the keyboard.",
+        Action::ShowLog => "What went wrong, for sending to whoever can fix it.",
+        Action::Tool(tool) => match tool {
+            Tool::Select => "Select, move, resize and turn things.",
+            Tool::Brush => "Draw with the fill color.",
+            Tool::Eraser => "Rub out parts of a drawing.",
+            Tool::Line => "Draw a straight line.",
+            Tool::Rectangle => "Draw a rectangle or a square.",
+            Tool::Oval => "Draw an oval or a circle.",
+            Tool::Bucket => "Fill a closed area with the fill color.",
+            Tool::Dropper => "Pick up a color from the stage.",
+            Tool::Text => "Add a title.",
+        },
+        _ => "",
+    }
+}
+
+impl App {
+    /// What can be done next, for the bar along the bottom.
+    pub(crate) fn hint(&self) -> String {
+        let command = if cfg!(target_os = "macos") { "Command" } else { "Ctrl" };
+        if self.recording.is_some() {
+            return "Recording. Click Stop Recording when you're done.".into();
+        }
+        if self.playing.is_some() {
+            return "Press Space to pause.".into();
+        }
+        match self.edit {
+            Edit::Split => return format!("Click an item on the timeline to split it. Hold {command} to split between frames. Press Esc when you're done."),
+            Edit::Stretch => return "Drag an item's edge on the timeline to play it faster or slower. Press Esc when you're done.".into(),
+            Edit::Move => {}
+        }
+        let words = match self.tool {
+            Tool::Select if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
+            Tool::Select => match self.selection.as_slice() {
+                [] if !self.inside.is_empty() => "You're inside a scene. Press Esc to go back out.",
+                [] => "Click something to select it, or drag a box around several things.",
+                [_] if self.selected_instance().is_some() => "Double-click the scene to go inside it. Right-click for everything you can do with it.",
+                [_] => "Right-click it for everything you can do with it.",
+                _ => "Drag to move them all. Shift-click takes one out or adds another.",
+            },
+            Tool::Brush => "Drag on the stage to draw. [ and ] change the size, and N starts a new cel.",
+            Tool::Eraser => "Drag over a drawing to erase it. [ and ] change the size.",
+            Tool::Line => "Drag to draw a line. Hold Shift to keep it level, upright or diagonal.",
+            Tool::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",
+            Tool::Oval => "Drag to draw an oval. Hold Shift for a circle.",
+            Tool::Bucket => "Click inside a closed area to fill it.",
+            Tool::Dropper => "Click artwork to use its color.",
+            Tool::Text => "Click the stage to add a title, or click a title to change it.",
+        };
+        words.into()
+    }
+
+    /// Every action that has keys, by menu. Built from the same list as the menus.
+    pub(crate) fn shortcuts_ui(&self, ui: &mut Ui, search: &mut String) {
+        ui.set_width(660.0);
+        ui.heading("Keyboard shortcuts");
+        ui.add_space(4.0);
+        let label = ui.label("Find a shortcut").id;
+        let field = ui.add(egui::TextEdit::singleline(search).desired_width(f32::INFINITY)).labelled_by(label);
+        // Ready to type in as soon as it opens.
+        if ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        ui.add_space(6.0);
+        let wanted = search.trim().to_lowercase();
+        let height = (ui.ctx().content_rect().height() - 260.0).max(120.0);
+        egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
+            let mut any = false;
+            ui.columns(2, |columns| {
+                let mut rows = [0, 0];
+                for menu in MENUS {
+                    let found: Vec<_> = ALL.iter().filter(|e| e.menu == menu && !e.keys.is_empty() && e.name.to_lowercase().contains(&wanted)).collect();
+                    if found.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    // Whichever side has more room left.
+                    let side = usize::from(rows[1] < rows[0]);
+                    rows[side] += found.len() + 2;
+                    let ui = &mut columns[side];
+                    ui.label(strong(menu));
+                    for e in found {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icons::of(e.action)).size(15.0).weak());
+                            ui.label(e.name.trim_end_matches('…'));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(keys_of(ui, e)).weak());
+                            });
+                        });
+                    }
+                    ui.add_space(10.0);
+                }
+            });
+            if !any {
+                ui.label(RichText::new("No shortcut has that in its name.").weak());
+            }
+        });
+        ui.add_space(8.0);
+    }
+}

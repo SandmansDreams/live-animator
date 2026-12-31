@@ -146,7 +146,7 @@ impl App {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            let export = ui.add_enabled(!stops, egui::Button::new("Export…")).clicked();
+            let export = crate::parts::primary(ui, !stops, "Export…").clicked();
             let cancel = ui.button("Cancel").clicked();
             if export { Some(true) } else { cancel.then_some(false) }
         })

@@ -9,8 +9,10 @@ fn main() {
     let kept = folders.log.clone();
     // A project can be given on the command line.
     let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Drawn by tools/icon.py.
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Live Animator").with_inner_size([1360.0, 860.0]).with_min_inner_size([760.0, 480.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Live Animator").with_inner_size([1360.0, 860.0]).with_min_inner_size([900.0, 560.0]).with_icon(icon),
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(|builder| {
             // The standard menu's Quit closes the app without asking about unsaved work.

@@ -42,6 +42,10 @@ FINDING YOUR WAY AROUND
   Ctrl+Z           Undo
   Ctrl+Enter       Quick preview
   Ctrl+E           Export
+  Ctrl+/           The list of every shortcut
+
+The bar along the bottom says what you can do next, and resting the mouse on a
+button says what it's for.
 
 A "cel" is one drawing on the timeline. A "scene" is like a symbol in Flash:
 a piece with its own timeline that you can use again and again.

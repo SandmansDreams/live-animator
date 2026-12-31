@@ -62,7 +62,7 @@ impl App {
             shown.state.store(ui.ctx(), r.id);
         }
         self.settle(&r, || Command::SetTitle { item: id, words: Words { text, ..words.clone() } });
-        egui::Grid::new("title").num_columns(2).show(ui, |ui| {
+        crate::parts::grid("title").show(ui, |ui| {
             let name = ui.label("Font").id;
             let usual = "Usual";
             let shown = if words.font.is_empty() { usual } else { &words.font };

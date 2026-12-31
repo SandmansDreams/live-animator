@@ -3,6 +3,8 @@
 use crate::app::App;
 use crate::convert::Converting;
 use crate::exporting::Sheet;
+use crate::icons;
+use crate::parts::{heading, modal, primary};
 use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
@@ -24,6 +26,8 @@ pub enum Dialog {
     Unsaved(Then),
     Recover(Vec<Found>),
     Settings,
+    /// Every shortcut, and what's typed to find one.
+    Shortcuts(String),
     Export(Sheet),
     /// The app is closing before a file is finished.
     StillExporting,
@@ -63,11 +67,11 @@ impl App {
         let id = egui::Id::unique("dialog");
         match dialog {
             Dialog::Problem(why) => {
-                let r = egui::Modal::new(id).show(ctx, |ui| {
+                let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(360.0);
                     ui.label(&why);
                     ui.add_space(8.0);
-                    ui.button("OK").clicked()
+                    primary(ui, true, "OK").clicked()
                 });
                 if !r.inner && !r.should_close() {
                     self.dialog = Some(Dialog::Problem(why));
@@ -75,7 +79,7 @@ impl App {
             }
             Dialog::Converting(converting) => self.converting_ui(converting, ctx),
             Dialog::Converted { name, notes } => {
-                let r = egui::Modal::new(id).show(ctx, |ui| {
+                let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(460.0);
                     ui.heading(format!("{name} is now a project"));
                     ui.label("The original stays as it was. This is what's different here:");
@@ -84,7 +88,7 @@ impl App {
                         notes.iter().for_each(|n| drop(ui.label(format!("•  {n}"))));
                     });
                     ui.add_space(10.0);
-                    ui.button("OK").clicked()
+                    primary(ui, true, "OK").clicked()
                 });
                 if !r.inner && !r.should_close() {
                     self.dialog = Some(Dialog::Converted { name, notes });
@@ -92,7 +96,7 @@ impl App {
             }
             Dialog::Rates { name, rate } => {
                 let ours = self.project().rate;
-                let r = egui::Modal::new(id).show(ctx, |ui| {
+                let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(430.0);
                     ui.heading("Which frame rate should this use?");
                     ui.label(format!("{name} was made for {rate} frames a second, and the project has {ours}."));
@@ -112,12 +116,21 @@ impl App {
                 }
             }
             Dialog::NewRate { rate, mut keep, footage } => {
-                let r = egui::Modal::new(id).show(ctx, |ui| self.new_rate_ui(ui, rate, &mut keep, footage));
+                let r = modal(ctx, id).show(ctx, |ui| self.new_rate_ui(ui, rate, &mut keep, footage));
                 match r.inner {
                     Some(true) => self.set_rate(rate, keep),
                     Some(false) => {}
                     None if r.should_close() => {}
                     None => self.dialog = Some(Dialog::NewRate { rate, keep, footage }),
+                }
+            }
+            Dialog::Shortcuts(mut search) => {
+                let r = modal(ctx, id).show(ctx, |ui| {
+                    self.shortcuts_ui(ui, &mut search);
+                    primary(ui, true, "Done").clicked()
+                });
+                if !r.inner && !r.should_close() {
+                    self.dialog = Some(Dialog::Shortcuts(search));
                 }
             }
             Dialog::Unsaved(then) => {
@@ -127,7 +140,7 @@ impl App {
                     Drop,
                     Cancel,
                 }
-                let r = egui::Modal::new(id).show(ctx, |ui| {
+                let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(380.0);
                     ui.heading(format!("Save changes to {}?", self.editor.name()));
                     ui.label("If you don't save, your latest changes are lost.");
@@ -135,7 +148,8 @@ impl App {
                     ui.horizontal(|ui| {
                         let mut answer = None;
                         for (label, a) in [("Save", Answer::Save), ("Don't Save", Answer::Drop), ("Cancel", Answer::Cancel)] {
-                            if ui.button(label).clicked() {
+                            let r = if a == Answer::Save { primary(ui, true, label) } else { ui.button(label) };
+                            if r.clicked() {
                                 answer = Some(a);
                             }
                         }
@@ -155,7 +169,7 @@ impl App {
                 let mut open = None;
                 let mut discard = None;
                 let mut later = false;
-                egui::Modal::new(id).show(ctx, |ui| {
+                modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(440.0);
                     ui.heading("Live Animator didn't close properly");
                     ui.label("Here's the work that hadn't been saved.");
@@ -190,7 +204,7 @@ impl App {
                 }
             }
             Dialog::Export(mut sheet) => {
-                let r = egui::Modal::new(id).show(ctx, |ui| self.export_ui(ui, &mut sheet));
+                let r = modal(ctx, id).show(ctx, |ui| self.export_ui(ui, &mut sheet));
                 match r.inner {
                     Some(true) => self.choose_export(sheet.choice),
                     Some(false) => {}
@@ -201,7 +215,7 @@ impl App {
             Dialog::StillExporting => {
                 // It may have finished while this was open.
                 let Some(name) = self.export_name() else { return };
-                let r = egui::Modal::new(id).show(ctx, |ui| {
+                let r = modal(ctx, id).show(ctx, |ui| {
                     ui.set_width(380.0);
                     ui.heading(format!("{name} isn't finished"));
                     ui.label("If you quit now, there won't be a file.");
@@ -219,7 +233,7 @@ impl App {
                 }
             }
             Dialog::Settings => {
-                let r = egui::Modal::new(id).show(ctx, |ui| self.settings_ui(ui));
+                let r = modal(ctx, id).show(ctx, |ui| self.settings_ui(ui));
                 if !r.inner && !r.should_close() {
                     self.dialog = Some(Dialog::Settings);
                 }
@@ -275,7 +289,7 @@ impl App {
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let change = ui.button("Change Frame Rate").clicked();
+            let change = primary(ui, true, "Change Frame Rate").clicked();
             let cancel = ui.button("Cancel").clicked();
             if change { Some(true) } else { cancel.then_some(false) }
         })
@@ -305,7 +319,7 @@ impl App {
         ui.heading("Settings");
         egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 190.0).show(ui, |ui| self.settings_list(ui));
         ui.add_space(12.0);
-        ui.button("Done").clicked()
+        primary(ui, true, "Done").clicked()
     }
 
     fn settings_list(&mut self, ui: &mut egui::Ui) {
@@ -313,8 +327,8 @@ impl App {
         for s in settings::ALL {
             if s.group != group {
                 group = s.group;
-                ui.add_space(10.0);
-                ui.label(RichText::new(group).strong());
+                ui.add_space(8.0);
+                heading(ui, icons::settings(group), group);
             }
             ui.horizontal(|ui| {
                 let name = ui.allocate_ui_with_layout(egui::vec2(150.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -323,7 +337,7 @@ impl App {
                 });
                 let name = name.inner;
                 let current = self.user.get(s.key).filter(|v| s.accepts(v)).cloned().unwrap_or_else(|| s.default());
-                if let Some(v) = control(ui, s, &current, name) {
+                if let Some(v) = control(ui, s, &current, name, false) {
                     self.set(s.key, v);
                     theme::apply(ui.ctx(), &self.user);
                 }
@@ -343,15 +357,16 @@ impl App {
             self.run(&Command::SetSetting { key: s.key.into(), value: on.then(|| current.clone()) });
         }
         if let Some(own) = own
-            && let Some(v) = ui.push_id("own", |ui| control(ui, s, own, name)).inner
+            && let Some(v) = ui.push_id("own", |ui| control(ui, s, own, name, false)).inner
         {
             self.run(&Command::SetSetting { key: s.key.into(), value: Some(v) });
         }
     }
 }
 
-/// The right control for a setting. Returns the new value once it's settled.
-pub fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id) -> Option<Value> {
+/// The right control for a setting. Returns the new value once it's settled. `slide` is for numbers
+/// that are changed often enough to want a slider.
+pub fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id, slide: bool) -> Option<Value> {
     match (&s.control, current) {
         (Control::Toggle(_), Value::Toggle(on)) => {
             let mut on = *on;
@@ -361,6 +376,11 @@ pub fn control(ui: &mut egui::Ui, s: &Setting, current: &Value, name: egui::Id) 
         (Control::Number { min, max, unit, .. }, Value::Number(n)) => {
             let mut n = *n;
             let unit = if n == 1 { unit.strip_suffix('s').filter(|u| *u != "fp").unwrap_or(unit) } else { unit };
+            if slide {
+                // Small sizes matter most, so they get most of the room.
+                let slider = egui::Slider::new(&mut n, *min..=*max).logarithmic(*max > 100).suffix(format!(" {unit}"));
+                return ui.add(slider).labelled_by(name).changed().then_some(Value::Number(n));
+            }
             let field = egui::DragValue::new(&mut n).range(*min..=*max).suffix(format!(" {unit}")).speed(0.2);
             ui.add(field).labelled_by(name).changed().then_some(Value::Number(n))
         }

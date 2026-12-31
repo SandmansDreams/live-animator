@@ -2,6 +2,8 @@
 //! library.
 
 use crate::app::App;
+use crate::icons;
+use crate::parts::{Mark, button, nothing, row};
 use crate::ask::Ask;
 use crate::dialogs::{Dialog, Then};
 use crate::timeline::Drag;
@@ -211,6 +213,9 @@ impl App {
     pub(crate) fn media_library(&mut self, ui: &mut egui::Ui) {
         let c = colors(ui);
         let project = self.project().clone();
+        if project.media.is_empty() {
+            nothing(ui, icons::media(MediaKind::Image), "Drop videos, sounds and pictures anywhere on the window.");
+        }
         for m in &project.media {
             let missing = match self.sources.pool.state(m.id) {
                 State::Missing(why) => Some(why),
@@ -220,21 +225,15 @@ impl App {
             if missing.is_some() {
                 name = name.color(c.playhead).strikethrough();
             }
-            let button = egui::Button::selectable(self.chosen == Some(m.id), name).sense(egui::Sense::click_and_drag());
             // The same color as its clips on the timeline.
-            let chip = match m.kind {
+            let color = match m.kind {
+                _ if missing.is_some() => c.playhead,
                 MediaKind::Video => c.video,
                 MediaKind::Audio => c.sound,
                 MediaKind::Image => c.image,
             };
-            let r = ui
-                .horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 2, if missing.is_some() { c.missing } else { chip });
-                    ui.add(button.truncate())
-                })
-                .inner;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.chosen == Some(m.id), &m.name));
+            let mark = if self.chosen == Some(m.id) { Mark::Chosen } else { Mark::None };
+            let r = row(ui, (icons::media(m.kind), color), name, mark, egui::Sense::click_and_drag());
             if r.clicked() || r.drag_started() {
                 self.chosen = Some(m.id);
             }
@@ -252,7 +251,7 @@ impl App {
             if ui.button("Find File…").clicked() {
                 self.choose_files(To::Replace(m.id));
             }
-        } else if ui.button("Place").on_hover_text("Add it at the playhead, or drag it to the timeline").clicked() {
+        } else if button(ui, icons::PLUS, "Place").on_hover_text("Add it at the playhead, or drag it to the timeline").clicked() {
             self.stop();
             self.place(vec![m.clone()], self.layer, self.playhead, Onto::FreeSpace);
         }
@@ -260,11 +259,11 @@ impl App {
     }
 
     fn media_menu(&mut self, ui: &mut egui::Ui, m: &Media) {
-        if ui.button("Find File…").on_hover_text("Use another file in its place").clicked() {
+        if crate::parts::menu_item(ui, icons::FIND, "Find File…", true).on_hover_text("Use another file in its place").clicked() {
             ui.close();
             self.choose_files(To::Replace(m.id));
         }
-        if ui.button("Remove from Library").clicked() {
+        if crate::parts::menu_item(ui, icons::TRASH, "Remove from Library", true).clicked() {
             ui.close();
             self.run(&Command::DeleteMedia(m.id));
         }

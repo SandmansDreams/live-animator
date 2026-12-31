@@ -8,6 +8,7 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 | --- | --- | --- | --- |
 | Curves, and shapes that merge and cut | `crates/geom` | [AniCraft](https://github.com/storytold/anicraft) `crates/geom`, commit `fc4f9ca0523d9b213e5c411b735ebacff6e33535`. © 2026 ArtCraft Team and the AniCraft contributors | MIT or Apache-2.0, both kept in `crates/geom` |
 | Reading `.fla` files from Flash 8 to CS4 | `crates/fla-binary` | AniCraft `crates/fla`, same commit. Changed since: reads CS4's layout and filters, and likely CS3's | MIT or Apache-2.0, both kept in `crates/fla-binary` |
+| The Inter fonts, Regular and SemiBold | `crates/app/assets/fonts` | [Inter](https://github.com/rsms/inter), by way of craft-libs commit `a69b65ca77a0aa437159b80dd63e21fbedf9aee0`. © 2016 The Inter Project Authors | Open Font License 1.1, kept in the same folder |
 | Files for testing `.fla` files | `crates/fla/tests/files` | AniCraft's own test files, same commit. `flash8-tester.fla` was made for it by goodtestingtube | MIT, both licenses kept in the same folder |
 
 **Changed since copying:** `planar.rs` finds nearby lines by height instead of checking all of them, so merging many strokes is faster, with the same results. It also cuts straight curves with uneven handles in the right place. They used to lose the part past whatever they crossed.
@@ -19,6 +20,7 @@ Everything here allows paid, closed-source use. Keep this list up to date whenev
 - **`symphonia`** and its parts (versions 0.5.5 and 0.6.1), which read audio files, plus **`option-ext`** and **`colored`**, are MPL-2.0. That's fine for a paid app as long as we don't change their code, and say where to get it.
 - **The fonts built into egui** are under the Open Font License and the Ubuntu font license, which allow bundling them in an app.
 
+- **`egui-phosphor`** 0.15 has the icons, from [Phosphor](https://phosphoricons.com). The library is MIT or Apache-2.0, and the icons are MIT, with their license in `crates/app/assets/fonts`.
 - **`craft-tablet`** reads pen pressure. It comes straight from [craft-libs](https://github.com/storytold/craft-libs) at commit `a69b65ca77a0aa437159b80dd63e21fbedf9aee0`, not from crates.io. It's MIT or Apache-2.0.
 - **`filmcraft-*`** reads video, audio and image files, and uses the system's own video decoders. It comes straight from [FilmCraft](https://github.com/storytold/filmcraft) 0.21.1 at commit `fe83bceacc9a6f808212da72866065186cff4f64`, and brings in more of craft-libs at commit `cdc0c31a0585ae0f2d9fe5b9409499134720c44f`. Both are MIT or Apache-2.0.
 - **`cpal`** 0.18.2 plays and records sound (Apache-2.0), with **`rtrb`** 0.3.6 (MIT or Apache-2.0).

@@ -89,7 +89,8 @@ impl App {
         if missing {
             name = format!("Missing: {name}");
         }
-        clipped.text(rect.left_top() + vec2(6.0, 8.0), Align2::LEFT_CENTER, name, FontId::proportional(10.5), fade(c.text));
+        // Past the handle for fading in.
+        clipped.text(rect.left_top() + vec2(17.0, 8.0), Align2::LEFT_CENTER, name, FontId::proportional(10.5), fade(c.text));
     }
 
     // ----- volume ---------------------------------------------------------------------------------
@@ -132,7 +133,7 @@ impl App {
                 self.drag = Some(Drag::Volume { item: item.id, was: s.levels.clone(), point: Some(n), at: l.at, from, area });
             }
             r.context_menu(|ui| {
-                if ui.button("Delete Volume Point").clicked() {
+                if crate::parts::menu_item(ui, crate::icons::TRASH, "Delete Volume Point", true).clicked() {
                     let mut levels = s.levels.clone();
                     levels.remove(n);
                     self.run(&Command::SetLevels { item: item.id, levels });
@@ -225,7 +226,7 @@ impl App {
         let c = colors(ui);
         let project = self.project().clone();
         let is_image = project.media(clip.media).is_some_and(|m| m.kind == MediaKind::Image);
-        egui::Grid::new("clip").num_columns(2).show(ui, |ui| {
+        crate::parts::grid("clip").show(ui, |ui| {
             if !is_image {
                 self.speed_field(ui, id, clip.speed);
                 ui.end_row();
@@ -248,11 +249,7 @@ impl App {
                 ui.end_row();
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            for a in [Action::BreakApart, Action::Unlink] {
-                self.action_button(ui, a);
-            }
-        });
+        self.action_buttons(ui, &[Action::BreakApart, Action::Unlink]);
         if let State::Missing(why) = self.sources.pool.state(clip.media) {
             ui.colored_label(c.playhead, why);
             if ui.button("Find File…").clicked() {

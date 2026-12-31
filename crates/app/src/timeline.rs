@@ -3,7 +3,9 @@
 use crate::actions::Action;
 use crate::app::App;
 use crate::clips::{on_volume_line, volume_area};
+use crate::icons;
 use crate::menus::tweened;
+use crate::parts::icon_font;
 use crate::theme::{Colors, colors};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use engine::settings::SNAP;
@@ -13,7 +15,7 @@ use std::sync::Arc;
 
 const GUIDE: &str = "Only here to work from. It's never in an export.";
 
-const NAMES: f32 = 170.0;
+const NAMES: f32 = 184.0;
 const ROW: f32 = 28.0;
 /// Layers with clips are taller, to leave room for waveforms.
 const CLIP_ROW: f32 = 50.0;
@@ -136,17 +138,20 @@ impl Map<'_> {
 
 impl App {
     pub(crate) fn timeline_ui(&mut self, ui: &mut Ui) {
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             self.transport(ui);
-            ui.separator();
-            // Here too, so it's in reach whatever tool is in use and whatever is selected.
-            let name = ui.label("Frame rate").id;
-            self.rate_control(ui, name);
             ui.separator();
             let (now, last) = (self.frame() + 1, self.last_frame() + 1);
             ui.label(format!("Frame {now} of {last}"));
             ui.label(egui::RichText::new(format!("{:.2} s", self.playhead.seconds())).weak());
+            ui.separator();
+            // Here too, so it's in reach whatever tool is in use and whatever is selected.
+            let name = ui.label(egui::RichText::new(icons::TIMER).weak()).on_hover_text("Frame rate");
+            name.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Frame rate"));
+            self.rate_control(ui, name.id);
         });
+        ui.add_space(2.0);
         let c = colors(ui);
         let area = ui.available_rect_before_wrap();
         let tracks_x = area.left() + NAMES;
@@ -364,12 +369,15 @@ impl App {
         let hint = if layer.hidden { "Show" } else { "Hide" };
         shown.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{hint} {}", layer.name)));
         let color = if shown.hovered() { c.text } else { c.faint_text };
-        draw_eye(ui, eye.center(), color, layer.hidden);
+        let icon = if layer.hidden { icons::EYE_SLASH } else { icons::EYE };
+        ui.painter().text(eye.center(), Align2::CENTER_CENTER, icon, icon_font(15.0), color);
         if shown.on_hover_text(format!("{hint} this layer, picture and sound")).clicked() {
             self.run(&Command::HideLayer { layer: layer.id, hidden: !layer.hidden });
         }
 
-        let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(eye.left(), rect.bottom()));
+        let kind = icons::layer(self.project(), layer);
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, kind, icon_font(15.0), c.faint_text);
+        let text = Rect::from_min_max(pos2(rect.left() + 29.0, rect.top()), pos2(eye.left(), rect.bottom()));
         if self.is_renaming(layer.id) {
             return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)));
         }
@@ -379,7 +387,7 @@ impl App {
             let drawn = ui.painter().text(free.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, *mark, FontId::proportional(10.0), c.faint_text);
             free.max.x = drawn.left() - 4.0;
         }
-        ui.painter().with_clip_rect(free.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(13.0), color);
+        ui.painter().with_clip_rect(free.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(12.5), color);
 
         if r.clicked() || r.secondary_clicked() || r.drag_started() {
             self.layer = layer.id;
@@ -391,7 +399,7 @@ impl App {
             self.drag = Some(Drag::Layer { layer: layer.id });
         }
         r.context_menu(|ui| {
-            if ui.button("Rename").clicked() {
+            if crate::parts::menu_item(ui, icons::of(Action::Rename), "Rename", true).clicked() {
                 self.renaming = Some((layer.id, layer.name.clone()));
                 ui.close();
             }
@@ -403,7 +411,7 @@ impl App {
             ui.separator();
             self.new_layer_buttons(ui, layer.id, false);
             ui.separator();
-            if ui.add_enabled(self.can(crate::Action::DeleteLayer), egui::Button::new("Delete Layer")).clicked() {
+            if crate::parts::menu_item(ui, icons::TRASH, "Delete Layer", self.can(Action::DeleteLayer)).clicked() {
                 self.run(&Command::DeleteLayer(layer.id));
                 ui.close();
             }
@@ -450,7 +458,7 @@ impl App {
                 // Keyframes go along the bottom.
                 let (up, size) = if item.tween.is_some() { (5.0, 10.0) } else { (0.0, 11.0) };
                 let name = if item.name.is_empty() { format!("{} cels", cels.len()) } else { item.name.clone() };
-                inner.text(rect.left_center() + vec2(6.0, -up), Align2::LEFT_CENTER, name, FontId::proportional(size), c.text);
+                inner.text(rect.left_center() + vec2(18.0, -up), Align2::LEFT_CENTER, name, FontId::proportional(size), c.text);
             }
             Kind::Instance(i) => draw_instance(&paint, c, project, item, i, rect, &x, &fade),
             Kind::Clip(clip) => self.draw_clip(&paint, c, project, item, clip, rect, m, &fade),
@@ -459,7 +467,7 @@ impl App {
                 let inner = paint.with_clip_rect(rect.shrink(3.0).intersect(clip));
                 let up = if t.motion.keys.len() > 1 { 5.0 } else { 0.0 };
                 let text = t.words.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                inner.text(rect.left_center() + vec2(18.0, -up), Align2::LEFT_CENTER, text, FontId::proportional(11.0), fade(c.text));
+                inner.text(rect.left_center() + vec2(18.0, -up), Align2::LEFT_CENTER, format!("{}  {text}", icons::item(project, item)), FontId::proportional(11.0), fade(c.text));
             }
         }
         if item.effects.iter().any(|e| !e.off) && rect.width() > 24.0 {
@@ -470,9 +478,9 @@ impl App {
             paint.circle_filled(pos2(m.x(rate.frame_at(item.start + mark.at) as f32 + 0.5), rect.bottom() - 4.5), 2.0, fade(c.volume));
         }
         if selected {
-            paint.rect_stroke(rect, 2, Stroke::new(2.0, c.accent), StrokeKind::Inside);
+            paint.rect_stroke(rect, 2, Stroke::new(2.0, c.picked), StrokeKind::Inside);
         } else if item.link.is_some_and(|l| self.view.links.contains(&l)) {
-            paint.rect_stroke(rect, 2, Stroke::new(1.5, c.accent.gamma_multiply(0.55)), StrokeKind::Inside);
+            paint.rect_stroke(rect, 2, Stroke::new(1.5, c.picked.gamma_multiply(0.5)), StrokeKind::Inside);
         }
 
         let r = ui.interact(rect.intersect(clip), ui.scope_id().with(("item", item.id)), Sense::click_and_drag());
@@ -610,7 +618,7 @@ impl App {
                 self.drag = Some(Drag::Key { item: item.id, frame, from });
             }
             r.context_menu(|ui| {
-                if ui.button("Delete Keyframe").clicked() {
+                if crate::parts::menu_item(ui, icons::of(Action::DeleteKey), "Delete Keyframe", true).clicked() {
                     self.run(&Command::DeleteKey { item: item.id, frame });
                     ui.close();
                 }
@@ -668,7 +676,8 @@ impl App {
     /// For adding a layer just above or below another one.
     fn new_layer_buttons(&mut self, ui: &mut Ui, beside: Id, below: bool) {
         for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
-            let mut r = ui.button(label);
+            let icon = icons::of(if guide { Action::NewGuide } else { Action::NewLayer });
+            let mut r = crate::parts::menu_item(ui, icon, label, true);
             if guide {
                 r = r.on_hover_text(GUIDE);
             }
@@ -926,7 +935,7 @@ fn draw_instance(paint: &egui::Painter, c: &Colors, project: &Project, item: &It
     // Keyframes go along the bottom.
     let y = if i.motion.keys.len() > 1 { rect.top() + 7.0 } else { rect.center().y };
     let size = if i.motion.keys.len() > 1 { 10.0 } else { 11.0 };
-    inner.text(pos2(rect.left() + 6.0, y), Align2::LEFT_CENTER, name, FontId::proportional(size), fade(c.text));
+    inner.text(pos2(rect.left() + 6.0, y), Align2::LEFT_CENTER, format!("{}  {name}", icons::FILM_SLATE), FontId::proportional(size), fade(c.text));
 }
 
 fn near_edge(rect: Rect, x: f32) -> Option<Edge> {
@@ -961,22 +970,5 @@ fn draw_cel(paint: &egui::Painter, c: &Colors, rect: Rect, scale: f32, empty: bo
     }
     if rect.width() > scale * 1.5 {
         paint.hline(dot.x + 5.0..=rect.right() - 4.0, dot.y, Stroke::new(1.0, ink.gamma_multiply(0.45)));
-    }
-}
-
-fn draw_eye(ui: &Ui, at: Pos2, color: Color32, closed: bool) {
-    let stroke = Stroke::new(1.3, color);
-    let paint = ui.painter();
-    let lid = |up: f32| -> Vec<Pos2> {
-        (0..=10).map(|k| k as f32 / 10.0).map(|t| at + vec2((t - 0.5) * 14.0, up * 5.0 * (std::f32::consts::PI * t).sin())).collect()
-    };
-    paint.line(lid(1.0), stroke);
-    if closed {
-        for (x, y) in [(-4.0, 4.0), (0.0, 5.0), (4.0, 4.0)] {
-            paint.line_segment([at + vec2(x, y), at + vec2(x * 1.3, y + 3.0)], stroke);
-        }
-    } else {
-        paint.line(lid(-1.0), stroke);
-        paint.circle_filled(at, 2.2, color);
     }
 }

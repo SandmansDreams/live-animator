@@ -1,0 +1,284 @@
+//! The buttons, rows and headings that every panel is made of, so they all look and work alike.
+//! Each one tells screen readers its plain name, without its icon.
+
+use crate::actions::{ALL, Action, Entry};
+use crate::app::App;
+use crate::help;
+use crate::icons;
+use crate::theme::{Colors, STRONG, colors};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Key, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui_phosphor::regular as p;
+
+/// Icons in the filled style, for the few buttons that should stand out.
+pub const FILLED: &str = "filled icons";
+
+pub fn icon_font(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+pub fn filled(icon: &str, size: f32) -> RichText {
+    RichText::new(icon).font(FontId::new(size, FontFamily::Name(FILLED.into())))
+}
+pub fn strong(text: impl Into<String>) -> RichText {
+    RichText::new(text).family(FontFamily::Name(STRONG.into()))
+}
+
+/// What shows when the mouse rests on something: its name, its keys, and what it's for.
+pub fn tip(r: Response, name: &str, keys: &str, about: &str) -> Response {
+    let show = |ui: &mut Ui| {
+        ui.set_max_width(270.0);
+        ui.horizontal(|ui| {
+            ui.label(strong(name));
+            if !keys.is_empty() {
+                ui.label(RichText::new(keys).weak());
+            }
+        });
+        if !about.is_empty() {
+            ui.label(about);
+        }
+    };
+    if r.enabled() { r.on_hover_ui(show) } else { r.on_disabled_hover_ui(show) }
+}
+
+/// A button with an icon before its name.
+pub fn button(ui: &mut Ui, icon: &str, name: &str) -> Response {
+    let r = ui.button(format!("{icon}  {name}"));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    r
+}
+/// An entry in a menu for something that isn't an [`Action`]. It closes the menu.
+pub fn menu_item(ui: &mut Ui, icon: &str, name: &str, enabled: bool) -> Response {
+    let r = ui.add_enabled(enabled, egui::Button::new((RichText::new(icon).size(15.0).weak(), name)).gap(8.0));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    if r.clicked() {
+        ui.close();
+    }
+    r
+}
+/// The one button in a window that does what the window is for.
+pub fn primary(ui: &mut Ui, enabled: bool, name: &str) -> Response {
+    let c = colors(ui);
+    let r = ui.add_enabled(enabled, egui::Button::new(strong(name).color(c.on_accent)).fill(c.accent));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    r
+}
+/// Behind whatever is turned on. The accent color itself is kept for the tool in use and the main
+/// buttons, so those are what stands out.
+fn soft(c: &Colors) -> Color32 {
+    c.panel.lerp_to_gamma(c.accent, 0.22)
+}
+/// A square button that's only an icon. Its name shows when the mouse rests on it.
+pub fn icon_button(ui: &mut Ui, icon: impl Into<RichText>, name: &str, enabled: bool, on: bool) -> Response {
+    let c = colors(ui);
+    let icon = icon.into().size(16.0);
+    let look = if on { egui::Button::new(icon.color(c.accent)).fill(soft(c)) } else { egui::Button::selectable(false, icon) };
+    let r = ui.add_enabled(enabled, look.min_size(vec2(28.0, 26.0)));
+    r.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
+    r
+}
+
+/// The heading of a part of a panel, which opens and closes it.
+pub fn section<R>(ui: &mut Ui, icon: &str, name: &str, open: bool, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let c = colors(ui);
+    ui.add_space(2.0);
+    let id = ui.make_persistent_id(("section", name));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, state.is_open(), name));
+    if r.clicked() {
+        state.toggle(ui);
+    }
+    if r.hovered() {
+        ui.painter().rect_filled(rect.expand2(vec2(4.0, 0.0)), 4, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    heading_in(ui, rect, icon, name);
+    let arrow = if state.is_open() { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+    ui.painter().text(rect.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, arrow, icon_font(12.0), c.faint_text);
+    let shown = state.show_body_unindented(ui, |ui| {
+        ui.add_space(2.0);
+        let r = body(ui);
+        ui.add_space(2.0);
+        r
+    });
+    shown.map(|r| r.inner)
+}
+/// The heading of a panel, or of a part that's always open.
+pub fn heading(ui: &mut Ui, icon: &str, name: &str) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+    heading_in(ui, rect, icon, name);
+}
+fn heading_in(ui: &Ui, rect: Rect, icon: &str, name: &str) {
+    let c = colors(ui);
+    let paint = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    paint.text(rect.left_center(), Align2::LEFT_CENTER, icon, icon_font(16.0), c.faint_text);
+    paint.text(rect.left_center() + vec2(23.0, 0.0), Align2::LEFT_CENTER, name, FontId::new(13.0, FontFamily::Name(STRONG.into())), c.text);
+}
+
+/// Names on the left and controls on the right, lined up the same way in every part of a panel.
+pub fn grid(name: &str) -> egui::Grid {
+    egui::Grid::new(name).num_columns(2).min_col_width(86.0).spacing(vec2(8.0, 4.0))
+}
+
+/// How a row in a list stands out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// It's what the buttons under the list are for.
+    Chosen,
+    /// It's what's open now.
+    Open,
+}
+
+/// One row of a list, as wide as the panel. The icon has the color its items have on the timeline.
+pub fn row(ui: &mut Ui, (icon, color): (&str, Color32), name: RichText, mark: Mark, sense: Sense) -> Response {
+    let c = colors(ui);
+    let plain = name.text().to_owned();
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), sense);
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, mark != Mark::None, &plain));
+    let v = &ui.visuals().widgets;
+    let back = match mark {
+        Mark::Open | Mark::Chosen => v.inactive.weak_bg_fill,
+        Mark::None if r.hovered() => v.hovered.weak_bg_fill,
+        Mark::None => Color32::TRANSPARENT,
+    };
+    ui.painter().rect_filled(rect, 4, back);
+    if mark == Mark::Open {
+        let edge = Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(3.0, rect.height() - 10.0));
+        ui.painter().rect_filled(edge, 2, c.accent);
+    } else if mark == Mark::Chosen {
+        ui.painter().rect_stroke(rect, 4, Stroke::new(1.0, c.accent), StrokeKind::Inside);
+    }
+    ui.painter().text(rect.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, icon, icon_font(16.0), color.lerp_to_gamma(c.text, 0.35));
+    let text = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.width() - 40.0, egui::TextStyle::Body);
+    let at = pos2(rect.left() + 32.0, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, c.text);
+    r
+}
+
+/// What a list says while there's nothing in it. The icon only shows if there's room.
+pub fn nothing(ui: &mut Ui, icon: &str, text: &str) {
+    let c = colors(ui);
+    let room = ui.available_height() > 90.0;
+    ui.add_space(if room { 10.0 } else { 0.0 });
+    ui.vertical_centered(|ui| {
+        if room {
+            ui.label(RichText::new(icon).size(28.0).color(c.faint_text));
+        }
+        ui.label(RichText::new(text).weak());
+    });
+}
+
+/// A window over everything else, which has to be answered or closed first.
+pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    let style = ctx.global_style();
+    egui::Modal::new(id).frame(egui::Frame::popup(&style).inner_margin(20).corner_radius(8))
+}
+
+/// The first of an action's shortcuts, as this computer writes them: ⇧⌘S or Ctrl+Shift+S.
+pub fn keys_of(ui: &Ui, e: &Entry) -> String {
+    let Some(k) = e.keys.first() else { return String::new() };
+    let (mac, m) = (ui.ctx().os().is_mac(), k.modifiers);
+    let key = match k.logical_key {
+        Key::Backspace if mac => "Delete",
+        // Some fonts have no arrows, so they're spelled out.
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        key => key.symbol_or_name(),
+    };
+    if mac {
+        // The text font has no ⌃⌥⇧⌘, but the icons do.
+        let held = [(m.ctrl, p::CONTROL), (m.alt, p::OPTION), (m.shift, p::ARROW_FAT_UP), (m.command || m.mac_cmd, p::COMMAND)];
+        return held.iter().filter(|h| h.0).map(|h| h.1).chain([key]).collect();
+    }
+    let held = [(m.command || m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+    held.iter().filter(|h| h.0).map(|h| h.1).chain([key]).collect()
+}
+pub fn entry_of(action: Action) -> &'static Entry {
+    ALL.iter().find(|e| e.action == action).unwrap_or(&ALL[0])
+}
+
+/// How a button for an action looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Only its icon.
+    Icon,
+    /// Its icon and name.
+    Named,
+    /// Those and its keys, for tools.
+    Keyed,
+}
+
+impl App {
+    /// A tool: its icon, with its name and key underneath.
+    pub(crate) fn tool_button(&mut self, ui: &mut Ui, e: &Entry, on: bool, size: egui::Vec2) {
+        let c = colors(ui);
+        let keys = keys_of(ui, e);
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+        r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, e.name));
+        let v = ui.visuals().widgets.style(&r);
+        let (back, ink, soft) = if on {
+            (c.accent, c.on_accent, c.on_accent)
+        } else if r.hovered() || r.has_focus() {
+            (v.weak_bg_fill, c.text, c.faint_text)
+        } else {
+            (Color32::TRANSPARENT, c.text, c.faint_text)
+        };
+        let paint = ui.painter();
+        paint.rect_filled(rect, CornerRadius::same(4), back);
+        let family = if on { FontFamily::Name(FILLED.into()) } else { FontFamily::Proportional };
+        paint.text(pos2(rect.center().x, rect.top() + 14.0), Align2::CENTER_CENTER, icons::of(e.action), FontId::new(19.0, family), ink);
+        let small = FontId::proportional(10.5);
+        let mut words = egui::text::LayoutJob::simple_singleline(e.name.to_owned(), small.clone(), ink);
+        words.append(&format!("({keys})"), 3.0, egui::TextFormat::simple(small, soft));
+        let words = paint.layout_job(words);
+        paint.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - 4.0 - words.size().y), words, ink);
+        if tip(r, e.name, &keys, help::about(e.action)).clicked() {
+            self.act(e.action, &ui.ctx().clone());
+        }
+    }
+
+    /// A button for an action anywhere else, with the name it has at the moment.
+    pub(crate) fn action_button(&mut self, ui: &mut Ui, action: Action, look: Look, on: bool) {
+        let e = entry_of(action);
+        let (can, keys, icon) = (self.can(action), keys_of(ui, e), icons::of(action));
+        let name = self.action_name(e);
+        let r = if look == Look::Icon {
+            icon_button(ui, icon, &name, can, on)
+        } else {
+            let c = colors(ui);
+            let mut text = egui::text::LayoutJob::default();
+            let ink = if on { c.accent } else { c.text };
+            let font = FontId::proportional(12.5);
+            text.append(icon, 0.0, egui::TextFormat::simple(icon_font(15.0), ink));
+            text.append(&name, 6.0, egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(font.clone(), ink) });
+            if look == Look::Keyed {
+                let faint = if on { c.accent } else { c.faint_text };
+                text.append(&format!("({keys})"), 4.0, egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(font, faint) });
+            }
+            let button = match look {
+                Look::Keyed if on => egui::Button::new(text).fill(soft(c)),
+                Look::Keyed => egui::Button::selectable(false, text),
+                _ => egui::Button::new(text),
+            };
+            let r = ui.add_enabled(can, button);
+            r.widget_info(|| WidgetInfo::selected(Role::Button, can, on, &name));
+            r
+        };
+        if tip(r, &name, &keys, help::about(action)).clicked() {
+            self.act(action, &ui.ctx().clone());
+        }
+    }
+
+    /// Buttons for whichever of these can be used now.
+    pub(crate) fn action_buttons(&mut self, ui: &mut Ui, list: &[Action]) {
+        ui.horizontal_wrapped(|ui| {
+            for a in list {
+                if self.can(*a) {
+                    self.action_button(ui, *a, Look::Named, false);
+                }
+            }
+        });
+    }
+}

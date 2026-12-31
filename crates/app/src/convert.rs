@@ -43,7 +43,7 @@ impl App {
             Ok(Err(why)) => why,
             Err(TryRecvError::Disconnected) => "This file is damaged and can't be opened.".into(),
             Err(TryRecvError::Empty) => {
-                let r = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+                let r = crate::parts::modal(ctx, egui::Id::unique("dialog")).show(ctx, |ui| {
                     ui.set_width(320.0);
                     ui.horizontal(|ui| {
                         ui.spinner();

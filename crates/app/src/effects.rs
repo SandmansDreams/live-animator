@@ -1,6 +1,5 @@
 //! The effects of whatever is selected, crossfades between items, and fades at their ends.
 
-use crate::actions::{ALL as ACTIONS, Action};
 use crate::app::App;
 use crate::theme::{Colors, colors};
 use crate::timeline::{Drag, Map, diamond};
@@ -55,7 +54,7 @@ impl App {
         } else {
             ui.label(RichText::new("Select one item to change its effects.").weak());
         }
-        ui.menu_button("Add Effect", |ui| {
+        let add = ui.menu_button(format!("{}  Add Effect", crate::icons::PLUS), |ui| {
             let project = self.project().clone();
             for a in ALL.iter().filter(|a| on.iter().any(|t| project.takes(*t, a.what))) {
                 if ui.button(a.name).on_hover_text(a.help).clicked() {
@@ -66,6 +65,7 @@ impl App {
                 }
             }
         });
+        add.response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Add Effect"));
     }
 
     fn effect(&mut self, ui: &mut Ui, on: Target, e: &Effect, n: usize, count: usize) {
@@ -73,7 +73,7 @@ impl App {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let mut working = !e.off;
-            let name = RichText::new(about.name).strong();
+            let name = crate::parts::strong(about.name);
             if ui.checkbox(&mut working, name).on_hover_text(about.help).changed() {
                 self.run(&Command::TurnEffect { on, effect: e.id, off: !working });
             }
@@ -85,7 +85,7 @@ impl App {
                             self.run(&Command::MoveEffect { on, effect: e.id, to: to.unwrap_or(n) });
                         }
                     }
-                    if ui.button("Remove").clicked() {
+                    if crate::parts::menu_item(ui, crate::icons::TRASH, "Remove", true).clicked() {
                         ui.close();
                         self.run(&Command::RemoveEffect { on, effect: e.id });
                     }
@@ -94,7 +94,7 @@ impl App {
             });
         });
         ui.add_enabled_ui(!e.off, |ui| {
-            egui::Grid::new("knobs").num_columns(3).show(ui, |ui| {
+            egui::Grid::new("knobs").num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
                 for k in about.knobs {
                     self.knob(ui, on, e, k);
                     ui.end_row();
@@ -257,13 +257,5 @@ impl App {
             self.try_out(Command::SetFade { item, edge, len });
         }
         self.show_by_mouse(ui, at, &format!("{:.2} s", len.seconds()));
-    }
-
-    /// A button for an action, under the name it has at the moment.
-    pub(crate) fn action_button(&mut self, ui: &mut Ui, action: Action) {
-        let Some(e) = ACTIONS.iter().find(|e| e.action == action).filter(|_| self.can(action)) else { return };
-        if ui.button(self.action_name(e)).clicked() {
-            self.act(action, &ui.ctx().clone());
-        }
     }
 }

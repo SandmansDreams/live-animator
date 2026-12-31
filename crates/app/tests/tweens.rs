@@ -130,7 +130,8 @@ fn a_menu_closes_without_drawing_on_the_stage() {
     let dir = folder();
     let mut w = window(&dir, "light");
     plain(&mut w, Key::B);
-    right_click_stage(&mut w, 1500.0, 200.0);
+    // Far enough from the panels that none of their buttons are under the menu.
+    right_click_stage(&mut w, 1200.0, 200.0);
     assert!(offered(&w).iter().any(|o| o.0.starts_with("Fit Stage")));
     click_stage(&mut w, 300.0, 900.0);
     assert!(offered(&w).is_empty(), "the menu is still open");

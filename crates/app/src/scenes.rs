@@ -3,6 +3,10 @@
 use crate::app::App;
 use crate::theme::colors;
 use eframe::egui::{self, RichText};
+use crate::actions::Action;
+use crate::icons;
+use crate::parts::{Look, Mark, button, heading, nothing, row, strong};
+use engine::settings::ONION;
 use engine::{Command, Id, Kind, Tick};
 use geom::Vec2;
 
@@ -142,25 +146,31 @@ impl App {
         let c = colors(ui);
         let mut to = None;
         ui.horizontal(|ui| {
+            ui.label(RichText::new(icons::HOUSE).color(c.faint_text));
             if self.inside.is_empty() {
-                ui.label(RichText::new("Main timeline").strong());
+                ui.label(strong("Main timeline"));
             } else if ui.button("Main timeline").clicked() {
                 to = Some(0);
             }
             for (n, i) in self.inside.iter().enumerate() {
-                ui.label(RichText::new("›").color(c.faint_text));
+                ui.label(RichText::new(icons::CARET_RIGHT).color(c.faint_text));
                 let name = self.project().scene(i.scene).map_or_else(String::new, |s| s.name.clone());
                 if n + 1 == self.inside.len() {
-                    ui.label(RichText::new(name).strong());
+                    ui.label(strong(name));
                 } else if ui.button(name).clicked() {
                     to = Some(n + 1);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                self.action_button(ui, Action::FullScreen, Look::Icon, false);
                 let zoom = format!("{:.0} %", self.stage_scale() * 100.0);
                 if ui.button(zoom).on_hover_text("How big the stage is shown. Click to fit it in the window.").clicked() {
                     self.fit_stage();
                 }
+                self.action_button(ui, Action::Preview, Look::Icon, false);
+                let onion = self.is_on(ONION);
+                self.action_button(ui, Action::OnionSkin, Look::Icon, onion);
                 if !self.inside.is_empty() {
                     ui.label(RichText::new("Changes here show in every instance of this scene").weak());
                 }
@@ -173,25 +183,27 @@ impl App {
 
     /// The media half of the library. The scenes have a panel of their own.
     pub(crate) fn library(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Import…").on_hover_text("Add videos, audio and images. You can also drop files on the window.").clicked() {
-            self.choose_files(crate::import::To::Library);
-        }
-        self.media_library(ui);
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, icons::PLUS, "Add Files…").on_hover_text(crate::help::about(Action::Import)).clicked() {
+                    self.choose_files(crate::import::To::Library);
+                }
+                heading(ui, icons::media(engine::MediaKind::Video), "Media");
+            });
+        });
+        egui::ScrollArea::vertical().id_salt("media list").auto_shrink(false).show(ui, |ui| self.media_library(ui));
     }
 
     /// Every scene in the project, with the main timeline at the top.
     pub(crate) fn scenes_panel(&mut self, ui: &mut egui::Ui) {
+        let c = colors(ui);
         let project = self.project().clone();
         if let Some(scene) = self.chosen.and_then(|id| project.scene(id)) {
             egui::Panel::bottom("scene").show(ui, |ui| self.chosen_scene(ui, scene, project.uses(scene.id)));
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Scenes").strong());
-            if !project.scenes.is_empty() {
-                ui.label(RichText::new(project.scenes.len().to_string()).weak());
-            }
-        });
+        heading(ui, icons::FILM_SLATE, "Scenes");
         if project.scenes.len() > SEARCHABLE {
             ui.add(egui::TextEdit::singleline(&mut self.scene_search).hint_text("Find a scene").desired_width(f32::INFINITY));
         } else {
@@ -200,12 +212,12 @@ impl App {
         egui::ScrollArea::vertical().id_salt("scene list").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let here = self.inside.last().map(|i| i.scene);
-            if ui.add(egui::Button::selectable(here.is_none(), "Main timeline").truncate()).on_hover_text("Go to the main timeline").clicked() {
+            let mark = if here.is_none() { Mark::Open } else { Mark::None };
+            if row(ui, (icons::HOUSE, c.faint_text), "Main timeline".into(), mark, egui::Sense::click()).on_hover_text("Go to the main timeline").clicked() {
                 self.leave_to(0);
             }
             if project.scenes.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Select artwork or cels, then choose Make Scene to reuse them.").weak());
+                nothing(ui, icons::FILM_SLATE, "Reuse artwork as many times as you like. Select it, then press F8 to make a scene.");
             }
             let wanted = self.scene_search.trim().to_lowercase();
             for s in project.scenes.iter().filter(|s| wanted.is_empty() || s.name.to_lowercase().contains(&wanted)) {
@@ -217,25 +229,19 @@ impl App {
     fn scene_row(&mut self, ui: &mut egui::Ui, s: &engine::Scene, open: bool) {
         let c = colors(ui);
         if self.is_renaming(s.id) && !self.renaming_on_timeline() {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
             return self.rename_box(ui, rect);
         }
-        let name = if open { RichText::new(&s.name).strong() } else { RichText::new(&s.name) };
+        let mark = if open {
+            Mark::Open
+        } else if self.chosen == Some(s.id) {
+            Mark::Chosen
+        } else {
+            Mark::None
+        };
         // An id of its own, so its menu stays open when what's shown around the list changes.
         let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("scene row", s.id)));
-        let row = ui.scope_builder(own, |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                // The same color as its instances on the timeline.
-                ui.painter().rect_filled(rect, 2, c.scene);
-                ui.add(egui::Button::selectable(open, name).truncate())
-            })
-        });
-        let r = row.inner.inner;
-        if self.chosen == Some(s.id) {
-            let line = ui.visuals().selection.stroke;
-            ui.painter().rect_stroke(r.rect, 5, egui::Stroke::new(1.0, line.color), egui::StrokeKind::Inside);
-        }
+        let r = ui.scope_builder(own, |ui| row(ui, (icons::FILM_SLATE, c.scene), RichText::new(&s.name), mark, egui::Sense::click())).inner;
         if r.clicked() || r.secondary_clicked() {
             self.chosen = Some(s.id);
         }
@@ -243,8 +249,13 @@ impl App {
             self.open_scene(s.id);
         }
         r.context_menu(|ui| {
-            for (label, what) in [("Open", Do::Open), ("Place", Do::Place), ("Rename", Do::Rename), ("Delete Scene", Do::Delete)] {
-                if ui.button(label).clicked() {
+            for (icon, label, what) in [
+                (icons::of(Action::OpenScene), "Open", Do::Open),
+                (icons::PLUS, "Place", Do::Place),
+                (icons::of(Action::Rename), "Rename", Do::Rename),
+                (icons::TRASH, "Delete Scene", Do::Delete),
+            ] {
+                if crate::parts::menu_item(ui, icon, label, true).clicked() {
                     ui.close();
                     self.do_to_scene(s, what);
                 }
@@ -266,8 +277,12 @@ impl App {
         ui.label(RichText::new(format!("{}, {}", plural(frames, "frame"), plural(uses as i64, "instance"))).weak());
         ui.horizontal_wrapped(|ui| {
             let help = "Add an instance on the current layer, or on a new one if there's no room";
-            for (label, help, what) in [("Place", help, Do::Place), ("Open", "Edit it on its own timeline", Do::Open), ("Delete", "Take it out of the project", Do::Delete)] {
-                if ui.button(label).on_hover_text(help).clicked() {
+            for (icon, label, help, what) in [
+                (icons::PLUS, "Place", help, Do::Place),
+                (icons::of(Action::OpenScene), "Open", "Edit it on its own timeline", Do::Open),
+                (icons::TRASH, "Delete", "Take it out of the project", Do::Delete),
+            ] {
+                if button(ui, icon, label).on_hover_text(help).clicked() {
                     self.do_to_scene(scene, what);
                 }
             }
