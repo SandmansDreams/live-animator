@@ -14,8 +14,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 const EXTENSION: &str = "recovery";
-/// The most work a crash can lose, on top of the time one write takes.
+/// The most work a crash or a force quit can lose, on top of the time one write takes. What's
+/// written is safe from those at once, because the system has it, however slow the disk is.
 const EVERY: Duration = Duration::from_millis(500);
+/// The same for a power cut, which only what has reached the disk survives. Waiting for that can
+/// take a slow disk so long that the next writes would be late, so it's done less often.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
 
 /// A project, and where it was last saved.
 pub type Snapshot = (Arc<Project>, Option<PathBuf>);
@@ -107,10 +111,12 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
     let mut store: Option<Store> = None;
     let mut waiting: Option<Snapshot> = None;
     let mut next_write = Instant::now();
+    // When what's written has to be on the disk, if it isn't yet.
+    let mut flush: Option<Instant> = None;
     loop {
-        // Sleep until there's a message or, with something waiting, until it's time to write.
-        let message = match &waiting {
-            Some(_) => receive.recv_timeout(next_write.saturating_duration_since(Instant::now())),
+        // Sleep until there's a message, or it's time to write what's waiting or to flush.
+        let message = match waiting.as_ref().map(|_| next_write).into_iter().chain(flush).min() {
+            Some(when) => receive.recv_timeout(when.saturating_duration_since(Instant::now())),
             None => receive.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match message {
@@ -120,14 +126,16 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
                 continue;
             }
             Ok(Message::Saved) => {
-                (store, waiting) = (None, None);
+                (store, waiting, flush) = (None, None, None);
                 remove(&path);
                 continue;
             }
             Ok(Message::Settle(done)) => {
                 let result = waiting.as_ref().map_or(Ok(()), |snapshot| write(&mut store, dir, &path, snapshot));
                 if result.is_ok() {
-                    waiting = None;
+                    if waiting.take().is_some() {
+                        flush.get_or_insert(Instant::now() + FLUSH_EVERY);
+                    }
                     let _ = done.send(());
                 }
                 continue;
@@ -145,20 +153,35 @@ fn run(dir: &Path, receive: &Receiver<Message>, problem: &Mutex<Option<String>>)
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let Some(snapshot) = &waiting else { continue };
-        match write(&mut store, dir, &path, snapshot) {
-            Ok(()) => {
-                waiting = None;
-                set(problem, None);
+        let now = Instant::now();
+        if let Some(snapshot) = waiting.as_ref().filter(|_| now >= next_write) {
+            match write(&mut store, dir, &path, snapshot) {
+                Ok(()) => {
+                    waiting = None;
+                    flush.get_or_insert(now + FLUSH_EVERY);
+                    set(problem, None);
+                }
+                // It's still waiting, so this tries again shortly.
+                Err(e) => {
+                    store = None;
+                    set(problem, Some(e.to_string()));
+                }
             }
-            // It's still waiting, so this tries again shortly.
-            Err(e) => {
-                store = None;
-                set(problem, Some(e.to_string()));
-            }
+            next_write = Instant::now() + EVERY;
         }
-        next_write = Instant::now() + EVERY;
+        if flush.is_some_and(|when| now >= when) {
+            // If it doesn't work, the next one gets another go at the same things.
+            let done = store.as_ref().map_or(Ok(()), |s| flush_log(&s.db));
+            flush = done.is_err().then(|| Instant::now() + FLUSH_EVERY);
+        }
     }
+}
+
+/// Puts everything written so far on the disk, and moves it from the log into the file.
+fn flush_log(db: &Connection) -> rusqlite::Result<()> {
+    // In the order that leaves the file whole if the power goes partway.
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.query_row("PRAGMA wal_checkpoint", [], |_| Ok(()))
 }
 
 fn write(store: &mut Option<Store>, dir: &Path, path: &Path, (project, saved_at): &Snapshot) -> Result<(), Error> {
@@ -168,7 +191,11 @@ fn write(store: &mut Option<Store>, dir: &Path, path: &Path, (project, saved_at)
         // The lock tells other windows that this project is open, not left over from a crash.
         // The system drops it when the app dies, however that happens.
         s.db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-        s.db.pragma_update(None, "synchronous", "FULL")?;
+        // Changes go on the end of a log beside the file, which only has to wait for the disk when
+        // `flush_log` moves it into the file.
+        s.db.pragma_update(None, "synchronous", "OFF")?;
+        s.db.pragma_update(None, "journal_mode", "WAL")?;
+        s.db.pragma_update(None, "wal_autocheckpoint", 0)?;
         *store = Some(s);
     }
     let Some(s) = store else { return Ok(()) };
@@ -180,8 +207,10 @@ fn write(store: &mut Option<Store>, dir: &Path, path: &Path, (project, saved_at)
 }
 
 fn remove(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+    // The log goes first. Without its file it would be left behind for good.
+    for end in ["-wal", "-shm", "-journal", ""] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
 }
 
 /// Work left behind by a crash.
@@ -236,6 +265,26 @@ mod tests {
     use super::*;
     use crate::project::{Color, Paint, Shape};
     use crate::{Command, Editor, Rate};
+
+    /// After a power cut there may be nothing left of the log, only what was flushed.
+    #[test]
+    fn what_was_flushed_does_not_need_the_log() {
+        let dir = std::env::temp_dir().join(format!("live-animator-flush-{:016x}", fastrand::u64(..)));
+        let path = dir.join("a.recovery");
+        let project = Arc::new(Project::new(Rate::whole(24).unwrap(), (640, 480)));
+        let (mut store, copy) = (None, dir.join("copy.recovery"));
+        for _ in 0..2 {
+            write(&mut store, &dir, &path, &(project.clone(), None)).unwrap();
+            flush_log(&store.as_ref().unwrap().db).unwrap();
+            std::fs::copy(&path, &copy).unwrap();
+            assert!(file::read(&connect(&copy).unwrap()).unwrap() == *project);
+        }
+        drop(store);
+        remove(&path);
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "something was left behind");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A crash partway through is the same: either all of a change is in the file, or none of it.
     /// Half a first write used to leave a recovery file with nothing in it.
