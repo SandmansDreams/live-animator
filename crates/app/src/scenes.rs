@@ -171,53 +171,181 @@ impl App {
         }
     }
 
+    /// The media half of the library. The scenes have a panel of their own.
     pub(crate) fn library(&mut self, ui: &mut egui::Ui) {
-        let project = self.project().clone();
         if ui.button("Import…").on_hover_text("Add videos, audio and images. You can also drop files on the window.").clicked() {
             self.choose_files(crate::import::To::Library);
         }
         self.media_library(ui);
-        if project.scenes.is_empty() {
-            ui.label(RichText::new("Select artwork or cels, then choose Make Scene to reuse them.").weak());
-            return;
+    }
+
+    /// Every scene in the project, with the main timeline at the top.
+    pub(crate) fn scenes_panel(&mut self, ui: &mut egui::Ui) {
+        let project = self.project().clone();
+        if let Some(scene) = self.chosen.and_then(|id| project.scene(id)) {
+            egui::Panel::bottom("scene").show(ui, |ui| self.chosen_scene(ui, scene, project.uses(scene.id)));
         }
-        if !project.media.is_empty() {
-            ui.add_space(6.0);
-        }
-        for s in &project.scenes {
-            let r = ui.selectable_label(self.chosen == Some(s.id), &s.name);
-            if r.clicked() {
-                self.chosen = Some(s.id);
-            }
-            if r.double_clicked() {
-                self.open_scene(s.id);
-            }
-        }
-        let Some(scene) = self.chosen.and_then(|id| project.scene(id)) else { return };
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let stage = project.stage;
-            let middle = Vec2::new(stage.0 as f32 / 2.0, stage.1 as f32 / 2.0);
-            if ui.button("Place").on_hover_text("Add an instance on the current layer, or on a new one if there's no room").clicked() {
-                self.run(&Command::PlaceScene { scene: scene.id, layer: self.layer, frame: self.frame(), at: middle });
+            ui.label(RichText::new("Scenes").strong());
+            if !project.scenes.is_empty() {
+                ui.label(RichText::new(project.scenes.len().to_string()).weak());
+            }
+        });
+        if project.scenes.len() > SEARCHABLE {
+            ui.add(egui::TextEdit::singleline(&mut self.scene_search).hint_text("Find a scene").desired_width(f32::INFINITY));
+        } else {
+            self.scene_search.clear();
+        }
+        egui::ScrollArea::vertical().id_salt("scene list").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let here = self.inside.last().map(|i| i.scene);
+            if ui.add(egui::Button::selectable(here.is_none(), "Main timeline").truncate()).on_hover_text("Go to the main timeline").clicked() {
+                self.leave_to(0);
+            }
+            if project.scenes.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Select artwork or cels, then choose Make Scene to reuse them.").weak());
+            }
+            let wanted = self.scene_search.trim().to_lowercase();
+            for s in project.scenes.iter().filter(|s| wanted.is_empty() || s.name.to_lowercase().contains(&wanted)) {
+                self.scene_row(ui, s, here == Some(s.id));
+            }
+        });
+    }
+
+    fn scene_row(&mut self, ui: &mut egui::Ui, s: &engine::Scene, open: bool) {
+        let c = colors(ui);
+        if self.is_renaming(s.id) && !self.renaming_on_timeline() {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+            return self.rename_box(ui, rect, "Scene name");
+        }
+        let name = if open { RichText::new(&s.name).strong() } else { RichText::new(&s.name) };
+        // An id of its own, so its menu stays open when what's shown around the list changes.
+        let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("scene row", s.id)));
+        let row = ui.scope_builder(own, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                // The same color as its instances on the timeline.
+                ui.painter().rect_filled(rect, 2, c.scene);
+                ui.add(egui::Button::selectable(open, name).truncate())
+            })
+        });
+        let r = row.inner.inner;
+        if self.chosen == Some(s.id) {
+            let line = ui.visuals().selection.stroke;
+            ui.painter().rect_stroke(r.rect, 5, egui::Stroke::new(1.0, line.color), egui::StrokeKind::Inside);
+        }
+        if r.clicked() || r.secondary_clicked() {
+            self.chosen = Some(s.id);
+        }
+        if r.double_clicked() {
+            self.open_scene(s.id);
+        }
+        r.context_menu(|ui| {
+            for (label, what) in [("Open", Do::Open), ("Place", Do::Place), ("Rename", Do::Rename), ("Delete Scene", Do::Delete)] {
+                if ui.button(label).clicked() {
+                    ui.close();
+                    self.do_to_scene(s, what);
+                }
+            }
+        });
+        r.on_hover_text(format!("{}\nDouble-click to open it, or right-click for more", s.name));
+    }
+
+    /// What can be done with the scene that's chosen in the list.
+    fn chosen_scene(&mut self, ui: &mut egui::Ui, scene: &engine::Scene, uses: usize) {
+        ui.add_space(4.0);
+        let name = ui.label("Name").id;
+        if let Some(name) = text_field(ui, ("scene name", scene.id), &scene.name, f32::INFINITY, name) {
+            self.run(&Command::RenameScene { scene: scene.id, name });
+        }
+        let rate = self.project().rate;
+        let frames = rate.count(self.project().scene_len(scene.id));
+        let plural = |n: i64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        ui.label(RichText::new(format!("{}, {}", plural(frames, "frame"), plural(uses as i64, "instance"))).weak());
+        ui.horizontal_wrapped(|ui| {
+            let help = "Add an instance on the current layer, or on a new one if there's no room";
+            for (label, help, what) in [("Place", help, Do::Place), ("Open", "Edit it on its own timeline", Do::Open), ("Delete", "Take it out of the project", Do::Delete)] {
+                if ui.button(label).on_hover_text(help).clicked() {
+                    self.do_to_scene(scene, what);
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    fn do_to_scene(&mut self, s: &engine::Scene, what: Do) {
+        match what {
+            Do::Open => self.open_scene(s.id),
+            Do::Place => {
+                let (w, h) = self.project().stage;
+                let middle = Vec2::new(w as f32 / 2.0, h as f32 / 2.0);
+                self.run(&Command::PlaceScene { scene: s.id, layer: self.layer, frame: self.frame(), at: middle });
                 self.tool = crate::Tool::Select;
             }
-            if ui.button("Open").on_hover_text("Edit it on its own timeline").clicked() {
-                self.open_scene(scene.id);
-            }
-            if ui.button("Delete").clicked() {
-                self.run(&Command::DeleteScene(scene.id));
-            }
-        });
-        ui.horizontal(|ui| {
-            let name = ui.label("Name").id;
-            if let Some(name) = text_field(ui, ("scene name", scene.id), &scene.name, 130.0, name) {
-                self.run(&Command::RenameScene { scene: scene.id, name });
-            }
-        });
-        let uses = project.uses(scene.id);
-        ui.label(RichText::new(format!("{uses} {}", if uses == 1 { "instance" } else { "instances" })).weak());
+            Do::Rename => self.renaming = Some((s.id, s.name.clone())),
+            Do::Delete => self.run(&Command::DeleteScene(s.id)),
+        }
     }
+
+    // ----- renaming -------------------------------------------------------------------------------
+
+    pub(crate) fn is_renaming(&self, id: Id) -> bool {
+        self.renaming.as_ref().is_some_and(|(r, _)| *r == id)
+    }
+
+    /// Whether what's being renamed is a layer or item on this timeline, not a scene in the list.
+    pub(crate) fn renaming_on_timeline(&self) -> bool {
+        self.renaming.as_ref().is_some_and(|(id, _)| self.project().scene(*id).is_none())
+    }
+
+    /// The box for whatever is being renamed. It's done once it's left, unless that was by Escape.
+    pub(crate) fn rename_box(&mut self, ui: &mut egui::Ui, rect: egui::Rect, hint: &str) {
+        let Some((_, text)) = &mut self.renaming else { return };
+        let r = ui.put(rect, egui::TextEdit::singleline(text).id_salt("rename").hint_text(hint));
+        if !r.has_focus() && !r.lost_focus() {
+            r.request_focus();
+        }
+        if r.lost_focus()
+            && let Some((id, name)) = self.renaming.take()
+            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.rename(id, name);
+        }
+    }
+
+    /// Gives a layer, group or scene another name. For an instance, it's the scene that gets it.
+    pub(crate) fn rename(&mut self, id: Id, name: String) {
+        let (timeline, project) = (self.timeline(), self.project());
+        let of = |id: Id| project.scene(id).map(|s| (s.name.clone(), Command::RenameScene { scene: id, name: name.clone() }));
+        let found = if let Some(l) = timeline.layer(id) {
+            Some((l.name.clone(), Command::RenameLayer { layer: id, name: name.clone() }))
+        } else if let Some((_, item)) = timeline.item(id) {
+            match item.instance() {
+                Some(i) => of(i.scene),
+                None => Some((item.name.clone(), Command::RenameGroup { item: id, name: name.clone() })),
+            }
+        } else {
+            of(id)
+        };
+        if let Some((was, command)) = found
+            && was != name.trim()
+        {
+            self.run(&command);
+        }
+    }
+}
+
+/// With more scenes than this, there's a box for finding one.
+const SEARCHABLE: usize = 12;
+
+#[derive(Clone, Copy)]
+enum Do {
+    Open,
+    Place,
+    Rename,
+    Delete,
 }
 
 /// A box for renaming something. Returns the new text once it's been typed and left.

@@ -85,6 +85,8 @@ pub struct App {
     pub inside: Vec<Inside>,
     /// The scene or file chosen in the library.
     pub(crate) chosen: Option<Id>,
+    /// What's typed to find a scene in the list.
+    pub(crate) scene_search: String,
     /// Selected items.
     pub selection: Vec<Id>,
     /// Selected shapes on the stage. Never at the same time as items.
@@ -120,7 +122,7 @@ pub struct App {
     /// A change still being dragged: its command and what it would do.
     pub(crate) trying: Option<(Command, Arc<Project>)>,
     pub(crate) drag: Option<Drag>,
-    /// A layer being renamed, and the text so far.
+    /// The layer, group, instance or scene being renamed, and the text so far.
     pub(crate) renaming: Option<(Id, String)>,
     pub(crate) view: View,
     pub(crate) stage: Stage,
@@ -188,6 +190,7 @@ impl App {
             trying: None,
             drag: None,
             renaming: None,
+            scene_search: String::new(),
             view: View::default(),
             stage: Stage::default(),
             dialog: None,
@@ -335,7 +338,7 @@ impl App {
     }
     pub(crate) fn last_frame(&self) -> i64 {
         let p = self.project();
-        (p.rate.count(self.timeline().end()) - 1).max(0)
+        (p.rate.count(self.timeline().last_end()) - 1).max(0)
     }
     /// The start of the next or previous cel on the current layer.
     pub(crate) fn neighbor(&self, forward: bool) -> i64 {

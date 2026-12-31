@@ -146,7 +146,7 @@ fn drawing_over_a_scene_is_refused_and_it_can_be_split() {
     assert!(t.0.run(&Command::NewCel { layer: l, frame: 2, hold: 1, copy: false }).is_err());
     let before: Vec<_> = (0..10).map(|f| t.seen(f)).collect();
     // Something dropped in the middle cuts it in two, and both halves carry on as they were.
-    t.run(Command::AddLayer { above: Some(l) });
+    t.run(Command::AddLayer { beside: Some(l), below: false, guide: false });
     let top = t.layer(0);
     let other = t.dots(top, &[(4, 500.0)])[0];
     t.run(Command::MoveItems { items: vec![other], by: Rate::whole(24).unwrap().frames(0), layers: 1, insert: false });
@@ -360,11 +360,60 @@ fn a_layer_can_be_looked_at_alone() {
     let l = t.layer(0);
     let items = t.dots(l, &[(0, 100.0), (1, 200.0)]);
     t.run(Command::MakeScene(items));
-    t.run(Command::AddLayer { above: None });
+    t.run(Command::AddLayer { beside: None, below: false, guide: false });
     let other = t.0.project().main.layers.iter().find(|x| x.id != l).unwrap().id;
     t.dots(other, &[(0, 400.0)]);
     let p = t.0.project();
     let home = p.main.layers.iter().find(|x| x.items.iter().any(|i| i.instance().is_some())).unwrap().id;
     let there = |f: i64| evaluate_layer(p, None, home, p.rate.frames(f)).iter().map(|d| d.at.apply(d.drawing.shapes()[0].bounds().center()).x.round()).collect::<Vec<_>>();
     assert_eq!((there(0), there(1), there(2)), (vec![100.0], vec![200.0], vec![]));
+}
+
+#[test]
+fn guides_show_while_working_on_them_and_nowhere_else() {
+    let mut t = T::new();
+    let l = t.layer(0);
+    let art = t.dots(l, &[(0, 100.0)])[0];
+    t.run(Command::AddLayer { beside: Some(l), below: true, guide: true });
+    let guide = t.layer(1);
+    // Twice as long, and far off to one side.
+    let long = t.dots(guide, &[(0, 500.0), (1, 500.0)]);
+    let rate = Rate::whole(24).unwrap();
+    assert_eq!(t.seen(0), [(500, 50), (100, 50)]);
+    assert_eq!((t.0.project().main.end(), t.0.project().main.last_end()), (rate.frames(1), rate.frames(2)));
+
+    // Inside a scene it stays a guide, and the scene ends without it.
+    let i = t.run(Command::MakeScene(vec![art, long[0], long[1]]));
+    let p = t.0.project().clone();
+    assert_eq!(t.seen(0), [(100, 50)]);
+    let (at, item) = p.main.item(i).unwrap();
+    assert!(!p.main.layers[at].guide, "the scene went on the guide layer");
+    let scene = item.instance().unwrap().scene;
+    assert_eq!(p.scene_len(scene), rate.frames(1));
+    assert_eq!(evaluate_in(&p, Some(scene), Tick::ZERO).drawings.len(), 2);
+    assert_eq!(p.scene_bounds(scene, Tick::ZERO).center().x.round(), 100.0);
+
+    // One made only from guides is a normal scene that stands on a guide layer.
+    t.0.undo();
+    let i = t.run(Command::MakeScene(long));
+    let p = t.0.project();
+    assert!(p.main.layers[p.main.item(i).unwrap().0].guide);
+    assert!(p.scenes[0].timeline.layers.iter().all(|l| !l.guide));
+}
+
+#[test]
+fn keeping_the_frames_keeps_what_every_frame_shows() {
+    let mut t = T::new();
+    let l = t.layer(0);
+    let cels = t.dots(l, &[(0, 100.0), (1, 200.0), (2, 300.0)]);
+    let i = t.run(Command::MakeScene(cels));
+    let rate = Rate::whole(24).unwrap();
+    t.run(Command::ResizeItem { item: i, edge: Edge::End, by: rate.frames(9) });
+    t.run(Command::AddKey { item: i, frame: 11 });
+    t.run(Command::SetPlaces { places: vec![(i, Place::at(v(400.0, 250.0)))], frame: 11 });
+    let before: Vec<_> = (0..13).map(|f| t.seen(f)).collect();
+    for r in [Rate::whole(12).unwrap(), Rate::COMMON[4], Rate::whole(60).unwrap()] {
+        t.run(Command::Retime { rate: r, clips: false });
+        assert_eq!((0..13).map(|f| t.seen(f)).collect::<Vec<_>>(), before, "at {r}");
+    }
 }

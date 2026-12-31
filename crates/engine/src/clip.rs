@@ -368,7 +368,7 @@ fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), inside: Inside,
     }
     // Its own id doesn't matter, because a scene's instance or nothing at all is around it.
     let inside = inside.enter(Id(0), &t.effects, (inside.shift, inside.lasts(t.end())), [None, None], out);
-    for layer in t.layers.iter().filter(|l| !l.hidden) {
+    for layer in t.layers.iter().filter(|l| !l.hidden && (inside.depth == 0 || !l.guide)) {
         let inside = inside.enter(layer.id, &layer.effects, (inside.shift, inside.lasts(layer.end())), [None, None], out);
         // One that has just ended can still be turning into the next.
         let first = layer.items.partition_point(|i| i.end() <= window.0).saturating_sub(1);

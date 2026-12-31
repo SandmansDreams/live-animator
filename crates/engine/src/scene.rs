@@ -1,7 +1,7 @@
 //! Scenes, their instances, and the keyframes that move them.
 
 use crate::clip::{Clip, tidy};
-use crate::picture::evaluate_in;
+use crate::picture::evaluate_finished;
 use crate::project::{Id, Project, Timeline};
 use crate::time::Tick;
 use geom::{Affine, Rect, Vec2, lerp};
@@ -224,7 +224,7 @@ impl Project {
     }
     /// The area a scene's picture covers at a moment.
     pub fn scene_bounds(&self, scene: Id, t: Tick) -> Rect {
-        bounds_of(&evaluate_in(self, Some(scene), t).drawings)
+        bounds_of(&evaluate_finished(self, Some(scene), t).drawings)
     }
 }
 

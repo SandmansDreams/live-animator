@@ -4,7 +4,7 @@ mod mp4;
 mod reel;
 mod swf_file;
 
-use engine::{Id, Item, Project, Tick, Timeline};
+use engine::{Id, Item, Layer, Project, Tick, Timeline};
 use geom::Rect;
 use reel::Reel;
 use render::studio::Studio;
@@ -95,7 +95,7 @@ fn unwritten(why: impl std::fmt::Display) -> Stopped {
 /// Makes the file. Takes a while, so call it from a thread of its own. If it's stopped, whatever
 /// was at that place before is still there.
 pub fn run(job: &Job, progress: &Progress) -> Result<(), Stopped> {
-    let project = if job.hidden { Arc::new(with_everything(&job.project)) } else { job.project.clone() };
+    let project = Arc::new(finished(&job.project, job.hidden));
     let timeline = project.timeline(job.which).ok_or_else(|| failed("That scene isn't in the project."))?;
     let count = project.rate.count(timeline.end());
     if count < 1 && !matches!(job.what, What::Picture { .. }) {
@@ -153,17 +153,27 @@ impl Drop for Part {
     }
 }
 
-/// A copy of the project with no layer hidden.
-fn with_everything(project: &Project) -> Project {
+/// The project as an export sees it: without its guide layers, and with the hidden ones back if
+/// they're wanted.
+pub fn finished(project: &Project, hidden: bool) -> Project {
     let mut p = project.clone();
-    let show = |t: &mut Arc<Timeline>| {
-        for l in Arc::make_mut(t).layers.iter_mut().filter(|l| l.hidden) {
-            Arc::make_mut(l).hidden = false;
+    let hides = |l: &Layer| l.guide || (l.hidden && !hidden);
+    let settle = |t: &mut Arc<Timeline>| {
+        if t.layers.iter().all(|l| l.hidden == hides(l)) {
+            return;
+        }
+        for l in &mut Arc::make_mut(t).layers {
+            let hide = hides(l);
+            if l.hidden != hide {
+                Arc::make_mut(l).hidden = hide;
+            }
         }
     };
-    show(&mut p.main);
+    settle(&mut p.main);
     for s in &mut p.scenes {
-        show(&mut Arc::make_mut(s).timeline);
+        if s.timeline.layers.iter().any(|l| l.hidden != hides(l)) {
+            settle(&mut Arc::make_mut(s).timeline);
+        }
     }
     p
 }

@@ -63,7 +63,12 @@ fn every_format_comes_out_of_the_export_window() {
 
     key(&mut w, CMD, Key::E);
     push(&mut w, "PNG picture");
-    let list = w.get_by_role(eframe::egui::accesskit::Role::ComboBox).rect().center();
+    // Not the one with the frame rates, which is always there.
+    let size = |w: &Window| {
+        let found = w.get_all_by_role(eframe::egui::accesskit::Role::ComboBox).filter_map(|n| Some((n.accesskit_node().value()?, n.rect().center())));
+        found.filter(|(v, _)| v.contains('×')).collect::<Vec<_>>()
+    };
+    let list = size(&w)[0].1;
     click(&mut w, list);
     choose(&mut w, "960 × 540");
     send_to(&mut w, &dir.path().join("Frame.png"));
@@ -73,8 +78,7 @@ fn every_format_comes_out_of_the_export_window() {
 
     // It remembers what was picked last.
     key(&mut w, CMD, Key::E);
-    w.get_by_role(eframe::egui::accesskit::Role::ComboBox);
-    assert_eq!(w.get_by_role(eframe::egui::accesskit::Role::ComboBox).accesskit_node().value().unwrap(), "960 × 540");
+    assert_eq!(size(&w)[0].0, "960 × 540");
     push(&mut w, "SWF");
     assert!(w.query_by_label("Turn video into pictures").is_none());
     send_to(&mut w, &dir.path().join("Movie.swf"));

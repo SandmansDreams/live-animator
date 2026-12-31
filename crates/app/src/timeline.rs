@@ -1,5 +1,6 @@
 //! The timeline along the bottom: layers, cels, frame groups, the ruler and the playhead.
 
+use crate::actions::{ALL, Action};
 use crate::app::App;
 use crate::clips::{on_volume_line, volume_area};
 use crate::menus::tweened;
@@ -9,6 +10,8 @@ use engine::settings::SNAP;
 use engine::{Command, Edge, Id, Instance, Item, Kind, Layer, Level, Media, Motion, Onto, Project, Rate, Tick, Timeline};
 use std::collections::HashSet;
 use std::sync::Arc;
+
+const GUIDE: &str = "Only here to work from. It's never in an export.";
 
 const NAMES: f32 = 170.0;
 const ROW: f32 = 28.0;
@@ -44,6 +47,8 @@ pub struct View {
     /// up in than the selection itself.
     selected: HashSet<Id>,
     links: HashSet<Id>,
+    /// The last right-click in empty space was under all the layers.
+    under: bool,
 }
 
 /// What the mouse does to items on the timeline.
@@ -57,7 +62,7 @@ pub enum Edit {
 
 impl Default for View {
     fn default() -> View {
-        View { scale: 14.0, left: 0.0, width: 800.0, fit: false, follow: false, tracks: Rect::NOTHING, tops: Vec::new(), selected: HashSet::new(), links: HashSet::new() }
+        View { scale: 14.0, left: 0.0, width: 800.0, fit: false, follow: false, tracks: Rect::NOTHING, tops: Vec::new(), selected: HashSet::new(), links: HashSet::new(), under: false }
     }
 }
 
@@ -133,11 +138,14 @@ impl App {
     pub(crate) fn timeline_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             self.transport(ui);
-            ui.add_space(8.0);
-            let p = self.project();
+            ui.separator();
+            // Here too, so it's in reach whatever tool is in use and whatever is selected.
+            let name = ui.label("Frame rate").id;
+            self.rate_control(ui, name);
+            ui.separator();
             let (now, last) = (self.frame() + 1, self.last_frame() + 1);
             ui.label(format!("Frame {now} of {last}"));
-            ui.label(egui::RichText::new(format!("{:.2} s at {} fps", self.playhead.seconds(), p.rate)).weak());
+            ui.label(egui::RichText::new(format!("{:.2} s", self.playhead.seconds())).weak());
         });
         let c = colors(ui);
         let area = ui.available_rect_before_wrap();
@@ -162,7 +170,7 @@ impl App {
 
     /// Scrolling, zooming, fitting and following the playhead.
     fn move_view(&mut self, ui: &Ui, area: Rect, tracks_x: f32) {
-        let frames = self.project().rate.count(self.timeline().end()) as f32;
+        let frames = self.project().rate.count(self.timeline().last_end()) as f32;
         let now = self.frame() as f32;
         let v = &mut self.view;
         if std::mem::take(&mut v.fit) && frames > 0.0 {
@@ -282,6 +290,13 @@ impl App {
 
         // There's always some space under the last layer, for dropping things into.
         let empty = ui.interact(tracks, ui.scope_id().with("tracks"), Sense::click_and_drag());
+        let names = Rect::from_min_max(pos2(all.left(), all.top() + tall), pos2(tracks_x, all.bottom()));
+        let under_names = ui.interact(names, ui.scope_id().with("under names"), Sense::click());
+        if under_names.secondary_clicked() {
+            self.view.under = true;
+            self.selection.clear();
+        }
+        under_names.context_menu(|ui| self.empty_menu(ui));
         for (n, layer) in timeline.layers.iter().enumerate() {
             let row = Rect::from_min_max(pos2(all.left(), m.top(n)), pos2(all.right(), m.top(n + 1)));
             if !ui.is_rect_visible(row) {
@@ -300,6 +315,7 @@ impl App {
             self.name(ui, c, layer, Rect::from_min_max(row.min, pos2(tracks_x, row.bottom())));
         }
         self.empty_space(ui, &empty, &timeline, m);
+        self.rename_item(ui, &timeline, m, tracks);
         self.dragging(ui, c, &timeline, m, tracks);
         if let Some((layer, at, onto)) = self.files_over.and_then(|p| self.timeline_place(p, ui.input(|i| i.modifiers))) {
             let paint = ui.painter().with_clip_rect(tracks.intersect(ui.clip_rect()));
@@ -354,15 +370,16 @@ impl App {
         }
 
         let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(eye.left(), rect.bottom()));
-        if self.renaming.as_ref().is_some_and(|(id, _)| *id == layer.id) {
-            self.rename_box(ui, layer, text);
-            return;
+        if self.is_renaming(layer.id) {
+            return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)), "Layer name");
         }
         let color = if layer.hidden { c.faint_text } else { c.text };
-        if layer.effects.iter().any(|e| !e.off) {
-            ui.painter().text(text.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, "fx", FontId::proportional(10.0), c.faint_text);
+        let mut free = text;
+        for (mark, _) in [("fx", layer.effects.iter().any(|e| !e.off)), ("guide", layer.guide)].iter().filter(|m| m.1) {
+            let drawn = ui.painter().text(free.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, *mark, FontId::proportional(10.0), c.faint_text);
+            free.max.x = drawn.left() - 4.0;
         }
-        ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(13.0), color);
+        ui.painter().with_clip_rect(free.intersect(ui.clip_rect())).text(text.left_center(), Align2::LEFT_CENTER, &layer.name, FontId::proportional(13.0), color);
 
         if r.clicked() || r.secondary_clicked() || r.drag_started() {
             self.layer = layer.id;
@@ -378,25 +395,24 @@ impl App {
                 self.renaming = Some((layer.id, layer.name.clone()));
                 ui.close();
             }
+            let mut guide = layer.guide;
+            if ui.checkbox(&mut guide, "Guide Layer").on_hover_text(GUIDE).clicked() {
+                self.run(&Command::SetGuide { layer: layer.id, guide });
+                ui.close();
+            }
+            ui.separator();
+            for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
+                if ui.button(label).clicked() {
+                    self.new_layer(layer.id, false, guide);
+                    ui.close();
+                }
+            }
+            ui.separator();
             if ui.add_enabled(self.can(crate::Action::DeleteLayer), egui::Button::new("Delete Layer")).clicked() {
                 self.run(&Command::DeleteLayer(layer.id));
                 ui.close();
             }
         });
-    }
-
-    fn rename_box(&mut self, ui: &mut Ui, layer: &Arc<Layer>, rect: Rect) {
-        let Some((_, text)) = &mut self.renaming else { return };
-        let r = ui.put(rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(text).id_salt("rename").hint_text("Layer name"));
-        if !r.has_focus() && !r.lost_focus() {
-            r.request_focus();
-        }
-        if r.lost_focus() {
-            let (id, name) = self.renaming.take().unwrap_or((layer.id, String::new()));
-            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && name.trim() != layer.name {
-                self.run(&Command::RenameLayer { layer: id, name });
-            }
-        }
     }
 
     // ----- items ----------------------------------------------------------------------------------
@@ -421,12 +437,16 @@ impl App {
             }
             Kind::Cel(d) => draw_cel(&paint, c, rect, m.scale, d.is_empty(), &fade),
             Kind::Group(cels) if m.scale >= OPEN_GROUPS => {
+                let band = if item.name.is_empty() { 3.0 } else { 10.0 };
                 for cel in cels {
                     let start = item.start + cel.at;
-                    let r = Rect::from_min_max(pos2(x(start), rect.top() + 3.0), pos2(x(start + cel.len), rect.bottom()));
+                    let r = Rect::from_min_max(pos2(x(start), rect.top() + band), pos2(x(start + cel.len), rect.bottom()));
                     draw_cel(&paint, c, r, m.scale, cel.drawing.is_empty(), &fade);
                 }
-                paint.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 3.0)), 0, fade(c.group));
+                let band = Rect::from_min_size(rect.min, vec2(rect.width(), band));
+                paint.rect_filled(band, 0, fade(c.group));
+                let seen = band.intersect(clip);
+                paint.with_clip_rect(seen).text(seen.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &item.name, FontId::proportional(9.0), fade(c.text));
                 paint.rect_stroke(rect, 2, Stroke::new(1.0, fade(c.group)), StrokeKind::Inside);
             }
             Kind::Group(cels) => {
@@ -434,7 +454,8 @@ impl App {
                 let inner = paint.with_clip_rect(rect.shrink(3.0).intersect(clip));
                 // Keyframes go along the bottom.
                 let (up, size) = if item.tween.is_some() { (5.0, 10.0) } else { (0.0, 11.0) };
-                inner.text(rect.left_center() + vec2(6.0, -up), Align2::LEFT_CENTER, format!("{} cels", cels.len()), FontId::proportional(size), c.text);
+                let name = if item.name.is_empty() { format!("{} cels", cels.len()) } else { item.name.clone() };
+                inner.text(rect.left_center() + vec2(6.0, -up), Align2::LEFT_CENTER, name, FontId::proportional(size), c.text);
             }
             Kind::Instance(i) => draw_instance(&paint, c, project, item, i, rect, &x, &fade),
             Kind::Clip(clip) => self.draw_clip(&paint, c, project, item, clip, rect, m, &fade),
@@ -463,6 +484,7 @@ impl App {
         let (first, frames) = (rate.frame_at(item.start) + 1, rate.count(item.len));
         let what = match &item.kind {
             Kind::Cel(_) => "Cel",
+            Kind::Group(_) if !item.name.is_empty() => &item.name,
             Kind::Group(_) => "Frame group",
             Kind::Instance(i) => project.scene(i.scene).map_or("Scene", |s| s.name.as_str()),
             Kind::Clip(c) => project.media(c.media).map_or("Clip", |m| m.name.as_str()),
@@ -627,7 +649,56 @@ impl App {
         }
     }
 
+    /// The box for renaming a group or instance, over the item itself. Short ones get some more
+    /// room to type in.
+    fn rename_item(&mut self, ui: &mut Ui, timeline: &Timeline, m: Map, tracks: Rect) {
+        let Some((id, _)) = &self.renaming else { return };
+        let Some((row, item)) = timeline.item(*id) else { return };
+        let left = m.at(item.start).clamp(tracks.left(), (tracks.right() - 150.0).max(tracks.left()));
+        let right = m.at(item.end()).clamp(left + 150.0, (left + 300.0).min(tracks.right()).max(left + 150.0));
+        let hint = if item.instance().is_some() { "Scene name" } else { "Group name" };
+        self.rename_box(ui, Rect::from_min_max(pos2(left, m.top(row) + 3.0), pos2(right, m.top(row) + ROW - 3.0)), hint);
+    }
+
+    /// What right-clicking an empty part of the timeline offers.
+    fn empty_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(190.0);
+        let ctx = ui.ctx().clone();
+        let under = self.view.under;
+        let beside = if under { self.timeline().layers.last().map_or(self.layer, |l| l.id) } else { self.layer };
+        for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
+            let r = ui.button(label);
+            if if guide { r.on_hover_text(GUIDE) } else { r }.clicked() {
+                self.new_layer(beside, under, guide);
+                ui.close();
+            }
+        }
+        ui.separator();
+        let others: &[Action] = if under { &[Action::Import, Action::SelectAll, Action::Fit] } else { &[Action::NewCel, Action::Paste, Action::SelectAll, Action::Fit] };
+        for e in others.iter().filter_map(|a| ALL.iter().find(|e| e.action == *a)) {
+            let keys = e.keys.first().map(|k| ctx.format_shortcut(k)).unwrap_or_default();
+            if ui.add_enabled(self.can(e.action), egui::Button::new(self.action_name(e)).shortcut_text(keys)).clicked() {
+                ui.close();
+                self.act(e.action, &ctx);
+            }
+        }
+    }
+
     fn empty_space(&mut self, ui: &Ui, r: &egui::Response, timeline: &Timeline, m: Map) {
+        if r.secondary_clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let row = usize::try_from(m.row(p.y)).ok().and_then(|n| timeline.layers.get(n));
+            self.view.under = row.is_none();
+            (self.picked, self.on_stage) = (None, false);
+            self.selection.clear();
+            if let Some(l) = row {
+                self.layer = l.id;
+                // New cels and what's pasted go where the click was.
+                self.go_to(m.frame(p.x).floor() as i64);
+            }
+        }
+        r.context_menu(|ui| self.empty_menu(ui));
         let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         let here = r.interact_pointer_pos();
         if r.clicked() || r.drag_started() {
@@ -886,7 +957,7 @@ fn draw_cel(paint: &egui::Painter, c: &Colors, rect: Rect, scale: f32, empty: bo
         return;
     }
     // A dot on the frame where the drawing is, and a line along its hold.
-    let dot = pos2(rect.left() + scale / 2.0, rect.center().y + 4.0);
+    let dot = pos2(rect.left() + scale / 2.0, rect.center().y + 4f32.min(rect.height() / 2.0 - 4.0));
     let ink = fade(c.text);
     if empty {
         paint.circle_stroke(dot, 2.5, Stroke::new(1.0, ink));

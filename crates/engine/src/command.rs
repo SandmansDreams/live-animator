@@ -26,13 +26,15 @@ pub enum Edge {
 
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// Goes above `above`, or on top.
-    AddLayer { above: Option<Id> },
+    /// Goes just above or below another layer, or on top of them all.
+    AddLayer { beside: Option<Id>, below: bool, guide: bool },
     DeleteLayer(Id),
     RenameLayer { layer: Id, name: String },
     /// `to` is its place in the finished list, 0 being the top.
     MoveLayer { layer: Id, to: usize },
     HideLayer { layer: Id, hidden: bool },
+    /// Makes a layer a guide, or a normal layer again.
+    SetGuide { layer: Id, guide: bool },
     /// Adds the next cel at `frame`. In empty space it goes there. Partway through a held cel
     /// it takes over the rest of the hold. On a cel's first frame it goes straight after it.
     NewCel { layer: Id, frame: i64, hold: i64, copy: bool },
@@ -82,6 +84,8 @@ pub enum Command {
     /// Makes frame groups, one on each layer.
     Group(Vec<Id>),
     Ungroup(Vec<Id>),
+    /// Gives a frame group a name. An empty one takes it away.
+    RenameGroup { item: Id, name: String },
     /// Adds to the drawing showing at `frame`, making a cel if there's none. The shapes merge
     /// with what's there and cover it.
     Draw { layer: Id, frame: i64, hold: i64, shapes: Vec<Shape> },
@@ -121,7 +125,11 @@ pub enum Command {
     AddSwatch(Swatch),
     ChangeSwatch(Swatch),
     DeleteSwatch(Id),
+    /// Everything stays at the same moment, and moves to the nearest new frame.
     SetRate(Rate),
+    /// Everything stays on the same frame, so it plays faster or slower. Clips stay where they are
+    /// at the speed they had, unless `clips` is set.
+    Retime { rate: Rate, clips: bool },
     SetStage(u32, u32),
     SetBackground(Color),
     /// `None` goes back to the user's own setting.
@@ -181,6 +189,8 @@ impl Command {
             Command::MoveLayer { .. } => "Reorder Layers",
             Command::HideLayer { hidden: true, .. } => "Hide Layer",
             Command::HideLayer { .. } => "Show Layer",
+            Command::SetGuide { guide: true, .. } => "Turn into Guide Layer",
+            Command::SetGuide { .. } => "Turn into Normal Layer",
             Command::NewCel { copy: true, .. } => "Duplicate Cel",
             Command::NewCel { .. } => "New Cel",
             Command::DeleteItems(_) => "Delete",
@@ -211,6 +221,7 @@ impl Command {
             Command::BreakIntoFrames(_) => "Break Apart",
             Command::Group(_) => "Group",
             Command::Ungroup(_) => "Ungroup",
+            Command::RenameGroup { .. } => "Rename Group",
             Command::Draw { .. } => "Draw",
             Command::Erase { .. } => "Erase",
             Command::Fill { .. } => "Fill",
@@ -237,7 +248,7 @@ impl Command {
             Command::AddSwatch(_) => "Add Swatch",
             Command::ChangeSwatch(_) => "Change Swatch",
             Command::DeleteSwatch(_) => "Delete Swatch",
-            Command::SetRate(_) => "Change Frame Rate",
+            Command::SetRate(_) | Command::Retime { .. } => "Change Frame Rate",
             Command::SetStage(..) => "Change Stage Size",
             Command::SetBackground(_) => "Change Background",
             Command::SetSetting { .. } => "Change Project Setting",
@@ -281,11 +292,12 @@ impl Command {
     /// The layer or item it changes, which says which timeline it's for.
     fn subject(&self) -> Option<Id> {
         match self {
-            Command::AddLayer { above } => *above,
+            Command::AddLayer { beside, .. } => *beside,
             Command::DeleteLayer(layer)
             | Command::RenameLayer { layer, .. }
             | Command::MoveLayer { layer, .. }
             | Command::HideLayer { layer, .. }
+            | Command::SetGuide { layer, .. }
             | Command::NewCel { layer, .. }
             | Command::Draw { layer, .. }
             | Command::Erase { layer, .. }
@@ -315,6 +327,7 @@ impl Command {
             | Command::DeleteKey { item, .. }
             | Command::MoveKey { item, .. }
             | Command::SetEase { item, .. }
+            | Command::RenameGroup { item, .. }
             | Command::SetLooping { item, .. } => Some(*item),
             Command::SetPlaces { places, .. } => places.first().map(|p| p.0),
             _ => None,
@@ -331,6 +344,7 @@ impl Command {
         let mut done = Changes::default();
         match self {
             Command::SetRate(rate) => set_rate(&mut p, *rate),
+            Command::Retime { rate, clips } => arrange::retime(&mut p, *rate, *clips)?,
             Command::SetStage(w, h) => {
                 if !(1..=16_384).contains(w) || !(1..=16_384).contains(h) {
                     return Err(Refused("The stage has to be between 1 and 16,384 pixels each way."));
@@ -471,7 +485,9 @@ impl Command {
     fn apply_to(&self, t: &mut Timeline, around: &Around, done: &mut Changes) -> Result<(), Refused> {
         let rate = around.rate;
         match self {
-            Command::AddLayer { above } => add_layer(t, *above),
+            Command::AddLayer { beside, below, guide } => {
+                add_layer(t, *beside, *below, *guide);
+            }
             Command::DeleteLayer(id) => {
                 let n = place(t, *id)?;
                 if t.layers.len() == 1 {
@@ -491,6 +507,14 @@ impl Command {
                 t.layers.insert((*to).min(t.layers.len()), l);
             }
             Command::HideLayer { layer, hidden } => layer_mut(t, *layer)?.hidden = *hidden,
+            Command::SetGuide { layer, guide } => layer_mut(t, *layer)?.guide = *guide,
+            Command::RenameGroup { item, name } => {
+                let item = item_mut(t, *item)?;
+                if !matches!(item.kind, Kind::Group(_)) {
+                    return Err(Refused("Only frame groups can be given a name here."));
+                }
+                item.name = name.trim().to_owned();
+            }
             Command::NewCel { layer, frame, hold, copy } => {
                 let (id, to) = new_cel(t, *layer, rate, *frame, *hold, *copy)?;
                 done.items.push(id);
@@ -693,9 +717,12 @@ fn layer_mut(t: &mut Timeline, layer: Id) -> Result<&mut Layer, Refused> {
     Ok(Arc::make_mut(&mut t.layers[n]))
 }
 
-fn add_layer(t: &mut Timeline, above: Option<Id>) {
-    let at = above.and_then(|id| place(t, id).ok()).unwrap_or(0);
-    t.layers.insert(at, Arc::new(Layer::new(layer_name(t))));
+/// Returns where it went.
+fn add_layer(t: &mut Timeline, beside: Option<Id>, below: bool, guide: bool) -> usize {
+    let at = beside.and_then(|id| place(t, id).ok()).map_or(0, |n| n + usize::from(below));
+    let name = if guide { new_name(t, "Guide") } else { layer_name(t) };
+    t.layers.insert(at, Arc::new(Layer { guide, ..Layer::new(name) }));
+    at
 }
 
 fn layer_name(t: &Timeline) -> String {
@@ -862,7 +889,9 @@ fn put_free(t: &mut Timeline, rate: Rate, layer: Id, item: Item) -> Result<(), R
     let n = place(t, layer)?;
     let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end());
     if taken || t.layers[n].hidden {
-        add_layer(t, Some(layer));
+        // What comes from a guide stays a guide.
+        let guide = t.layers[n].guide;
+        add_layer(t, Some(layer), false, guide);
     }
     put(Arc::make_mut(&mut t.layers[n]), item, rate);
     Ok(())
@@ -894,11 +923,13 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
     let tween = if let [(_, one)] = taken.as_mut_slice() { one.tween.take() } else { None };
     let start = rate.frames(rate.frame_at(taken.iter().map(|(_, i)| i.start).min().unwrap_or_default()));
     let end = taken.iter().map(|(_, i)| i.end()).max().unwrap_or_default();
-    let top = taken.iter().map(|(n, _)| *n).min().unwrap_or(0);
+    // Guides stay guides inside the scene, but it goes on a normal layer if any of it was on one.
+    let mixed = taken.iter().any(|(n, _)| !t.layers[*n].guide);
+    let top = taken.iter().map(|(n, _)| *n).filter(|n| !mixed || !t.layers[*n].guide).min().unwrap_or(0);
     let mut layers: Vec<(usize, Layer)> = Vec::new();
     for (n, item) in taken {
         if layers.last().is_none_or(|(m, _)| *m != n) {
-            layers.push((n, Layer { hidden: t.layers[n].hidden, ..Layer::new(t.layers[n].name.clone()) }));
+            layers.push((n, Layer { hidden: t.layers[n].hidden, guide: mixed && t.layers[n].guide, ..Layer::new(t.layers[n].name.clone()) }));
         }
         if let Some((_, l)) = layers.last_mut() {
             l.items.push(Item { start: item.start - start, ..item });
@@ -966,9 +997,8 @@ fn paste(t: &mut Timeline, rate: Rate, layer: Id, frame: i64, items: &[(usize, I
     let mut links: HashMap<Id, Id> = HashMap::new();
     for (down, item) in items {
         while t.layers.len() <= first + down {
-            add_layer(t, None);
-            let new = t.layers.remove(0);
-            t.layers.push(new);
+            let last = t.layers.last().map(|l| l.id);
+            add_layer(t, last, true, false);
         }
         let link = item.link.map(|l| *links.entry(l).or_insert_with(Id::new));
         let start = if item.clip().is_some() { item.start } else { rate.frames(rate.nearest(item.start)) };
@@ -1270,7 +1300,8 @@ fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (a
                 let row = place(t, layer)?;
                 let taken: Vec<&Item> = overlapping(&t.layers[row], at, at + len).collect();
                 if t.layers[row].hidden || onto == Onto::NewLayer || (onto == Onto::FreeSpace && !taken.is_empty()) {
-                    add_layer(t, Some(layer));
+                    let guide = t.layers[row].guide;
+                    add_layer(t, Some(layer), false, guide);
                     layer = t.layers[row].id;
                     if m.kind == MediaKind::Audio {
                         let name = sound_name(t);
@@ -1322,15 +1353,16 @@ fn overlapping(layer: &Layer, from: Tick, to: Tick) -> impl Iterator<Item = &Ite
 /// and only replaces the ones belonging to a picture that's being replaced too.
 fn row_for_sound(t: &mut Timeline, picture: Id, nth: usize, from: Tick, to: Tick, going: &HashSet<Id>) -> usize {
     let top = place(t, picture).unwrap_or(0);
+    let guide = t.layers.get(top).is_some_and(|l| l.guide);
     let good = |l: &Layer| {
-        !l.hidden && !l.items.is_empty() && l.items.iter().all(|i| i.sound().is_some()) && overlapping(l, from, to).all(|i| i.link.is_some_and(|k| going.contains(&k)))
+        !l.hidden && l.guide == guide && !l.items.is_empty() && l.items.iter().all(|i| i.sound().is_some()) && overlapping(l, from, to).all(|i| i.link.is_some_and(|k| going.contains(&k)))
     };
     if let Some(n) = (top + 1..t.layers.len()).find(|n| good(&t.layers[*n])) {
         return n;
     }
     let name = sound_name(t);
     let row = (top + nth).min(t.layers.len());
-    t.layers.insert(row, Arc::new(Layer::new(name)));
+    t.layers.insert(row, Arc::new(Layer { guide, ..Layer::new(name) }));
     row
 }
 

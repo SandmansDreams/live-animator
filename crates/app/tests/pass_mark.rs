@@ -259,7 +259,7 @@ fn effects_play_in_real_time() {
         run(&mut w, Command::AddEffect { on: vec![Target::Timeline(None)], what });
     }
     let words = engine::title::Words { paint: engine::Paint::Color(engine::Color::WHITE), ..engine::title::Words::new("Pass mark", 160.0) };
-    run(&mut w, Command::AddLayer { above: Some(pictures) });
+    run(&mut w, Command::AddLayer { beside: Some(pictures), below: false, guide: false });
     let top = w.state().timeline().layers[0].id;
     run(&mut w, Command::PlaceTitle { layer: top, frame: 30, at: point(960.0, 800.0), words });
     let title = w.state().selection[0];

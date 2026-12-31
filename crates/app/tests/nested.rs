@@ -61,7 +61,7 @@ fn what_is_around_a_scene_keeps_going_while_it_plays() {
     let inner = scene(&mut w, items, 6);
     scene(&mut w, vec![inner], 24);
     // Something moving under it on the main timeline.
-    w.state_mut().run(&Command::AddLayer { above: None });
+    w.state_mut().run(&Command::AddLayer { beside: None, below: false, guide: false });
     let home = |w: &Window| w.state().timeline().layers.iter().position(|l| l.items.is_empty()).unwrap();
     let layer = w.state().timeline().layers[home(&w)].id;
     w.state_mut().run(&Command::Draw { layer, frame: 0, hold: 24, shapes: vec![square(300.0, 900.0)] });

@@ -110,9 +110,11 @@ impl Sources {
 }
 
 impl App {
-    /// The end of the timeline, at the end of its last frame.
+    /// The end of the timeline, at the end of its last frame. A preview stops where the export
+    /// would, however long the guide layers are.
     pub(crate) fn end(&self) -> Tick {
-        self.project().rate.round_up(self.timeline().end())
+        let t = self.timeline();
+        self.project().rate.round_up(if self.preview_now().is_some() { t.end() } else { t.last_end() })
     }
 
     fn has_sound(&self) -> bool {
@@ -134,7 +136,9 @@ impl App {
     fn start_playing(&mut self) {
         let project = self.project().clone();
         let looping = self.is_on(LOOP) && self.recording.is_none();
-        let job = Job { project: project.clone(), which: self.which(), from: self.playhead, end: self.end(), looping, only: None };
+        let previewing = self.recording.is_none() && self.preview_now().is_some();
+        let heard = if previewing { Arc::new(export::finished(&project, false)) } else { project.clone() };
+        let job = Job { project: heard, which: self.which(), from: self.playhead, end: self.end(), looping, only: None };
         let speaker = if self.has_sound() { self.sources.speaker() } else { None };
         if let Some(s) = speaker {
             s.play(job);

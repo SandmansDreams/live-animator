@@ -36,6 +36,7 @@ pub struct Setting {
 }
 
 pub const THEME: &str = "look.theme";
+pub const SCENES: &str = "look.scenes";
 pub const SNAP: &str = "timeline.snap";
 pub const HOLD: &str = "timeline.hold";
 pub const LOOP: &str = "playback.loop";
@@ -62,6 +63,14 @@ pub const ALL: &[Setting] = &[
         name: "Theme",
         help: "Dark, light, or whatever your computer uses.",
         control: Control::Choice(&[("system", "Match system"), ("dark", "Dark"), ("light", "Light")]),
+        per_project: false,
+    },
+    Setting {
+        key: SCENES,
+        group: "Appearance",
+        name: "Scenes panel",
+        help: "Show the list of every scene in the project.",
+        control: Control::Toggle(true),
         per_project: false,
     },
     Setting {

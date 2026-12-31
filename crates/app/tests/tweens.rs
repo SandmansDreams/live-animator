@@ -172,5 +172,5 @@ fn choosing_files_never_holds_up_the_app() {
     w.state_mut().answer(vec![saved], &ctx);
     w.run_steps(3);
     assert_eq!(w.state().timeline().layers[0].items.len(), 1);
-    w.get_by_label("Main timeline");
+    assert_eq!(w.get_all_by_label("Main timeline").count(), 2);
 }

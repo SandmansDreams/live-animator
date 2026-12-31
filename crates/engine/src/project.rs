@@ -69,6 +69,9 @@ pub struct Layer {
     /// Neither seen nor heard.
     #[serde(default)]
     pub hidden: bool,
+    /// Only here to work from. It's left out of every export, and of the scene's instances.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guide: bool,
     /// In order, and never overlapping.
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +81,9 @@ pub struct Layer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
+    /// What the user calls it. Only frame groups can be given one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub start: Tick,
     pub len: Tick,
     pub kind: Kind,
@@ -215,7 +221,7 @@ impl Drawing {
 
 impl Item {
     pub fn new(start: Tick, len: Tick, kind: Kind) -> Item {
-        Item { id: Id::new(), start, len, kind, link: None, tween: None, effects: Vec::new(), into: None }
+        Item { id: Id::new(), name: String::new(), start, len, kind, link: None, tween: None, effects: Vec::new(), into: None }
     }
     pub fn end(&self) -> Tick {
         self.start + self.len
@@ -311,7 +317,7 @@ impl Item {
 
 impl Layer {
     pub fn new(name: impl Into<String>) -> Layer {
-        Layer { id: Id::new(), name: name.into(), hidden: false, items: Vec::new(), effects: Vec::new() }
+        Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, items: Vec::new(), effects: Vec::new() }
     }
     pub fn item_at(&self, t: Tick) -> Option<&Item> {
         self.items.get(self.items.partition_point(|i| i.end() <= t)).filter(|i| i.contains(t))
@@ -322,7 +328,12 @@ impl Layer {
 }
 
 impl Timeline {
+    /// When it's over. Guide layers don't make it any longer.
     pub fn end(&self) -> Tick {
+        self.layers.iter().filter(|l| !l.guide).map(|l| l.end()).max().unwrap_or_default()
+    }
+    /// The end of the last thing on it, guide layers included.
+    pub fn last_end(&self) -> Tick {
         self.layers.iter().map(|l| l.end()).max().unwrap_or_default()
     }
     pub fn layer(&self, id: Id) -> Option<&Arc<Layer>> {

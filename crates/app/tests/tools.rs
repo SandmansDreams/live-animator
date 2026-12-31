@@ -264,6 +264,7 @@ fn zooming_and_panning_keep_the_place_under_the_pointer() {
     let dir = folder();
     let mut w = window(&dir, "dark");
     let here = on_stage(&w, 700.0, 400.0);
+    let near = on_stage(&w, 800.0, 400.0).x - here.x;
     w.input_mut().events.push(Event::PointerMoved(here));
     w.step();
     w.input_mut().events.push(Event::Zoom(4.0));
@@ -271,7 +272,7 @@ fn zooming_and_panning_keep_the_place_under_the_pointer() {
     let now = on_stage(&w, 700.0, 400.0);
     assert!(now.distance(here) < 1.5, "the place moved from {here:?} to {now:?}");
     let far = on_stage(&w, 800.0, 400.0);
-    assert!((far.x - now.x) > 150.0, "it didn't zoom in");
+    assert!((far.x - now.x) > near * 3.5, "it didn't zoom in");
     w.input_mut().events.push(Event::MouseWheel { source: MouseWheelSource::Trackpad, unit: MouseWheelUnit::Point, delta: vec2(-40.0, 30.0), phase: TouchPhase::Move, modifiers: Modifiers::NONE });
     w.run_steps(30);
     let moved = on_stage(&w, 700.0, 400.0) - now;
@@ -304,7 +305,7 @@ fn scenes_open_in_place_and_change_everywhere() {
     assert_eq!(pixel(&mut w, 1400.0, 540.0), [30, 90, 220]);
 
     double_click_stage(&mut w, 1400.0, 540.0);
-    find(&w, "Main timeline");
+    assert_eq!(w.get_all_by_label("Main timeline").count(), 2, "there's no way back at the top of the stage");
     assert!(w.state().which().is_some());
     assert_eq!(find(&w, "Stage"), stage, "the stage moved when the scene opened");
     // Inside, places are the scene's own, so this is where it was first drawn.
@@ -444,7 +445,8 @@ fn shift_drags_a_corner_and_shift_clicks_still_select() {
 fn the_frame_rate_can_be_typed() {
     let dir = folder();
     let mut w = window(&dir, "light");
-    plain(&mut w, Key::V);
+    // With a drawing tool in hand, so only the one above the timeline is there.
+    plain(&mut w, Key::B);
     let box_now = |w: &Window| {
         let b = w.get_all_by_role(eframe::egui::accesskit::Role::TextInput).find(|n| n.value().is_some_and(|v| v.parse::<engine::Rate>().is_ok())).unwrap();
         (b.rect().center(), b.value().unwrap())

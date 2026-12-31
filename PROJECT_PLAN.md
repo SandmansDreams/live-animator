@@ -1,6 +1,6 @@
 # Live Animator: project plan
 
-Agreed 30 December 2026. This plan covers the prototype in detail and everything after it in outline.
+Agreed 30 December 2026. This is part 1, which covers the prototype. It was finished on 31 December, apart from a few things that need a person or a device. [Part 2](PROJECT_PLAN_2.md) covers everything after it.
 
 Background research is in [docs/research/animation-app-technology.md](docs/research/animation-app-technology.md). Where the two disagree, this plan wins. Words like *cel*, *item* and *clip* are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -13,7 +13,7 @@ What sets it apart:
 - Video, audio and animation share one timeline.
 - Audio is treated properly, not attached to keyframes the way Flash does it.
 - It exports SWF, which still plays through Ruffle.
-- Later: live keyframing, physics, and more in section 7.
+- Later: live keyframing, bones, physics, and more in [part 2](PROJECT_PLAN_2.md).
 
 **What Flash got right, and we keep:** drawing where shapes merge and cut each other, symbols with their own timelines, frame-by-frame and tweens side by side, and being quick to pick up.
 
@@ -284,7 +284,7 @@ Not brought over yet, because we don't have them ourselves: gradients and pictur
 
 **Still to do for long films:** closing gaps, and memory. Each undo step keeps a copy of the whole layer it changed, about 0.4 MB with 1,800 clips on it, and exporting holds on to more with every clip it passes.
 
-**Decide here:** keep egui or replace it, and what version 1 needs.
+**Still to decide:** whether to keep egui, and what version 1 needs. Part 2 has a recommendation for both.
 
 ### If it gets too big
 
@@ -300,60 +300,7 @@ Cut in this order: post-processing effects, voice recording, inserting, the pain
 
 ## 7. After the prototype
 
-| Order | What |
-|---|---|
-| 1 | Freezing, the rest of `.fla` import (gradients, masks, color changes, blend modes, shadows and glows), shape tweens, pen tool, GIF and MOV |
-| 2 | Live keyframing: record an object's movement while the timeline plays. Lip sync |
-| 3 | A full bone system with inverse kinematics, described below |
-| 4 | Physics, saved as keyframes you can edit |
-| 5 | Infographic tools |
-| 6 | Scripting ("neo ActionScript") |
-| 7 | 3D models, and streaming Blender in as a layer |
-
-**The bone system.** Moho's is the one to match:
-
-- Drawing a chain of bones over a character, with each bone's parent and strength changeable
-- Attaching whole layers, single points or a soft area around each bone, and bending pictures as well as drawings
-- Inverse kinematics (IK): pull a hand or foot and the rest of the limb follows. It can be turned off per bone, to turn each one by hand
-- Targets that hold a hand or foot in place while the body moves, and pinning
-- Limits on how far a joint turns, so a knee can't bend backwards
-- Bones that stretch and squash, copy another bone's movement, or swing by themselves as the character moves
-- Smart bones: turning one bone plays a set of changes, to fix a bent elbow or turn a head
-- Several sets of bones for one character, such as front and side views, and saved poses
-
-**Not yet placed in that order:**
-
-- Pixel brushes, pixel animation and basic image editing
-- Importing brushes made for other programs: `.abr` (Photoshop), and others such as `.sut` (Clip Studio Paint), `.brushset` (Procreate) and `.kpp` (Krita). Most of these are pixel brushes, so those have to come first
-- Opening `.fla` files from before Flash 8: MX 2004, MX and Flash 5. The outside of the file is the same as Flash 8's, but what's inside is laid out differently in each version, and none of it is officially documented. We have eight small files from MX to test with, each with the finished SWF to compare against, and none from MX 2004 or Flash 5
-- Importing timelines from other video editors: `.xml` (Premiere Pro, DaVinci Resolve, Final Cut Pro), and others such as `.fcpxml`, `.edl` and `.otio`
-- Chroma key and a full post-processing system
-- Particles
-- Premade effect generators
-- Automatic line boil, so a held drawing keeps the slight wobble of one that's redrawn every few frames. Moho's is the one to match: it's part of the brush, a number sets how many frames pass between changes, and 0 makes lines boil only while the drawing moves. Moho needs a brush for it, and ours should work on plain lines too
-- A pivot point for transforms, which can be moved
-- A 2D camera that moves, zooms and turns, so scenes don't have to be moved around instead. It would also bring over the camera in `.fla` files
-- Changing the drawings on several frames at the same time
-- Turning shapes and textures into brushes
-- Finding everything that already has the same color and tying it to a locked swatch, like the one you've seen in Moho
-- Tracking an object in a video, and making something follow it
-- Painting over a few frames of a video and having the look carried across the rest, as EbSynth does. Check the license before using any of its code
-- Having more than one project open at a time
-- A visual overhaul
-- Drop shadow and inner shade effects
-- Line styles that people can customize
-- Community assets, effects, brushes and plugins
-- A better onion skin, with help for in-betweens. Ideas to take from Callipeg:
-  - Placing the onion skin pictures between two drawings, as a guide to draw over. One point on each sets where it goes, and two also set its size and angle
-  - Following an arc, and snapping the spacing to halves, thirds or quarters
-  - Moving a drawing in the onion skin without moving the real one, and choosing the onion skin's colors and strength
-- Showing whether playback is running in real time or falling behind
-- Icons for the tools and buttons, which only have names now, and for the app itself
-- Rearrangeable panels and appearance settings
-- A "collect everything" option for sharing projects
-- Matching the project's frame rate to a track's tempo (BPM), so every beat lands on a whole frame. At 24 fps a 175 BPM beat lasts 8.23 frames; at 23⅓ fps it lasts exactly 8
-
-We'll place these after M6, using what your friends ask for.
+[Part 2](PROJECT_PLAN_2.md) has the plan from here: every idea that used to be listed in this section, sorted into milestones M7 to M19. New ideas go there too.
 
 ## 8. Risks
 

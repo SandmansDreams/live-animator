@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText};
 use crate::dialogs::control;
 use crate::scenes::text_field;
 use engine::palette::color_of;
-use engine::settings::{self, BRUSH, ERASER, GAP, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
+use engine::settings::{self, BRUSH, ERASER, GAP, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SCENES, SMOOTH, SNAP_POINTS};
 use engine::{Change, Color, Command, Ease, Edge, Kind, Motion, Paint, Place, Rate, Swatch, Tick};
 use std::time::Duration;
 
@@ -25,12 +25,15 @@ impl App {
         egui::Panel::top("menus").show(ui, |ui| self.menus(ui));
         egui::Panel::bottom("timeline").resizable(true).default_size(250.0).size_range(130.0..=700.0).show(ui, |ui| self.timeline_ui(ui));
         egui::Panel::left("tools").resizable(false).exact_size(112.0).show(ui, |ui| self.tools(ui));
+        if self.is_on(SCENES) {
+            egui::Panel::left("scenes").resizable(true).default_size(150.0).size_range(120.0..=360.0).show(ui, |ui| self.scenes_panel(ui));
+        }
         egui::Panel::right("properties").resizable(true).default_size(264.0).size_range(250.0..=440.0).show(ui, |ui| {
             // Always within reach, however long the properties get.
             egui::Panel::bottom("library").resizable(true).default_size(165.0).size_range(60.0..=600.0).show(ui, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Library").strong());
-                egui::ScrollArea::vertical().id_salt("library list").auto_shrink(false).show(ui, |ui| self.library(ui));
+                ui.label(RichText::new("Media").strong());
+                egui::ScrollArea::vertical().id_salt("media list").auto_shrink(false).show(ui, |ui| self.library(ui));
             });
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.properties(ui));
         });
@@ -341,6 +344,18 @@ impl App {
         let before = self.settled_timeline().item(id).map(|(_, i)| (i.start, i.len));
         let Some((start0, len0)) = before else { return };
         egui::Grid::new("item").num_columns(2).show(ui, |ui| {
+            let named = match &item.kind {
+                Kind::Group(_) => Some(("Name", item.name.clone())),
+                Kind::Instance(i) => project.scene(i.scene).map(|s| ("Scene name", s.name.clone())),
+                _ => None,
+            };
+            if let Some((what, name)) = named {
+                let label = ui.label(what).id;
+                if let Some(name) = text_field(ui, ("item name", id), &name, 130.0, label) {
+                    self.rename(id, name);
+                }
+                ui.end_row();
+            }
             let name = ui.label("Starts on frame").id;
             let mut start = rate.frame_at(item.start) + 1;
             let r = ui.add(egui::DragValue::new(&mut start).range(1..=1_000_000).speed(0.1)).labelled_by(name);
@@ -470,28 +485,7 @@ impl App {
             self.settle(&r, || Command::SetStage(w, h));
             ui.end_row();
             let name = ui.label("Frame rate").id;
-            let mut rate = project.rate;
-            ui.horizontal(|ui| {
-                if let Some(typed) = text_field(ui, "typed rate", &rate.to_string(), 52.0, name) {
-                    match typed.parse() {
-                        Ok(r) => rate = r,
-                        Err(()) => self.say(format!("Type a frame rate from 1 to {}, such as 24 or 29.97.", Rate::FASTEST)),
-                    }
-                }
-                ui.label("fps");
-                egui::ComboBox::from_id_salt("rate").width(24.0).show_ui(ui, |ui| {
-                    for r in Rate::COMMON {
-                        ui.selectable_value(&mut rate, r, format!("{r} fps"));
-                    }
-                })
-                .response
-                .on_hover_text("Common frame rates");
-            });
-            if rate != project.rate {
-                self.stop();
-                self.run(&Command::SetRate(rate));
-                self.go_to(rate.nearest(self.playhead));
-            }
+            ui.horizontal(|ui| self.rate_control(ui, name));
             ui.end_row();
             let name = ui.label("Background").id;
             let mut color = project.background;
@@ -501,6 +495,28 @@ impl App {
             }
             ui.end_row();
         });
+    }
+
+    /// The project's frame rate, to type or pick from the common ones.
+    pub(crate) fn rate_control(&mut self, ui: &mut egui::Ui, name: egui::Id) {
+        let now = self.project().rate;
+        let mut rate = now;
+        if let Some(typed) = text_field(ui, "typed rate", &now.to_string(), 60.0, name) {
+            match typed.parse() {
+                Ok(r) => rate = r,
+                Err(()) => self.say(format!("Type a frame rate from 1 to {}, such as 24 or 29.97.", Rate::FASTEST)),
+            }
+        }
+        ui.label("fps");
+        let common = egui::ComboBox::from_id_salt("rate").width(24.0).show_ui(ui, |ui| {
+            for r in Rate::COMMON {
+                ui.selectable_value(&mut rate, r, format!("{r} fps"));
+            }
+        });
+        common.response.on_hover_text("Common frame rates");
+        if rate != now {
+            self.ask_rate(rate);
+        }
     }
 
     /// Shows a number's effect while it's being changed, then makes it one undo step.

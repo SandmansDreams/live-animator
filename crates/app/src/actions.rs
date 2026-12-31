@@ -6,7 +6,7 @@ use crate::menus::{can_start, tweened};
 use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
-use engine::settings::{BRUSH, ERASER, HOLD, ONION, Value};
+use engine::settings::{BRUSH, ERASER, HOLD, ONION, SCENES, Value};
 use engine::{Command, Id, Item, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,7 @@ pub enum Action {
     Paste,
     Delete,
     SelectAll,
+    Rename,
     MakeScene,
     OpenScene,
     LeaveScene,
@@ -36,6 +37,7 @@ pub enum Action {
     AddKey,
     DeleteKey,
     OnionSkin,
+    ScenesPanel,
     FitStage,
     Smaller,
     Bigger,
@@ -52,8 +54,10 @@ pub enum Action {
     BreakApart,
     Crossfade,
     NewLayer,
+    NewGuide,
     DeleteLayer,
     HideLayer,
+    GuideLayer,
     Play,
     Preview,
     Record,
@@ -117,6 +121,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::Paste, "Edit", "Paste", &[cmd(Key::V)], false),
     entry(Action::Delete, "Edit", "Delete", &[key(Key::Backspace), key(Key::Delete)], false),
     entry(Action::SelectAll, "Edit", "Select All", &[cmd(Key::A)], false),
+    entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
     entry(Action::Tool(Tool::Brush), "Tools", "Brush", &[key(Key::B)], true),
     entry(Action::Tool(Tool::Eraser), "Tools", "Eraser", &[key(Key::E)], false),
@@ -150,7 +155,9 @@ pub const ALL: &[Entry] = &[
     entry(Action::SplitTool, "Timeline", "Split Items", &[key(Key::C)], false),
     entry(Action::StretchTool, "Timeline", "Stretch", &[shift(Key::T)], false),
     entry(Action::NewLayer, "Timeline", "New Layer", &[cmd(Key::L)], true),
+    entry(Action::NewGuide, "Timeline", "New Guide Layer", &[cmd_shift(Key::L)], false),
     entry(Action::HideLayer, "Timeline", "Hide or Show Layer", &[key(Key::H)], false),
+    entry(Action::GuideLayer, "Timeline", "Turn into Guide Layer", &[], false),
     entry(Action::DeleteLayer, "Timeline", "Delete Layer", &[], false),
     entry(Action::Play, "Playback", "Play or Pause", &[key(Key::Space)], false),
     entry(Action::Preview, "Playback", "Quick Preview", &[cmd(Key::Enter)], false),
@@ -163,6 +170,7 @@ pub const ALL: &[Entry] = &[
     entry(Action::End, "Playback", "Go to End", &[key(Key::End)], false),
     entry(Action::FullScreen, "View", "Full Screen", &[key(Key::F)], false),
     entry(Action::OnionSkin, "View", "Onion Skin", &[shift(Key::O)], true),
+    entry(Action::ScenesPanel, "View", "Scenes Panel", &[shift(Key::F2)], false),
     entry(Action::FitStage, "View", "Fit Stage", &[cmd(Key::Num1)], false),
     entry(Action::ZoomIn, "View", "Zoom Timeline In", &[cmd(Key::Equals), cmd(Key::Plus)], true),
     entry(Action::ZoomOut, "View", "Zoom Timeline Out", &[cmd(Key::Minus)], false),
@@ -201,6 +209,16 @@ impl App {
             Action::Tween if self.picked_some() => return "Tween Selected Shapes".to_owned(),
             Action::Crossfade if self.crossfaded() => return "Remove Crossfade".to_owned(),
             Action::BreakApart if self.selected().any(|i| i.title().is_some()) => return "Break into Shapes".to_owned(),
+            Action::Rename => {
+                let what = match self.selected_name() {
+                    Some((item, _)) if item.instance().is_some() => "Rename Scene",
+                    Some(_) => "Rename Group",
+                    None => "Rename Layer",
+                };
+                return what.to_owned();
+            }
+            Action::GuideLayer if self.timeline().layer(self.layer).is_some_and(|l| l.guide) => return "Turn into Normal Layer".to_owned(),
+            Action::ScenesPanel => return if self.is_on(SCENES) { "Hide Scenes Panel" } else { "Show Scenes Panel" }.to_owned(),
             _ => None,
         };
         more.map_or_else(|| e.name.to_owned(), |m| format!("{} {m}", e.name))
@@ -230,6 +248,7 @@ impl App {
                 self.selected().any(|i| matches!(i.kind, Kind::Group(_)))
             }
             Action::DeleteLayer => timeline.layers.len() > 1,
+            Action::Rename => self.selected_name().is_some() || (self.selection.is_empty() && self.picked.is_none()),
             _ => true,
         }
     }
@@ -289,6 +308,7 @@ impl App {
                 }
             }
             Action::OnionSkin => self.set(ONION, Value::Toggle(!self.is_on(ONION))),
+            Action::ScenesPanel => self.set(SCENES, Value::Toggle(!self.is_on(SCENES))),
             Action::FitStage => self.fit_stage(),
             Action::Smaller | Action::Bigger => {
                 let key = if self.tool == Tool::Eraser { ERASER } else { BRUSH };
@@ -317,15 +337,16 @@ impl App {
             Action::MoveTool => self.edit = Edit::Move,
             Action::SplitTool => self.edit = Edit::Split,
             Action::StretchTool => self.edit = Edit::Stretch,
-            Action::NewLayer => {
-                self.run(&Command::AddLayer { above: Some(self.layer) });
-                // The new layer took the place of the one it went above.
-                let layers = &self.timeline().layers;
-                if let Some(n) = layers.iter().position(|l| l.id == self.layer)
-                    && let Some(new) = n.checked_sub(1).and_then(|n| layers.get(n))
-                {
-                    self.layer = new.id;
+            Action::NewLayer => self.new_layer(self.layer, false, false),
+            Action::NewGuide => self.new_layer(self.layer, false, true),
+            Action::GuideLayer => {
+                if let Some(guide) = self.timeline().layer(self.layer).map(|l| l.guide) {
+                    self.run(&Command::SetGuide { layer: self.layer, guide: !guide });
                 }
+            }
+            Action::Rename => {
+                let layer = || self.timeline().layer(self.layer).map(|l| (l.id, l.name.clone()));
+                self.renaming = self.selected_name().map(|(i, name)| (i.id, name.to_owned())).or_else(layer);
             }
             Action::DeleteLayer => self.run(&Command::DeleteLayer(self.layer)),
             Action::HideLayer => {
@@ -358,6 +379,27 @@ impl App {
                 }
             }
             Action::Tool(tool) => (self.tool, self.edit) = (tool, Edit::Move),
+        }
+    }
+
+    /// Adds a layer next to another one, and makes it the current one.
+    pub(crate) fn new_layer(&mut self, beside: Id, below: bool, guide: bool) {
+        let old: Vec<Id> = self.timeline().layers.iter().map(|l| l.id).collect();
+        self.run(&Command::AddLayer { beside: Some(beside), below, guide });
+        if let Some(new) = self.timeline().layers.iter().map(|l| l.id).find(|id| !old.contains(id)) {
+            self.layer = new;
+        }
+    }
+
+    /// The selected item and its name, if it's one that can be renamed. An instance goes by the
+    /// name of its scene.
+    pub(crate) fn selected_name(&self) -> Option<(&Item, &str)> {
+        let [one] = self.selection.as_slice() else { return None };
+        let item = self.timeline().item(*one)?.1;
+        match &item.kind {
+            Kind::Group(_) => Some((item, &item.name)),
+            Kind::Instance(i) => Some((item, &self.project().scene(i.scene)?.name)),
+            _ => None,
         }
     }
 

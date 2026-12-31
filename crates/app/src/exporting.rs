@@ -276,7 +276,7 @@ impl App {
         let which = self.which();
         let area = match which {
             None => Rect::new(0.0, 0.0, project.stage.0 as f32, project.stage.1 as f32),
-            Some(_) => covered(&project, which),
+            Some(_) => covered(&export::finished(&project, false), which),
         };
         let folder = &self.folders.previews;
         if let Err(why) = std::fs::create_dir_all(folder) {

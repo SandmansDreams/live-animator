@@ -66,6 +66,10 @@ _Avoid_: Track, channel
 A layer that is turned off, so it's neither seen nor heard.
 _Avoid_: Muted, disabled
 
+**Guide layer**:
+A layer that's only there to work from, such as a rough sketch or a reference video. It shows on the timeline it belongs to, but never in an export or in the instances of a scene.
+_Avoid_: Reference layer, template layer
+
 **Item**:
 Anything placed on a layer: a cel, a frame group, an instance, a clip or a title.
 _Avoid_: Block, element, object
@@ -97,7 +101,7 @@ The number of frames a cel stays on screen.
 _Avoid_: Exposure, duration, length
 
 **Frame group**:
-A run of cels on one layer that moves as one item. It holds only cels, and each copy is independent.
+A run of cels on one layer that moves as one item. It holds only cels, it can have a name, and each copy is independent.
 _Avoid_: Group, clip, nested clip
 
 **Keyframe**:

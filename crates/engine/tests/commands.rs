@@ -232,8 +232,8 @@ fn random_editing_never_breaks_the_timeline() {
             let instances = |ids: &[Id]| -> Vec<Item> { ids.iter().filter_map(|i| t.item(*i)).map(|(_, i)| i.clone()).collect() };
             let ticks = |r: &mut fastrand::Rng| if r.bool() { p.rate.frames(r.i64(-20..20)) } else { Tick(r.i64(-Tick::PER_SECOND..Tick::PER_SECOND)) };
             let edge = if r.bool() { Edge::Start } else { Edge::End };
-            let c = match r.u8(..36) {
-                0 => Command::AddLayer { above: Some(l) },
+            let c = match r.u8(..39) {
+                0 => Command::AddLayer { beside: Some(l), below: r.bool(), guide: r.bool() },
                 1 if r.bool() => Command::DeleteLayer(l),
                 2 => Command::MoveLayer { layer: l, to: r.usize(..5) },
                 3..=5 => Command::NewCel { layer: l, frame: r.i64(0..40), hold: r.i64(1..6), copy: r.bool() },
@@ -268,6 +268,9 @@ fn random_editing_never_breaks_the_timeline() {
                 32 => Command::Unlink(some),
                 33 => Command::BreakIntoFrames(vec![one]),
                 34 => Command::SetLevels { item: one, levels: vec![Level { at: ticks(&mut r), db: -6.0 }, Level { at: ticks(&mut r), db: 3.0 }] },
+                35 => Command::Retime { rate: Rate::COMMON[r.usize(..9)], clips: r.bool() },
+                36 => Command::SetGuide { layer: l, guide: r.bool() },
+                37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
             };
             let _ = e.run(&c);
@@ -310,4 +313,48 @@ fn uneven_rates_settle_on_normal_ones() {
     for (fps, want) in [(27.279, "30"), (29.6, "30"), (29.98, "29.97"), (30.004, "30"), (23.976, "23.976"), (24.3, "25"), (59.2, "60"), (48.0, "48"), (120.0, "120"), (119.2, "119.2")] {
         assert_eq!(usual(fps), want, "{fps}");
     }
+}
+
+#[test]
+fn keeping_the_frames_speeds_everything_up_and_comes_back_exactly() {
+    let mut e = editor();
+    new_cel(&mut e, 0, 3, 5);
+    let b = new_cel(&mut e, 0, 8, 2);
+    let c = new_cel(&mut e, 0, 10, 1);
+    e.run(&Command::Group(vec![b, c])).unwrap();
+    let before = (spans(e.project(), 0), e.project().main.clone());
+    // 23.976 doesn't divide evenly by 60, so any rounding would show.
+    for r in [Rate::whole(12).unwrap(), Rate::whole(60).unwrap(), Rate::COMMON[1], Rate::new(70, 3).unwrap(), rate()] {
+        e.run(&Command::Retime { rate: r, clips: false }).unwrap();
+        assert_eq!((spans(e.project(), 0), e.project().rate), (before.0.clone(), r));
+        check(e.project());
+    }
+    assert_eq!(e.project().main, before.1);
+}
+
+#[test]
+fn layers_can_go_above_or_below() {
+    let mut e = editor();
+    let first = layer(&e, 0);
+    e.run(&Command::AddLayer { beside: Some(first), below: true, guide: true }).unwrap();
+    e.run(&Command::AddLayer { beside: Some(first), below: false, guide: false }).unwrap();
+    let all: Vec<_> = e.project().main.layers.iter().map(|l| (l.name.as_str(), l.guide)).collect();
+    assert_eq!(all, [("Layer 2", false), ("Layer 1", false), ("Guide 1", true)]);
+}
+
+#[test]
+fn groups_keep_their_names() {
+    let mut e = editor();
+    let a = new_cel(&mut e, 0, 0, 4);
+    let b = new_cel(&mut e, 0, 4, 4);
+    assert!(e.run(&Command::RenameGroup { item: a, name: "Walk".into() }).is_err());
+    let g = e.run(&Command::Group(vec![a, b])).unwrap().items[0];
+    e.run(&Command::RenameGroup { item: g, name: " Walk ".into() }).unwrap();
+    e.run(&Command::Split { items: vec![g], at: rate().frames(2) }).unwrap();
+    assert!(e.project().main.layers[0].items.iter().all(|i| i.name == "Walk"));
+    let path = std::env::temp_dir().join(format!("names-{}.live", Id::new().0));
+    engine::file::save(e.project(), &path).unwrap();
+    let read = engine::file::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(read, **e.project());
 }

@@ -330,7 +330,11 @@ impl Effect {
 
     /// Everything it does takes `by` times as long.
     pub(crate) fn slow_down(&mut self, by: f64) {
-        self.times(|at| Tick((at.0 as f64 * by).round() as i64));
+        self.pace(by, |at| Tick((at.0 as f64 * by).round() as i64));
+    }
+    /// The same, with an exact way to work out each moment.
+    pub(crate) fn pace(&mut self, by: f64, scale: impl FnMut(Tick) -> Tick) {
+        self.times(scale);
         if self.what == What::Fade {
             for key in ["start", "end"] {
                 let over = self.get(key, Tick::ZERO);

@@ -181,8 +181,19 @@ pub fn evaluate_in(project: &Project, which: Option<Id>, t: Tick) -> Picture {
     // Pictures only change on whole frames, even while playing.
     let frame = project.rate.frame_at(t);
     if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: None };
+        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: None, guides: true };
         look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, which.is_none(), &mut picture);
+    }
+    picture
+}
+
+/// The same without its guide layers, as it looks wherever it's used.
+pub(crate) fn evaluate_finished(project: &Project, which: Option<Id>, t: Tick) -> Picture {
+    let mut picture = Picture::empty(project);
+    let frame = project.rate.frame_at(t);
+    if let Some(timeline) = project.timeline(which) {
+        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: None, guides: false };
+        look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, false, &mut picture);
     }
     picture
 }
@@ -192,7 +203,7 @@ pub fn evaluate_layer(project: &Project, which: Option<Id>, layer: Id, t: Tick) 
     let mut picture = Picture::empty(project);
     let frame = project.rate.frame_at(t);
     if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: Some(layer) };
+        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: Some(layer), guides: true };
         look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, false, &mut picture);
     }
     picture.drawings
@@ -233,13 +244,15 @@ struct Looking<'a> {
     depth: usize,
     /// Leaves out the other layers.
     only: Option<Id>,
+    /// Guide layers only show on the timeline that's being worked on, not in what's placed on it.
+    guides: bool,
 }
 
 impl Looking<'_> {
     fn timeline(&self, timeline: &Timeline, t: Tick, at: &Affine, background: bool, out: &mut Picture) {
         let count = out.groups.len();
         let at = out.enter(&timeline.effects, t, timeline.end(), at, background, self.seed);
-        for layer in timeline.layers.iter().rev().filter(|l| !l.hidden && self.only.is_none_or(|o| o == l.id)) {
+        for layer in timeline.layers.iter().rev().filter(|l| !l.hidden && (self.guides || !l.guide) && self.only.is_none_or(|o| o == l.id)) {
             let Some(showing) = layer.showing(t, self.project.rate.frame()) else { continue };
             let count = out.groups.len();
             let at = out.enter(&layer.effects, t, layer.end(), &at, false, self.seed);
@@ -297,7 +310,7 @@ impl Looking<'_> {
                 // Before its start, it holds still unless there's more of the scene to show.
                 let t = if t < Tick::ZERO { t.max(Tick::ZERO - i.takes(i.offset.max(Tick::ZERO))) } else { t };
                 let inner = i.scene_time(t, project.scene_len(i.scene), project.rate.frame());
-                let look = Looking { top: Some(top), depth: self.depth + 1, only: None, ..*self };
+                let look = Looking { top: Some(top), depth: self.depth + 1, only: None, guides: false, ..*self };
                 look.timeline(&scene.timeline, inner, &at.mul(&i.motion.matrix_at(t)), false, out);
             }
         }

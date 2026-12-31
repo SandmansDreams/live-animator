@@ -4,7 +4,7 @@
 //! is written. Scenes aren't kept apart: their drawings are placed where they end up.
 
 use crate::reel::Reel;
-use crate::{Progress, Stopped, failed, for_each_timeline, shown, unwritten, with_everything};
+use crate::{Progress, Stopped, failed, finished, for_each_timeline, shown, unwritten};
 use engine::palette::color_of;
 use engine::{Color, Drawing, Group, Id, Look, MediaKind, Picture, Placed, Project, Shape, Still, Tick, What};
 use geom::{Affine, PathCmd, Rect, Vec2};
@@ -48,13 +48,7 @@ pub struct Limits {
 
 /// What to tell the user before making an SWF of the main timeline.
 pub fn limits(project: &Project, hidden: bool) -> Limits {
-    let whole;
-    let project = if hidden {
-        whole = with_everything(project);
-        &whole
-    } else {
-        project
-    };
+    let project = &finished(project, hidden);
     let mut l = Limits::default();
     if project.rate.fps() > FASTEST {
         l.stops = Some(format!("SWF can play up to {FASTEST} frames a second, and this project has {}.", project.rate));

@@ -160,7 +160,7 @@ fn inserting_keeps_everything_later_in_step() {
     t.place(&v, 0, 0.0, Onto::Overwrite);
     t.place(&v, 0, 2.0, Onto::Overwrite);
     let l = t.layer(1);
-    t.run(Command::AddLayer { above: Some(l) });
+    t.run(Command::AddLayer { beside: Some(l), below: false, guide: false });
     t.run(Command::MoveLayer { layer: t.layer(1), to: 2 });
     t.place(&music, 2, 0.0, Onto::Overwrite);
     // In the middle of the first: it splits, and its sound does too. The music stays.
@@ -174,7 +174,7 @@ fn a_picture_can_change_layer_without_its_sound() {
     let mut t = T::new();
     let v = media(MediaKind::Video, 2.0, 24, 1);
     let made = t.place(&v, 0, 0.0, Onto::Overwrite);
-    t.run(Command::AddLayer { above: None });
+    t.run(Command::AddLayer { beside: None, below: false, guide: false });
     t.run(Command::MoveItems { items: vec![made[0]], by: Tick::ZERO, layers: -1, insert: false });
     assert_eq!(t.spans(), [vec![(0.0, 2.0)], vec![], vec![(0.0, 2.0)]]);
     // It can't land on its own sound.
@@ -187,7 +187,7 @@ fn drawings_stay_on_frames_when_moved_with_clips() {
     let mut t = T::new();
     let sound = media(MediaKind::Audio, 1.0, 0, 1);
     let id = t.place(&sound, 0, 0.31, Onto::Overwrite)[0];
-    t.run(Command::AddLayer { above: None });
+    t.run(Command::AddLayer { beside: None, below: false, guide: false });
     let layer = t.layer(0);
     let cel = t.run(Command::NewCel { layer, frame: 5, hold: 3, copy: false })[0];
     t.run(Command::Link(vec![id, cel]));
@@ -363,4 +363,66 @@ fn sounds_in_a_slower_scene_play_slower() {
     assert!(all.iter().all(|h| h.speed == 1.0));
     assert!(near(all[0].start, 3.0) && near(all[0].from, 1.0) && near(all[0].end, 6.0));
     assert!(near(all[1].start, 6.0) && near(all[1].from, 0.0) && near(all[1].end, 10.0), "{all:?}");
+}
+
+#[test]
+fn keeping_the_frames_leaves_clips_alone_unless_asked() {
+    let mut t = T::new();
+    let v = media(MediaKind::Video, 2.0, 24, 1);
+    let made = t.place(&v, 0, 1.0, Onto::Overwrite);
+    t.run(Command::SetLevels { item: made[1], levels: vec![Level { at: s(0.0), db: 0.0 }, Level { at: s(2.0), db: -12.0 }] });
+    let before = t.spans();
+    let rate = Rate::whole(48).unwrap();
+    t.run(Command::Retime { rate, clips: false });
+    assert_eq!((t.spans(), t.item(made[0]).clip().unwrap().speed), (before, 1.0));
+    t.0.undo();
+    t.run(Command::Retime { rate, clips: true });
+    assert_eq!(t.spans(), [[(0.5, 1.5)], [(0.5, 1.5)]]);
+    let sound = t.item(made[1]);
+    assert_eq!((sound.clip().unwrap().speed, sound.sound().unwrap().levels[1].at), (2.0, s(1.0)));
+    // The same frame still shows the same picture.
+    assert!((t.shown(30).unwrap() - 0.25).abs() < 0.01);
+    // Too fast for a clip is refused, not done halfway.
+    let slow = Rate::whole(1).unwrap();
+    t.run(Command::Retime { rate: slow, clips: false });
+    assert!(t.0.run(&Command::Retime { rate: Rate::whole(240).unwrap(), clips: true }).is_err());
+}
+
+#[test]
+fn drawings_that_move_onto_a_clip_never_cut_it() {
+    let mut t = T::new();
+    let v = media(MediaKind::Video, 4.0, 24, 0);
+    let clip = t.place(&v, 0, 0.0, Onto::Overwrite)[0];
+    let layer = t.layer(0);
+    t.run(Command::NewCel { layer, frame: 96, hold: 24, copy: false });
+    // At twice the speed the drawing is due in the middle of the video.
+    t.run(Command::Retime { rate: Rate::whole(48).unwrap(), clips: false });
+    assert_eq!(t.spans(), [[(2.0, 2.5)], [(0.0, 4.0)]]);
+    assert_eq!(t.item(clip).len, s(4.0));
+    let names: Vec<_> = t.0.project().main.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Layer 1", "Layer 1 clips"]);
+}
+
+#[test]
+fn a_scene_of_clips_keeps_its_length_with_them() {
+    let mut t = T::new();
+    let id = t.place(&media(MediaKind::Audio, 3.0, 0, 1), 0, 1.0, Onto::Overwrite)[0];
+    t.run(Command::MakeScene(vec![id]));
+    t.run(Command::Retime { rate: Rate::whole(12).unwrap(), clips: false });
+    assert_eq!(t.spans(), [[(1.0, 4.0)]]);
+    assert_eq!(t.0.project().scene_len(t.0.project().scenes[0].id), s(3.0));
+}
+
+#[test]
+fn guide_sounds_are_only_heard_on_their_own_timeline() {
+    let mut t = T::new();
+    let id = t.place(&media(MediaKind::Audio, 3.0, 0, 1), 0, 0.0, Onto::Overwrite)[0];
+    t.run(Command::SetGuide { layer: t.layer(0), guide: true });
+    assert_eq!(heard(t.0.project(), None, Tick::ZERO, s(1.0)).sounds.len(), 1);
+    let layer = t.layer(0);
+    t.run(Command::AddLayer { beside: Some(layer), below: false, guide: false });
+    let layer = t.layer(0);
+    let cel = t.run(Command::NewCel { layer, frame: 0, hold: 72, copy: false })[0];
+    t.run(Command::MakeScene(vec![cel, id]));
+    assert_eq!(heard(t.0.project(), None, Tick::ZERO, s(1.0)).sounds.len(), 0);
 }

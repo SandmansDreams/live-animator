@@ -31,12 +31,13 @@ fn main() {
     tune::save(&sounds);
     // One can be made by itself, which doesn't need the files.
     let only = args.next().map(|n| n.to_string_lossy().into_owned());
-    let all: [(&str, &dyn Fn() -> Project); 5] = [
+    let all: [(&str, &dyn Fn() -> Project); 6] = [
         ("M1 Timeline", &timeline),
         ("M2 Drawing", &drawing),
         ("M3 Video and audio", &|| video(&from)),
         ("M4 Effects and titles", &|| effects(&from)),
         ("M5 The Moon Slipped", &|| moon::film(&sounds)),
+        ("M6 Guides and names", &guides),
     ];
     for (name, make) in all.into_iter().filter(|(name, _)| only.as_ref().is_none_or(|o| name.starts_with(o))) {
         let project = make();
@@ -99,7 +100,7 @@ impl Making {
     }
     /// A new layer on top of the others.
     fn layer(&mut self, name: &str) -> Id {
-        self.run(Command::AddLayer { above: None });
+        self.run(Command::AddLayer { beside: None, below: false, guide: false });
         let layer = self.first();
         self.run(Command::RenameLayer { layer, name: name.into() });
         layer
@@ -355,6 +356,27 @@ fn drawing() -> Project {
     let (scale, frames) = (0.47, (LEN - 1) as f32);
     let far = STEP / (WALK as f32 / 2.0) * scale * frames;
     m.tween(goose, &[(0, (-1230.0, 155.0), scale, 0.0, Ease::Even), (LEN - 1, (far - 1230.0, 155.0), scale, 0.0, Ease::Even)]);
+    m.done()
+}
+
+/// The goose again, with a guide to work from and a group with a name.
+fn guides() -> Project {
+    let mut m = Making(Editor::new(drawing()));
+    let main = m.0.project().main.clone();
+    let (ball, len) = (main.layers.iter().find(|l| l.name.starts_with("Ball")).unwrap(), rate().frame_at(main.end()));
+    let group = m.run(Command::Group(ball.items.iter().map(|i| i.id).collect()))[0];
+    m.run(Command::RenameGroup { item: group, name: "Bounce".into() });
+    m.run(Command::RenameLayer { layer: ball.id, name: "Ball (a named group)".into() });
+
+    m.run(Command::AddLayer { beside: None, below: false, guide: true });
+    let guide = m.first();
+    m.run(Command::RenameLayer { layer: guide, name: "Notes".into() });
+    let blue = color(0x2F_6FDE);
+    let mut notes = vec![Shape::line(Path::line(v(0.0, 900.0), v(1920.0, 900.0)), blue, 4.0), Shape::line(Path::line(v(0.0, 575.0), v(1920.0, 575.0)), blue, 4.0)];
+    notes.extend(letters("Guide layer: you see this, an export doesn't", 44.0, v(960.0, 80.0), blue));
+    notes.extend(letters("feet stay on this line", 30.0, v(300.0, 930.0), blue));
+    // Two seconds longer than the film, which still ends when the art does.
+    m.cel(guide, 0, len + 48, notes);
     m.done()
 }
 

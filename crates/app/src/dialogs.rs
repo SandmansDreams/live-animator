@@ -7,7 +7,7 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use engine::recovery::Found;
 use engine::settings::{self, Control, Setting, Value};
-use engine::{Command, Project, Rate};
+use engine::{Command, Project, Rate, Tick};
 use std::sync::Arc;
 
 /// What was about to happen when unsaved work got in the way.
@@ -34,6 +34,9 @@ pub enum Dialog {
     Converted { name: String, notes: Vec<String> },
     /// A video that was just placed has another frame rate than the project.
     Rates { name: String, rate: Rate },
+    /// What a new frame rate does to everything that's already there: keep its frames instead of
+    /// its timing, and whether clips change speed with them.
+    NewRate { rate: Rate, frames: bool, clips: bool },
 }
 
 impl App {
@@ -88,6 +91,15 @@ impl App {
                     (true, _) => self.kept_rates.push((ours, rate)),
                     _ if r.should_close() => self.kept_rates.push((ours, rate)),
                     _ => self.dialog = Some(Dialog::Rates { name, rate }),
+                }
+            }
+            Dialog::NewRate { rate, mut frames, mut clips } => {
+                let r = egui::Modal::new(id).show(ctx, |ui| self.new_rate_ui(ui, rate, &mut frames, &mut clips));
+                match r.inner {
+                    (true, _) => self.set_rate(rate, frames, clips),
+                    (_, true) => {}
+                    _ if r.should_close() => {}
+                    _ => self.dialog = Some(Dialog::NewRate { rate, frames, clips }),
                 }
             }
             Dialog::Unsaved(then) => {
@@ -195,6 +207,51 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Changes the frame rate, after asking what that should do to everything already there.
+    pub fn ask_rate(&mut self, rate: Rate) {
+        self.stop();
+        if self.project().items().next().is_none() {
+            return self.set_rate(rate, false, false);
+        }
+        self.dialog = Some(Dialog::NewRate { rate, frames: false, clips: false });
+    }
+
+    /// Returns whether to change it, and whether to forget about it.
+    fn new_rate_ui(&self, ui: &mut egui::Ui, rate: Rate, frames: &mut bool, clips: &mut bool) -> (bool, bool) {
+        let ours = self.project().rate;
+        ui.set_width(430.0);
+        ui.heading(format!("Change from {ours} to {rate} fps?"));
+        ui.add_space(6.0);
+        ui.radio_value(frames, false, "Keep the timing");
+        ui.indent("timing", |ui| ui.label(RichText::new("Everything stays at the same moment. Drawings move to the closest new frame.").weak()));
+        ui.add_space(4.0);
+        ui.radio_value(frames, true, "Keep the frames");
+        let speed = (rate.fps() / ours.fps() * 1000.0).round() / 10.0;
+        ui.indent("frames", |ui| {
+            ui.label(RichText::new(format!("Every drawing and keyframe stays on the same frame, so the animation plays at {speed} % speed.")).weak());
+            if self.project().items().any(|i| i.clip().is_some()) {
+                let help = "Otherwise they stay where they are, at the speed they have now. Sounds keep their pitch either way.";
+                ui.add_enabled(*frames, egui::Checkbox::new(clips, "Change the speed of video and audio too")).on_hover_text(help);
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| (ui.button("Change Frame Rate").clicked(), ui.button("Cancel").clicked())).inner
+    }
+
+    fn set_rate(&mut self, rate: Rate, frames: bool, clips: bool) {
+        let old = self.project().rate;
+        self.run(&if frames { Command::Retime { rate, clips } } else { Command::SetRate(rate) });
+        if self.project().rate != rate {
+            return;
+        }
+        // The playhead stays on its frame or at its moment too, and so do the ones outside.
+        let moved = |t: Tick| if frames { rate.frames(old.frame_at(t)) } else { rate.frames(rate.nearest(t)) };
+        for i in &mut self.inside {
+            i.outer_playhead = moved(i.outer_playhead);
+        }
+        self.go_to(rate.frame_at(moved(self.playhead)));
     }
 
     /// Built entirely from the engine's list of settings. Returns whether to close.

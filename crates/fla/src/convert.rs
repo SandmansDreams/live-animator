@@ -276,8 +276,9 @@ impl Maker<'_> {
                 LayerKind::Normal | LayerKind::Guide | LayerKind::Armature => {}
             }
             let guide = l.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide);
-            // Guides and masks never show in the finished film.
-            let hidden = !l.visible || tl.hidden_by_folder(n) || matches!(l.kind, LayerKind::Mask | LayerKind::Guide);
+            // Masks never show in the finished film, and neither do guides.
+            let hidden = !l.visible || tl.hidden_by_folder(n) || l.kind == LayerKind::Mask;
+            let is_guide = l.kind == LayerKind::Guide;
             let mut effects = Vec::new();
             let solid = tl.layer_opacity(n) * l.effects.color.transform().opacity();
             if solid < 0.996 {
@@ -288,21 +289,22 @@ impl Maker<'_> {
             }
             for (k, mut layer) in self.layer(l, guide).into_iter().enumerate() {
                 layer.name = if k == 0 { l.name.clone() } else { format!("{} ({})", l.name, k + 1) };
-                (layer.hidden, layer.effects) = (hidden, effects.clone());
+                (layer.hidden, layer.guide, layer.effects) = (hidden, is_guide, effects.clone());
                 layers.push(layer);
             }
             for items in self.heard(l, frames) {
-                layers.push(Layer { hidden: !l.visible, items, ..Layer::new(format!("{} sound", l.name)) });
+                layers.push(Layer { hidden: !l.visible, guide: is_guide, items, ..Layer::new(format!("{} sound", l.name)) });
             }
         }
         // Empty frames at the end count too: a scene that loops has to wait for them.
         let end = self.rate.frames(frames);
-        if layers.iter().all(|l| l.end() < end) {
-            if layers.is_empty() {
+        if layers.iter().all(|l| l.guide || l.end() < end) {
+            let n = layers.iter().position(|l| !l.guide).unwrap_or_else(|| {
                 layers.push(Layer::new("Layer 1"));
-            }
-            let from = self.rate.round_up(layers[0].end());
-            layers[0].items.push(Item::new(from, end - from, Kind::Cel(Arc::new(Drawing::new(Vec::new())))));
+                layers.len() - 1
+            });
+            let from = self.rate.round_up(layers[n].end());
+            layers[n].items.push(Item::new(from, end - from, Kind::Cel(Arc::new(Drawing::new(Vec::new())))));
         }
         Timeline { layers: layers.into_iter().map(Arc::new).collect(), ..Timeline::default() }
     }

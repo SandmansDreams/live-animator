@@ -44,6 +44,15 @@ fn ours(p: &Project, frame: i64) -> Vec<Rect> {
     }
     all
 }
+/// Without the guide layers, which AniCraft's list leaves out as well.
+fn finished(p: &Project) -> Project {
+    let mut p = p.clone();
+    for l in &mut std::sync::Arc::make_mut(&mut p.main).layers {
+        let l = std::sync::Arc::make_mut(l);
+        l.hidden |= l.guide;
+    }
+    p
+}
 fn near(a: &Rect, b: &Rect) -> bool {
     a.min.distance(b.min) < 0.6 && a.max.distance(b.max) < 0.6
 }
@@ -52,6 +61,7 @@ fn near(a: &Rect, b: &Rect) -> bool {
 fn everything_is_where_it_was_on_every_frame() {
     for name in ["bitmaps", "colour", "filters", "gradients", "guides", "masks", "primitives", "scenes", "shapes", "sounds", "symbols", "tweens", "unknowns", "video"] {
         let (p, _, _dir) = open(name);
+        let p = finished(&p);
         let doc = original(name);
         let frames = doc.frame_count();
         assert_eq!(p.rate.count(p.main.end()), i64::from(frames), "{name} has another length");
@@ -66,8 +76,17 @@ fn everything_is_where_it_was_on_every_frame() {
 }
 
 #[test]
+fn guide_layers_stay_guides() {
+    let (p, _, _dir) = open("guides");
+    let guides = p.main.layers.iter().filter(|l| l.guide).count();
+    assert!(guides > 0 && p.main.layers.iter().all(|l| !l.guide || !l.hidden));
+    assert!(evaluate(&p, engine::Tick::ZERO).drawings.len() > evaluate(&finished(&p), engine::Tick::ZERO).drawings.len());
+}
+
+#[test]
 fn a_file_from_flash_8_opens() {
     let (p, notes, _dir) = open("flash8-tester.fla");
+    let p = finished(&p);
     let doc = original("flash8-tester.fla");
     assert_eq!((p.stage, p.rate.fps(), p.main.layers.len()), ((550, 400), 12.0, 7));
     let whole = |all: Vec<Rect>| all.iter().fold(Rect::EMPTY, |a, b| a.union(b));

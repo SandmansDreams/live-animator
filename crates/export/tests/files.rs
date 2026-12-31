@@ -40,7 +40,7 @@ impl Set {
     }
     /// A rectangle on a new layer of its own.
     fn block(&mut self, area: [f32; 4], color: Color, from: i64, frames: i64) -> (Id, Id) {
-        self.run(Command::AddLayer { above: None });
+        self.run(Command::AddLayer { beside: None, below: false, guide: false });
         let layer = self.editor.project().main.layers[0].id;
         let [x, y, w, h] = area;
         let shape = Shape::fill(geom::Path::rect(x, y, w, h), Paint::Color(color));
@@ -363,4 +363,32 @@ fn lines_and_fills_in_an_swf_all_keep_their_styles() {
         }
     }
     assert_eq!(seen, [1, 2, 3, 4]);
+}
+
+#[test]
+fn guide_layers_are_never_exported() {
+    let mut s = Set::new();
+    s.video(0);
+    s.block([400.0, 100.0, 100.0, 100.0], BLUE, 0, 30);
+    let (red, _) = s.block([100.0, 100.0, 200.0, 100.0], RED, 0, 200);
+    for l in s.editor.project().main.layers.clone().iter().filter(|l| l.id == red || l.items.iter().any(|i| i.clip().is_some())) {
+        s.run(Command::SetGuide { layer: l.id, guide: true });
+    }
+    assert!(evaluate(s.editor.project(), Tick::ZERO).drawings.len() == 3, "guides don't show on the stage");
+    // Not even when hidden layers are asked for.
+    for hidden in [false, true] {
+        s.run(Command::HideLayer { layer: red, hidden });
+        let job = s.job(MP4, "a.mp4", hidden);
+        export::run(&job, &Progress::default()).unwrap();
+        let source = media::open(&job.to).unwrap();
+        let (p, size) = frame(&source, 10);
+        assert!(near(at(&p, size, 450, 150), BLUE, 10) && near(at(&p, size, 200, 150), Color::WHITE, 5));
+        assert!(source.info().audio_streams.is_empty());
+        // It stops with the last thing that isn't a guide.
+        let long = media::describe(&job.to, &source).unwrap().len.seconds();
+        assert!((long - 1.0).abs() < 0.05, "it lasts {long} s");
+    }
+    let swf = s.make(What::Swf { video: true }, "a.swf");
+    let data = std::fs::read(swf).unwrap();
+    assert_eq!(swf::decompress_swf(&data[..]).unwrap().header.num_frames(), 30);
 }
