@@ -82,6 +82,7 @@ pub fn of(action: Action) -> &'static str {
 pub fn tool_icon(tool: Tool) -> &'static str {
     match tool {
         Tool::Select => p::CURSOR,
+        Tool::Points => p::BEZIER_CURVE,
         Tool::Brush => p::PAINT_BRUSH,
         Tool::Eraser => p::ERASER,
         Tool::Line => p::LINE_SEGMENT,

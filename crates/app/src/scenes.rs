@@ -147,7 +147,7 @@ impl App {
         let mut to = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(icons::HOUSE).color(c.faint_text));
-            if self.inside.is_empty() {
+            if self.inside.is_empty() && self.opened().is_empty() {
                 ui.label(strong("Main timeline"));
             } else if ui.button("Main timeline").clicked() {
                 to = Some(0);
@@ -155,10 +155,21 @@ impl App {
             for (n, i) in self.inside.iter().enumerate() {
                 ui.label(RichText::new(icons::CARET_RIGHT).color(c.faint_text));
                 let name = self.project().scene(i.scene).map_or_else(String::new, |s| s.name.clone());
-                if n + 1 == self.inside.len() {
+                if n + 1 == self.inside.len() && self.opened().is_empty() {
                     ui.label(strong(name));
                 } else if ui.button(name).clicked() {
                     to = Some(n + 1);
+                }
+            }
+            let groups = self.opened().len();
+            for n in 1..=groups {
+                ui.label(RichText::new(icons::CARET_RIGHT).color(c.faint_text));
+                if n == groups {
+                    ui.label(strong("Group"));
+                } else if ui.button("Group").clicked() {
+                    while self.opened().len() > n {
+                        self.leave_group();
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -177,6 +188,7 @@ impl App {
             });
         });
         if let Some(depth) = to {
+            while self.leave_group() {}
             self.leave_to(depth);
         }
     }

@@ -100,11 +100,12 @@ Every milestone has its own pass mark, and all of these too:
 - [ ] Drop shadow, inner shade, colored glow and bevel
 - [ ] A pivot point you can drag, used for turning, scaling and tweens
 - [ ] Finding everything that shares a color and tying it to a locked swatch
-- [ ] Grouping on the stage: select shapes and group them, and they move as one and never merge with or cut what they're placed on. Groups can hold other groups, and double-clicking one edits what's inside. Scenes, titles and pictures can be grouped with them
-- [ ] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
+- [x] Grouping on the stage: select shapes and group them, and they move as one and never merge with or cut what they're placed on. Groups can hold other groups, and double-clicking one edits what's inside
+- [ ] Scenes, titles and pictures in the same group as shapes
+- [x] Grouping points: select points on fills and lines and group them, and dragging one moves them all. Selecting, grouping and taking a group apart work the same way as they do for shapes
 - [ ] `.fla` import brings over all of the above
 
-**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import takes Flash's groups apart today.
+**How:** shapes gain two more kinds of paint, and layers gain a mask setting. SWF has gradients, masks, blend modes and most of these effects of its own, so they shouldn't need baking. Groups go here because they also change how drawings are stored, and because `.fla` import used to take Flash's groups apart. A drawing is still one flat list of shapes: each one says which groups it's in, and only shapes in the same ones merge. Scenes, titles and pictures sit on layers of their own, so grouping them with shapes needs something else.
 
 **Watch out for:** shapes with the same paint merge. Two gradients should only merge if they're the same gradient in the same place.
 

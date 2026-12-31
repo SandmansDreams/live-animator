@@ -7,7 +7,7 @@ use crate::dialogs::{Dialog, Then};
 use crate::timeline::Edit;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use engine::settings::{BRUSH, ERASER, HOLD, LINE, ONION, SCENES, Value};
-use engine::{Change, Command, Id, Item, Kind, Layer};
+use engine::{Change, Command, Id, Item, Layer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -128,9 +128,12 @@ pub const ALL: &[Entry] = &[
     entry(Action::Delete, "Edit", "Delete", &[key(Key::Backspace), key(Key::Delete)], false),
     entry(Action::RemoveItems, "Edit", "Remove from Timeline", &[shift(Key::Backspace)], false),
     entry(Action::SelectAll, "Edit", "Select All", &[cmd(Key::A)], false),
-    entry(Action::LinesToFills, "Edit", "Convert Lines to Fills", &[], true),
+    entry(Action::Group, "Edit", "Group", &[cmd(Key::G)], true),
+    entry(Action::Ungroup, "Edit", "Ungroup", &[cmd_shift(Key::G)], false),
+    entry(Action::LinesToFills, "Edit", "Convert Lines to Fills", &[], false),
     entry(Action::Rename, "Edit", "Rename", &[key(Key::F2)], true),
     entry(Action::Tool(Tool::Select), "Tools", "Select", &[key(Key::V)], false),
+    entry(Action::Tool(Tool::Points), "Tools", "Points", &[key(Key::Q)], false),
     entry(Action::Tool(Tool::Brush), "Tools", "Brush", &[key(Key::B)], true),
     entry(Action::Tool(Tool::Eraser), "Tools", "Eraser", &[key(Key::E)], false),
     entry(Action::Tool(Tool::Line), "Tools", "Line", &[shift(Key::L)], false),
@@ -157,8 +160,6 @@ pub const ALL: &[Entry] = &[
     entry(Action::Extend, "Timeline", "Extend by One Frame", &[key(Key::L), key(Key::F5)], true),
     entry(Action::ExtendTo, "Timeline", "Extend to Playhead", &[shift(Key::N)], false),
     entry(Action::RemoveFrame, "Timeline", "Remove Frame", &[key(Key::J), shift(Key::F5)], false),
-    entry(Action::Group, "Timeline", "Group", &[cmd(Key::G)], true),
-    entry(Action::Ungroup, "Timeline", "Ungroup", &[cmd_shift(Key::G)], false),
     entry(Action::SplitHere, "Timeline", "Split at Playhead", &[key(Key::S)], true),
     entry(Action::BreakApart, "Timeline", "Break into Frames", &[cmd(Key::B)], false),
     entry(Action::Crossfade, "Timeline", "Add Crossfade", &[cmd(Key::T)], false),
@@ -220,6 +221,8 @@ impl App {
         let more = match e.action {
             Action::Undo => self.editor.can_undo(),
             Action::Redo => self.editor.can_redo(),
+            Action::Group if self.points.is_some() => return "Group Points".to_owned(),
+            Action::Ungroup if self.points.is_some() => return "Ungroup Points".to_owned(),
             Action::Tween if self.picked_some() => return "Tween Selected Shapes".to_owned(),
             Action::Crossfade if self.crossfaded() => return "Remove Crossfade".to_owned(),
             Action::BreakApart if self.selected().any(|i| i.title().is_some()) => return "Break into Shapes".to_owned(),
@@ -257,10 +260,8 @@ impl App {
             Action::EditShapes => self.selected_mover().is_some_and(|id| timeline.item(id).is_some_and(|(_, i)| i.tween.is_some())),
             Action::AddKey => self.key_item().is_some(),
             Action::DeleteKey => self.selected_mover().is_some(),
-            Action::Group => self.selection.len() > 1,
-            Action::Ungroup => {
-                self.selected().any(|i| matches!(i.kind, Kind::Group(_)))
-            }
+            Action::Group => self.can_group(),
+            Action::Ungroup => self.can_ungroup(),
             Action::DeleteLayer => timeline.layers.len() > 1,
             Action::Rename => self.to_rename().is_some(),
             _ => true,
@@ -349,8 +350,7 @@ impl App {
             Action::Extend => self.extend(),
             Action::ExtendTo => self.extend_to_playhead(),
             Action::RemoveFrame => self.remove_frame(),
-            Action::Group => self.run(&Command::Group(self.selection.clone())),
-            Action::Ungroup => self.run(&Command::Ungroup(self.selection.clone())),
+            Action::Group | Action::Ungroup => self.group(action),
             Action::SplitHere => self.split_here(),
             Action::Link => self.run(&Command::Link(self.selection.clone())),
             Action::Unlink => self.run(&Command::Unlink(self.selection.clone())),
@@ -407,7 +407,12 @@ impl App {
                     self.dialog = Some(Dialog::Problem(format!("The log is at {}, but its folder couldn't be opened. {why}", self.folders.log.display())));
                 }
             }
-            Action::Tool(tool) => (self.tool, self.edit) = (tool, Edit::Move),
+            Action::Tool(tool) => {
+                (self.tool, self.edit) = (tool, Edit::Move);
+                if tool == Tool::Select {
+                    self.pick_whole_groups();
+                }
+            }
         }
     }
 
@@ -515,9 +520,12 @@ impl App {
             self.selection = self.timeline().layers.iter().flat_map(|l| l.items.iter().map(|i| i.id)).collect();
             return;
         }
+        if self.tool == Tool::Points {
+            return self.pick_every_point();
+        }
         self.tool = Tool::Select;
         if let Some(d) = self.drawing_on(self.layer).filter(|d| !d.is_empty() && !self.moves_whole(self.layer)) {
-            let all = (0..d.shapes().len()).collect();
+            let all = (0..d.shapes().len()).filter(|n| d.shapes()[*n].groups.starts_with(self.opened())).collect();
             self.pick(self.layer, d, all);
         } else {
             self.picked = None;

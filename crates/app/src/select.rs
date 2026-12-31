@@ -3,7 +3,7 @@
 use crate::app::App;
 use eframe::egui::{self, Pos2, Stroke, pos2, vec2};
 use engine::art::{self, Grab};
-use engine::{Change, Command, Drawing, Id, Kind, Place, Shape};
+use engine::{Change, Command, Drawing, Id, Kind, Place, Shape, groups};
 use geom::{Affine, Rect, Vec2};
 use std::sync::Arc;
 
@@ -29,10 +29,8 @@ impl Picked {
     /// The same shapes, taking where they've been moved to as where they are.
     pub fn put_down(mut self) -> Picked {
         if self.by != Affine::IDENTITY {
-            let mut all = art::without(self.from.shapes(), &self.shapes);
-            let first = all.len();
-            all.extend(self.moved());
-            self.shapes = (first..all.len()).collect();
+            let (all, shapes) = art::put_down(self.from.shapes(), &self.shapes, &self.moved().collect::<Vec<_>>());
+            self.shapes = shapes;
             self.from = Arc::new(Drawing::new(all));
             self.by = Affine::IDENTITY;
         }
@@ -318,7 +316,9 @@ impl App {
             let Some((n, item)) = timeline.item(p.item) else { continue };
             let Some(back) = p.at.inverse() else { continue };
             let (local, reach) = (back.apply(at), reach / p.at.mean_scale().max(1e-3));
-            let hit = art::hit(p.drawing.shapes(), local, reach);
+            let layer = timeline.layers[n].id;
+            let open = self.opened_on(layer);
+            let hit = groups::hit(p.drawing.shapes(), local, reach, open);
             if item.motion().is_some() && self.shaping != Some(item.id) {
                 let title = item.title().is_some_and(|t| t.bounds().contains(local));
                 if hit.is_some() || title || p.drawing.still().is_some_and(|s| s.within(local).is_some()) {
@@ -326,8 +326,11 @@ impl App {
                 }
                 continue;
             }
-            let (layer, drawing) = (timeline.layers[n].id, p.drawing.clone());
-            if let Some(grab) = art::grab(drawing.shapes(), local, reach) {
+            let drawing = p.drawing.clone();
+            // Only what's loose can be pulled at. A group that covers it is in the way.
+            if hit.is_none_or(|n| drawing.shapes()[n].groups == open)
+                && let Some(grab) = art::grab(drawing.shapes(), local, reach, open)
+            {
                 return Some(Under::Edge { layer, drawing, grab });
             }
             if let Some(shape) = hit {
@@ -347,7 +350,7 @@ impl App {
         let whole = self.moves_whole(self.layer);
         let within = geom::Path::rect(area.min.x, area.min.y, area.width(), area.height()).transformed(&self.drawing_from(self.layer));
         if let Some(d) = self.drawing_on(self.layer).filter(|_| !whole && self.timeline().layer(self.layer).is_some_and(|l| !l.hidden))
-            && let Some((shapes, inside)) = art::cut(d.shapes(), &within)
+            && let Some((shapes, inside)) = art::cut(d.shapes(), &within, self.opened())
             && !inside.is_empty()
         {
             return self.pick(self.layer, Arc::new(Drawing::new(shapes)), inside);
@@ -368,7 +371,7 @@ impl App {
             Under::Shape { layer, drawing, shape } => Some((layer, drawing, shape)),
             Under::Edge { layer, drawing, .. } => {
                 let local = self.drawing_from(layer).apply(at);
-                let shape = art::hit(drawing.shapes(), local, reach / self.drawing_lies(layer).mean_scale().max(1e-3))?;
+                let shape = groups::hit(drawing.shapes(), local, reach / self.drawing_lies(layer).mean_scale().max(1e-3), self.opened_on(layer))?;
                 Some((layer, drawing, shape))
             }
         }

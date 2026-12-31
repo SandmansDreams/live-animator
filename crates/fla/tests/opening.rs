@@ -249,3 +249,24 @@ fn tints_and_other_color_changes_look_as_they_did() {
     let tint = p.items().flat_map(|i| &i.effects).find(|e| e.what == engine::What::Tint && (e.get("amount", engine::Tick::ZERO) - 60.0).abs() < 0.1).expect("the 60 % tint");
     assert_eq!(["red", "green", "blue"].map(|k| tint.get(k, engine::Tick::ZERO).round()), [233.0, 196.0, 106.0]);
 }
+
+#[test]
+fn groups_stay_groups_and_loose_shapes_stay_loose() {
+    let dir = tempfile::tempdir().unwrap();
+    let square = |more: &str, x: i32| {
+        format!(r##"<DOMShape {more}><fills><FillStyle index="1"><SolidColor color="#CC0000"/></FillStyle></fills><edges><Edge fillStyle1="1" edges="!{x} 0|{a} 0!{a} 0|{a} 1000!{a} 1000|{x} 1000!{x} 1000|{x} 0"/></edges></DOMShape>"##, a = x + 1000)
+    };
+    let elements = [
+        square("", 0),
+        format!("<DOMGroup><members>{}<DOMGroup><members>{}</members></DOMGroup></members></DOMGroup>", square("", 2000), square("", 4000)),
+        square(r#"isDrawingObject="true""#, 6000),
+    ];
+    let xml = format!(r#"<DOMDocument xmlns="http://ns.adobe.com/xfl/2008/" width="400" height="100" frameRate="24" xflVersion="2.97"><timelines><DOMTimeline name="Scene 1"><layers><DOMLayer name="Art"><frames><DOMFrame index="0"><elements>{}</elements></DOMFrame></frames></DOMLayer></layers></DOMTimeline></timelines></DOMDocument>"#, elements.concat());
+    std::fs::write(dir.path().join("DOMDocument.xml"), xml).unwrap();
+    std::fs::write(dir.path().join("groups.xfl"), "PROXY-CS5").unwrap();
+    let opened = fla::open(&dir.path().join("groups.xfl"), &dir.path().join("media")).unwrap();
+    let drawing = opened.project.drawings().next().unwrap();
+    let s = drawing.shapes();
+    assert_eq!(s.iter().map(|s| s.groups.len()).collect::<Vec<_>>(), [0, 1, 2, 1], "{:?}", opened.notes);
+    assert!(s[1].groups[0] == s[2].groups[0] && s[3].groups[0] != s[1].groups[0]);
+}

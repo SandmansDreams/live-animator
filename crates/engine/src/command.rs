@@ -6,6 +6,7 @@
 use crate::arrange::{self, Around, open_gap, put, resize, set_rate, take};
 use crate::art::{self, Grab};
 use crate::corners::Curves;
+use crate::groups;
 use crate::clip::{Clip, Level, Media, MediaKind, Part, Sound, Still};
 use crate::effects::{Effect, KnobKind, Side, Target, Transition, TransitionKind, What, on_frame};
 use crate::palette::{self, Swatch};
@@ -104,14 +105,19 @@ pub enum Command {
     /// Adds to the drawing showing at `frame`, making a cel if there's none. The shapes merge
     /// with what's there and cover it.
     Draw { layer: Id, frame: i64, hold: i64, shapes: Vec<Shape> },
-    Erase { layer: Id, frame: i64, along: Path },
+    /// Here and below, `inside` is the shape group that's being worked in, as all the groups on the way to it.
+    Erase { layer: Id, frame: i64, along: Path, inside: Vec<Id> },
     /// The paint bucket. Crosses openings up to `gap` wide.
-    Fill { layer: Id, frame: i64, at: Vec2, paint: Paint, gap: f32 },
+    Fill { layer: Id, frame: i64, at: Vec2, paint: Paint, gap: f32, inside: Vec<Id> },
     /// Changes some shapes of a drawing. `from` can be an earlier version of it, so shapes
     /// moved twice leave alone what they were only passing over.
     ChangeShapes { layer: Id, frame: i64, from: Arc<Drawing>, shapes: Vec<usize>, change: Change },
-    /// Pulls on an edge or corner.
-    Reshape { layer: Id, frame: i64, grab: Grab, by: Vec2, curves: Curves },
+    /// Pulls on an edge or corner. A corner takes the points it's grouped with along.
+    Reshape { layer: Id, frame: i64, grab: Grab, by: Vec2, curves: Curves, inside: Vec<Id> },
+    /// Moves points of a drawing, and the ones they're grouped with.
+    MovePoints { layer: Id, frame: i64, points: Vec<Vec2>, by: Vec2, curves: Curves, inside: Vec<Id> },
+    /// Groups points so they move together, or takes them out of their groups.
+    TiePoints { layer: Id, frame: i64, points: Vec<Vec2>, tie: bool, inside: Vec<Id> },
     /// Turns items into a scene, and puts an instance of it in their place.
     MakeScene(Vec<Id>),
     /// The same for some of a drawing's shapes.
@@ -178,6 +184,10 @@ pub enum Change {
     Width(f32),
     /// Turns lines into fills of the same shape.
     Fill,
+    /// Groups them, inside this many of the groups they're in already.
+    Group(usize),
+    /// Takes apart the groups that are inside that many others.
+    Ungroup(usize),
     Delete,
 }
 
@@ -269,9 +279,14 @@ impl Command {
                 Change::Regrade { .. } => "Place Gradient",
                 Change::Width(_) => "Change Line Width",
                 Change::Fill => "Convert Lines to Fills",
+                Change::Group(_) => "Group",
+                Change::Ungroup(_) => "Ungroup",
                 Change::Delete => "Delete",
             },
             Command::Reshape { .. } => "Reshape",
+            Command::MovePoints { .. } => "Move Points",
+            Command::TiePoints { tie: true, .. } => "Group Points",
+            Command::TiePoints { .. } => "Ungroup Points",
             Command::MakeScene(_) | Command::MakeSceneOf { .. } => "Make Scene",
             Command::PlaceScene { .. } => "Place Scene",
             Command::RenameScene { .. } => "Rename Scene",
@@ -311,7 +326,7 @@ impl Command {
             items.push(cel_in_space(layer, rate, *frame, *hold, None)?);
         }
         let d = drawing_mut(layer, rate, *frame)?;
-        *d = Arc::new(d.with(d.shapes().iter().chain(shapes).cloned().collect()));
+        *d = Arc::new(d.with(art::lay(d.shapes(), shapes)));
         Ok(Done { project: p, items, frame: None, shapes: Vec::new(), layer: None })
     }
 
@@ -346,6 +361,8 @@ impl Command {
             | Command::Fill { layer, .. }
             | Command::ChangeShapes { layer, .. }
             | Command::Reshape { layer, .. }
+            | Command::MovePoints { layer, .. }
+            | Command::TiePoints { layer, .. }
             | Command::MakeSceneOf { layer, .. }
             | Command::TweenShapes { layer, .. }
             | Command::PlaceScene { layer, .. }
@@ -637,31 +654,38 @@ impl Command {
                 *d = Arc::new(d.with(all));
                 done.shapes = new;
             }
-            Command::Erase { layer, frame, along } => {
+            Command::Erase { layer, frame, along, inside } => {
                 let layer = layer_mut(t, *layer)?;
                 if !can_draw(layer, rate, *frame)? {
                     let d = drawing_mut(layer, rate, *frame)?;
-                    let left = art::erase(d.shapes(), along).ok_or(Refused("That couldn't be erased. Try a slightly different stroke."))?;
+                    let left = art::erase(d.shapes(), along, inside)?;
                     if left != d.shapes() {
                         *d = Arc::new(d.with(left));
                     }
                 }
             }
-            Command::Fill { layer, frame, at, paint, gap } => {
+            Command::Fill { layer, frame, at, paint, gap, inside } => {
                 let layer = layer_mut(t, *layer)?;
                 if can_draw(layer, rate, *frame)? {
                     return Err(EMPTY);
                 }
                 let d = drawing_mut(layer, rate, *frame)?;
-                *d = Arc::new(d.with(art::fill(d.shapes(), *at, paint, *gap)?));
+                *d = Arc::new(d.with(art::fill(d.shapes(), *at, paint, *gap, inside)?));
             }
             Command::ChangeShapes { layer, frame, from, shapes, change } => {
                 let layer = layer_mut(t, *layer)?;
                 can_draw(layer, rate, *frame)?;
                 let d = drawing_mut(layer, rate, *frame)?;
-                let rest = art::without(from.shapes(), shapes);
+                if let Change::Group(depth) | Change::Ungroup(depth) = change {
+                    let regroup = if matches!(change, Change::Group(_)) { groups::group } else { groups::ungroup };
+                    let (all, new) = regroup(from.shapes(), shapes, *depth)?;
+                    *d = Arc::new(d.with(all));
+                    done.shapes = new;
+                    return Ok(());
+                }
                 let picked = shapes.iter().filter_map(|n| from.shapes().get(*n)).cloned();
                 let new: Vec<Shape> = match change {
+                    Change::Group(_) | Change::Ungroup(_) => Vec::new(),
                     Change::Delete => Vec::new(),
                     Change::Move(by) if !by.is_finite() || by.determinant().abs() < 1e-6 => return Err(Refused("That would leave nothing to see.")),
                     Change::Move(by) => picked.map(|s| s.transformed(by)).collect(),
@@ -681,15 +705,27 @@ impl Command {
                     Change::Fill => picked.map(|s| s.as_fill()).collect::<Option<_>>().ok_or(Refused("Those lines are too tangled to turn into fills. Try fewer at once."))?,
                     Change::Width(w) => picked.map(|s| Shape { width: s.width.map(|_| w.max(0.1)), ..s }).collect(),
                 };
-                let (all, new) = art::add(&rest, &new);
+                let (all, new) = art::replace(from.shapes(), shapes, &new, matches!(change, Change::Move(_)));
                 *d = Arc::new(d.with(all));
                 done.shapes = new;
             }
-            Command::Reshape { layer, frame, grab, by, curves } => {
+            Command::Reshape { layer, frame, grab, by, curves, inside } => {
                 let layer = layer_mut(t, *layer)?;
                 can_draw(layer, rate, *frame)?;
                 let d = drawing_mut(layer, rate, *frame)?;
-                *d = Arc::new(d.with(art::reshape(d.shapes(), *grab, *by, *curves).ok_or(GONE)?));
+                *d = Arc::new(d.with(art::reshape(d.shapes(), *grab, *by, *curves, inside).ok_or(GONE)?));
+            }
+            Command::MovePoints { layer, frame, points, by, curves, inside } => {
+                let layer = layer_mut(t, *layer)?;
+                can_draw(layer, rate, *frame)?;
+                let d = drawing_mut(layer, rate, *frame)?;
+                *d = Arc::new(d.with(art::move_points(d.shapes(), points, *by, *curves, inside).ok_or(GONE)?));
+            }
+            Command::TiePoints { layer, frame, points, tie, inside } => {
+                let layer = layer_mut(t, *layer)?;
+                can_draw(layer, rate, *frame)?;
+                let d = drawing_mut(layer, rate, *frame)?;
+                *d = Arc::new(d.with(groups::tie(d.shapes(), points, *tie, inside)?));
             }
             Command::SetPlaces { places, frame } => {
                 for (id, place) in places {
@@ -1048,6 +1084,7 @@ fn lift(l: &mut Layer, rate: Rate, frame: i64, from: &Arc<Drawing>, shapes: &[us
         return Err(Refused("Select some artwork first."));
     }
     let rest = art::without(from.shapes(), shapes);
+    let picked = groups::out_of(&rest, picked);
     let t = rate.frames(frame.max(0));
     let item = l.item_at(t).ok_or(EMPTY)?;
     // The cel it came from, which can be one of a group.

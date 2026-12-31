@@ -257,6 +257,7 @@ impl App {
             self.picked = None;
             return false;
         };
+        // Only the one shape, even if it's in a group.
         self.pick(layer, drawing, vec![shape]);
         self.color_stop = 0;
         true

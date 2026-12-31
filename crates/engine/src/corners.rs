@@ -177,6 +177,109 @@ pub(crate) fn flow(shapes: &[Shape], p: Vec2, by: Vec2, unify: f32) -> Option<(V
     Some((rest, unified.or_else(|| finished(moved))?))
 }
 
+/// Moves points, and the curves on them. Curves between two of them move along as they are. Returns the
+/// shapes that stay as they were and those that changed.
+pub(crate) fn moved(shapes: &[Shape], points: &[Vec2], by: Vec2, curves: Curves) -> Option<(Vec<Shape>, Vec<Shape>)> {
+    match (curves, points) {
+        (Curves::Flow { unify }, [one]) if !smooth_at(shapes, *one) => flow(shapes, *one, by, unify),
+        (Curves::Flow { .. }, _) => flow_together(shapes, points, by),
+        (Curves::Stiff, _) => stiffly(shapes, points, by),
+    }
+}
+
+/// Whether some curve leaves a place exactly opposite to `along`, so the two run on into each other.
+fn onward(shapes: &[Shape], at: Vec2, along: Vec2) -> bool {
+    let around = shapes.iter().filter(|s| s.path.bounds().inflate(SNAP).contains(at));
+    around.flat_map(|s| raw::edges_at(&raw::subpaths(&s.path), at, SNAP)).any(|o| leaves(&o).dot(along) < -0.97)
+}
+
+/// The direction a curve starts in.
+fn leaves(e: &Seg) -> Vec2 {
+    let next = e.c[1..].iter().find(|c| c.distance(e.c[0]) > 1e-4);
+    next.map_or(Vec2::ZERO, |c| (*c - e.c[0]).normalized())
+}
+
+/// Whether a line or outline goes through a point without a corner.
+fn smooth_at(shapes: &[Shape], at: Vec2) -> bool {
+    let around = shapes.iter().filter(|s| s.path.bounds().inflate(SNAP).contains(at));
+    let edges = raw::distinct_edges(around.flat_map(|s| raw::edges_at(&raw::subpaths(&s.path), at, SNAP)), SNAP);
+    matches!(edges.as_slice(), [a, b] if !(a.line && b.line) && !crate::art::turns(&a.reversed().c, &b.c))
+}
+
+fn flow_together(shapes: &[Shape], points: &[Vec2], by: Vec2) -> Option<(Vec<Shape>, Vec<Shape>)> {
+    if !by.is_finite() {
+        return None;
+    }
+    let moves = |q: Vec2| points.iter().any(|p| same(*p, q));
+    // Every curve on one of them has to end at the next point, whichever shape that's on.
+    let mut all = shapes.to_vec();
+    for p in points {
+        let (mut rest, open) = joined_at(&all, *p);
+        rest.extend(open.into_iter().map(|o| Shape { path: raw::from_subpaths(&o.subs), ..o.shape }));
+        all = rest;
+    }
+    let (mut rest, mut open) = (Vec::new(), Vec::new());
+    for shape in all {
+        let subs = raw::subpaths(&shape.path);
+        if subs.iter().flat_map(|s| &s.segs).any(|g| moves(g.c[0]) || moves(g.c[3])) {
+            open.push(Open { shape, subs });
+        } else {
+            rest.push(shape);
+        }
+    }
+    if open.is_empty() {
+        return None;
+    }
+    // Shapes that share a curve have to go on sharing it, so each one is worked out once.
+    let mut done: Vec<(Seg, Seg)> = Vec::new();
+    let mut pulled = |e: &Seg| {
+        let known = done.iter().find(|(was, _)| same(was.c[0], e.c[0]) && raw::same_edge(was, e, SNAP)).map(|(_, is)| *is);
+        let new = known.unwrap_or_else(|| {
+            let to = e.c[0] + by;
+            let new = if same(e.c[3], to) {
+                Seg::line(to, e.c[3])
+            } else {
+                let mut new = shifted(e, by, !e.line && onward(shapes, e.c[3], leaves(&e.reversed())));
+                if !e.line && onward(shapes, e.c[0], leaves(e)) {
+                    // It stays smooth where it was.
+                    new.c[1] = e.c[1] + by;
+                }
+                new
+            };
+            done.push((*e, new));
+            new
+        });
+        ending(&new, e.c[0] + by, e.c[3])
+    };
+    for g in open.iter_mut().flat_map(|o| &mut o.subs).flat_map(|s| &mut s.segs) {
+        *g = match (moves(g.c[0]), moves(g.c[3])) {
+            (true, true) => Seg { c: g.c.map(|q| q + by), ..*g },
+            (true, false) => pulled(g),
+            (false, true) => pulled(&g.reversed()).reversed(),
+            (false, false) => *g,
+        };
+    }
+    Some((rest, finished(open)?))
+}
+
+fn stiffly(shapes: &[Shape], points: &[Vec2], by: Vec2) -> Option<(Vec<Shape>, Vec<Shape>)> {
+    let (mut rest, mut changed) = (Vec::new(), Vec::new());
+    for s in shapes {
+        let mut path = s.path.clone();
+        path.close_explicitly();
+        for p in points {
+            // This can add a point, so all of them come before any move.
+            raw::anchors_at(&mut path, *p, SNAP);
+        }
+        let there = path.editable_anchors().into_iter().filter(|(_, q)| points.iter().any(|p| same(*p, *q)));
+        // Not `any`, which would stop at the first one that moves.
+        #[allow(clippy::unnecessary_fold)]
+        let moved = there.fold(false, |moved, (n, _)| path.move_anchor(n, by) || moved);
+        if moved { changed.push(Shape { path, ..s.clone() }) } else { rest.push(s.clone()) }
+    }
+    (!changed.is_empty()).then_some((rest, changed))
+}
+
 /// Puts `one` in place of the two curves that meet at `p`, in every shape. `None` if they
 /// belong to lines that look different.
 fn unified(open: &[Open], p: Vec2, one: &Seg) -> Option<Vec<Open>> {
@@ -264,13 +367,14 @@ impl Snap {
 
 /// What a corner dragged from `from` to `to` snaps to: the nearest corner within `reach`, or else
 /// the nearest place on a line. Something that was close to begin with only pulls once the corner
-/// is most of the way there, so small moves are still possible.
-pub fn snap(shapes: &[Shape], from: Vec2, to: Vec2, reach: f32) -> Option<Snap> {
-    let pulls = |q: Vec2| q.distance(to) <= reach.min(0.4 * q.distance(from)) && !same(q, from);
+/// is most of the way there, so small moves are still possible. `with` are the points that move along
+/// with it, itself included.
+pub fn snap(shapes: &[Shape], from: Vec2, with: &[Vec2], to: Vec2, reach: f32) -> Option<Snap> {
+    let pulls = |q: Vec2| q.distance(to) <= reach.min(0.4 * q.distance(from)) && !with.iter().any(|p| same(q, *p));
     // The curves being dragged don't count, and neither does a place that would squash a shape to
     // nothing.
-    let still = |g: &[Vec2; 4]| raw::nearest(g, from).1 > SNAP;
-    near(shapes, to, reach, pulls, still).find(|s| flow(shapes, from, s.at() - from, 0.0).is_some())
+    let still = |g: &[Vec2; 4]| with.iter().all(|p| raw::nearest(g, *p).1 > SNAP);
+    near(shapes, to, reach, pulls, still).find(|s| moved(shapes, with, s.at() - from, Curves::Flow { unify: 0.0 }).is_some())
 }
 
 /// What the end of a new line at `to` snaps to: the nearest corner within `reach`, or else the

@@ -29,7 +29,10 @@ impl App {
     pub(crate) fn copy(&mut self, ctx: &egui::Context) {
         self.finish_merging();
         let copied = if let Some(p) = &self.picked {
-            Copied::Shapes(p.moved().map(|s| s.transformed(&self.drawing_lies(p.layer))).collect())
+            // Out of the group that's open, but still in their own.
+            let depth = self.opened().len();
+            let out = |s: Shape| Shape { groups: s.groups[depth.min(s.groups.len())..].to_vec(), ..s };
+            Copied::Shapes(p.moved().map(|s| out(s.transformed(&self.drawing_lies(p.layer)))).collect())
         } else {
             let timeline = self.timeline();
             let picked: Vec<(usize, Item)> = timeline.find_all(&self.along_with(&self.selection)).into_iter().map(|(n, i)| (n, i.clone())).collect();
@@ -55,7 +58,8 @@ impl App {
         match &self.copied {
             Some(Copied::Shapes(shapes)) => {
                 let into = self.drawing_from(layer);
-                let shapes = shapes.iter().map(|s| s.transformed(&into)).collect();
+                let shapes: Vec<Shape> = shapes.iter().map(|s| s.transformed(&into)).collect();
+                let shapes = engine::groups::copies(&shapes, self.opened());
                 let command = Command::Draw { layer, frame, hold: self.setting(engine::settings::HOLD), shapes };
                 self.picked = None;
                 if let Some(done) = self.run_for(&command)

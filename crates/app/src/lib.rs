@@ -11,6 +11,7 @@ mod dialogs;
 mod effects;
 mod exporting;
 mod gradients;
+mod grouping;
 mod help;
 mod icons;
 mod import;

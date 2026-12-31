@@ -1,7 +1,7 @@
 //! Dragging corners: curves that flow along, become one, and join what they're dragged to.
 
 use engine::art::{self, Grab};
-use engine::corners::{Curves, Snap, snap};
+use engine::corners::{self, Curves, Snap};
 use engine::{Color, Paint, Shape};
 use geom::{Affine, Path, PathCmd, Vec2, raw};
 
@@ -24,7 +24,10 @@ fn draw(all: &[Shape]) -> Vec<Shape> {
     all.iter().fold(Vec::new(), |d, s| art::add(&d, std::slice::from_ref(s)).0)
 }
 fn drag(d: &[Shape], from: Vec2, to: Vec2, curves: Curves) -> Vec<Shape> {
-    art::reshape(d, Grab::Corner(from), to - from, curves).unwrap()
+    art::reshape(d, Grab::Corner(from), to - from, curves, &[]).unwrap()
+}
+fn snap(d: &[Shape], from: Vec2, to: Vec2, reach: f32) -> Option<Snap> {
+    corners::snap(d, from, &[from], to, reach)
 }
 fn segments(s: &Shape) -> usize {
     raw::subpaths(&s.path).iter().map(|s| s.segs.len()).sum()
@@ -135,14 +138,14 @@ fn a_line_can_close_on_itself_but_nothing_is_squashed_away() {
     let ring = snap(&d, v(100.0, 0.0), v(4.0, 2.0), 9.0).unwrap();
     assert_eq!(ring, Snap::Point(v(0.0, 0.0)));
     let closed = drag(&d, v(100.0, 0.0), ring.at(), FLOW);
-    assert!(art::fill(&closed, v(0.0, 55.0), &RED, 0.0).is_ok(), "{closed:?}");
+    assert!(art::fill(&closed, v(0.0, 55.0), &RED, 0.0, &[]).is_ok(), "{closed:?}");
     // A straight line's ends can't land on each other, nor a triangle's corner on its far side.
     assert_eq!(snap(&draw(&[line(v(0.0, 0.0), v(100.0, 0.0), BLUE)]), v(100.0, 0.0), v(3.0, 0.0), 9.0), None);
     let mut p = Path::new();
     p.move_to(v(0.0, 0.0)).line_to(v(200.0, 0.0)).line_to(v(100.0, 100.0)).close();
     let d = [Shape::fill(p, RED)];
     assert_eq!(snap(&d, v(100.0, 100.0), v(100.0, 3.0), 9.0), None);
-    assert!(!art::reshape(&d, Grab::Corner(v(100.0, 100.0)), v(0.0, -97.0), FLOW).unwrap().is_empty());
+    assert!(!art::reshape(&d, Grab::Corner(v(100.0, 100.0)), v(0.0, -97.0), FLOW, &[]).unwrap().is_empty());
 }
 
 /// A patchwork with no gaps. Dragging the points inside it must never open one, which would
@@ -170,11 +173,11 @@ fn dragging_corners_never_opens_a_crack() {
             // Bend an edge now and then, so there are curves too.
             if r.f32() < 0.4 {
                 let at = v(r.f32() * 360.0 + 20.0, r.f32() * 360.0 + 20.0);
-                if let Some(g @ Grab::Edge(c, t)) = art::grab(&d, at, 20.0)
+                if let Some(g @ Grab::Edge(c, t)) = art::grab(&d, at, 20.0, &[])
                     && (0.2..0.8).contains(&t)
                     && inside(geom::walk::cubic_point(&c, 0.5))
                 {
-                    d = art::reshape(&d, g, v(r.f32() * 16.0 - 8.0, r.f32() * 16.0 - 8.0), FLOW).unwrap();
+                    d = art::reshape(&d, g, v(r.f32() * 16.0 - 8.0, r.f32() * 16.0 - 8.0), FLOW, &[]).unwrap();
                     let out = (area(&d) - 160_000.0).abs();
                     assert!(out < 25.0, "seed {seed}: {out} px of crack or overlap after bending {c:?}");
                 }
@@ -200,7 +203,7 @@ fn dragging_corners_never_opens_a_crack() {
                 snaps += 1;
             }
             let before = d.iter().map(segments).sum::<usize>();
-            let Some(next) = art::reshape(&d, Grab::Corner(from), to - from, FLOW) else { continue };
+            let Some(next) = art::reshape(&d, Grab::Corner(from), to - from, FLOW, &[]) else { continue };
             drags += 1;
             fewer += usize::from(next.iter().map(segments).sum::<usize>() < before);
             let out = (area(&next) - 160_000.0).abs();

@@ -10,6 +10,7 @@ use crate::merging::Merging;
 use crate::pen::{Pen, Side, SideButton};
 use crate::playing::{Playing, Recording, Sources};
 use crate::scenes::Inside;
+use crate::grouping::{Points, Spots};
 use crate::select::Picked;
 use crate::stage::Stage;
 use crate::theme;
@@ -49,6 +50,8 @@ impl Folders {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    /// Picks and drags single points.
+    Points,
     Brush,
     Eraser,
     Line,
@@ -94,6 +97,12 @@ pub struct App {
     pub selection: Vec<Id>,
     /// Selected shapes on the stage. Never at the same time as items.
     pub picked: Option<Picked>,
+    /// Selected points on the stage.
+    pub(crate) points: Option<Points>,
+    pub(crate) spots: Spots,
+    /// The shape groups that are open for changing what's inside, and the layer they're on. They only
+    /// count while it's the current one.
+    pub opened: (Id, Vec<Id>),
     /// The tweened drawing whose shapes can be changed one by one. Others move as a whole.
     pub(crate) shaping: Option<Id>,
     /// Whether the stage was used last, not the timeline. Select All and Copy go by it.
@@ -163,6 +172,9 @@ impl App {
         let mut app = App {
             layer: editor.project().main.layers[0].id,
             more_layers: (Id(0), Vec::new()),
+            points: None,
+            spots: Spots::default(),
+            opened: (Id(0), Vec::new()),
             fresh: None,
             recent: crate::recent::load(&folders.recent),
             editor,
@@ -420,7 +432,7 @@ impl App {
         self.inside.clear();
         self.drop_gesture();
         self.fit_stage();
-        (self.picked, self.chosen, self.swatch) = (None, None, None);
+        (self.picked, self.points, self.chosen, self.swatch) = (None, None, None, None);
         (self.trying, self.drag, self.renaming) = (None, None, None);
         self.kept_rates.clear();
         if self.exporting.is_some() && self.export_name().is_none() {
@@ -549,6 +561,7 @@ impl eframe::App for App {
         self.dropped_files(&ctx);
         self.tick(&ctx);
         self.drop_stale_picks();
+        self.drop_stale_groups();
 
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
@@ -571,14 +584,14 @@ impl eframe::App for App {
             } else if self.dialog.is_none() && self.asking.is_none() && self.renaming.is_none() && !ctx.text_edit_focused() {
                 if self.edit != Edit::Move {
                     self.edit = Edit::Move;
-                } else if self.selection.is_empty() && self.picked.is_none() {
+                } else if self.selection.is_empty() && self.picked.is_none() && self.points.is_none() {
                     // One step out at a time.
-                    if self.shaping.take().is_none() {
+                    if !self.leave_group() && self.shaping.take().is_none() {
                         self.leave_scene();
                     }
                 } else {
                     self.selection.clear();
-                    self.picked = None;
+                    (self.picked, self.points) = (None, None);
                 }
             }
         }

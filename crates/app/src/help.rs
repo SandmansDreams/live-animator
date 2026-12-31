@@ -33,7 +33,8 @@ pub fn about(action: Action) -> &'static str {
         Action::RemoveFrame => "Take a frame away from what's selected, or from what's under the playhead. Everything after it moves back.",
         Action::RemoveItems => "Take what's selected off the timeline, frames and all.",
         Action::Delete => "Delete what's selected. Frames with drawings in them stay on the timeline, empty.",
-        Action::Group => "Keep these cels together, so they move as one.",
+        Action::Group => "Keep these together, so they move as one. Grouped artwork never merges with what it's on.",
+        Action::Ungroup => "Take the group apart again.",
         Action::SplitHere => "Cut the item in two where the playhead is.",
         Action::BreakApart => "Turn it into drawings you can change like any other.",
         Action::Crossfade => "Turn one item into the next one gradually.",
@@ -52,6 +53,7 @@ pub fn about(action: Action) -> &'static str {
         Action::ShowLog => "What went wrong, for sending to whoever can fix it.",
         Action::Tool(tool) => match tool {
             Tool::Select => "Select, move, resize and turn things.",
+            Tool::Points => "Move the points of shapes and lines, or group points to move them together.",
             Tool::Brush => "Draw with the fill color.",
             Tool::Eraser => "Rub out parts of a drawing.",
             Tool::Line => "Draw a straight line.",
@@ -82,8 +84,10 @@ impl App {
             Edit::Move => {}
         }
         let words = match self.tool {
+            Tool::Select if self.picked_groups() == (1, 0) => "Double-click the group to change what's inside. Drag to move it, or drag a handle to resize or turn it.",
             Tool::Select if self.picked.is_some() => "Drag to move it, or drag a handle to resize or turn it. M makes it move over time, and F8 makes it a scene.",
             Tool::Select => match self.selection.as_slice() {
+                [] if !self.opened().is_empty() => "You're inside a group. Press Esc, or double-click an empty place, to go back out.",
                 [] if !self.inside.is_empty() => "You're inside a scene. Press Esc to go back out.",
                 [] => "Click something to select it, or double-click a line or fill for everything of its color that it's joined to.",
                 [id] if self.timeline().item(*id).and_then(|(_, i)| i.motion()).is_some_and(|m| m.keys.len() > 1) => {
@@ -93,6 +97,9 @@ impl App {
                 [_] => "Right-click it for everything you can do with it.",
                 _ => "Drag to move them all. L holds each one for a frame longer. Shift-click takes one out or adds another.",
             },
+            Tool::Points if self.points.is_some() && self.can_group() => return format!("Drag to move these points together. {command}+G keeps them together from now on."),
+            Tool::Points if self.points.is_some() => "Drag to move it. Shift-click more points, or drag a box around them, to select them together.",
+            Tool::Points => "Click a point to select it, or drag a box around several. A ring means it's in a group.",
             Tool::Brush => "Drag on the stage to draw. [ and ] change the size, N starts a new cel, and L holds it longer.",
             Tool::Eraser => "Drag over a drawing to erase it. [ and ] change the size.",
             Tool::Line => "Drag to draw a line. [ and ] change the width. Hold Alt to snap to other lines, or Shift to keep it level, upright or diagonal.",

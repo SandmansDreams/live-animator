@@ -10,6 +10,8 @@ const TWEENS: &[Action] = &[Action::Tween, Action::TweenWhole, Action::RemoveTwe
 const KEYS: &[Action] = &[Action::AddKey, Action::DeleteKey];
 const INSIDE: &[Action] = &[Action::EditShapes, Action::OpenScene, Action::MakeScene, Action::LinesToFills];
 const ARRANGE: &[Action] = &[Action::Extend, Action::ExtendTo, Action::RemoveFrame, Action::SplitHere, Action::Crossfade, Action::BreakApart, Action::Group, Action::Ungroup, Action::Rename, Action::Link, Action::Unlink];
+/// Artwork and points. Frames have these with everything else about arranging them.
+const GROUPS: &[Action] = &[Action::Group, Action::Ungroup];
 const EDIT: &[Action] = &[Action::Cut, Action::Copy, Action::Paste, Action::Delete, Action::RemoveItems];
 const NOTHING: &[Action] = &[Action::Paste, Action::SelectAll, Action::FitStage];
 
@@ -18,8 +20,10 @@ impl App {
     pub(crate) fn right_click_menu(&mut self, ui: &mut Ui, on_timeline: bool) {
         ui.set_min_width(190.0);
         let groups: &[&[Action]] = match (self.selection.is_empty() && self.picked.is_none(), on_timeline) {
+            (true, false) if self.points.is_some() => &[GROUPS, NOTHING],
             (true, _) => &[NOTHING],
             (false, true) => &[TWEENS, KEYS, INSIDE, ARRANGE, EDIT],
+            (false, false) if self.picked.is_some() => &[TWEENS, INSIDE, GROUPS, EDIT],
             (false, false) => &[TWEENS, KEYS, INSIDE, EDIT],
         };
         let key_here = self.key_here();

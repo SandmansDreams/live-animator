@@ -167,7 +167,7 @@ fn gradients_show_where_they_lie() {
     let mut draw = |g: Gradient, width: Option<f32>| {
         let paint = Paint::Gradient(Arc::new(g));
         let path = if width.is_some() { geom::Path::line(geom::Vec2::new(14.0, 48.0), geom::Vec2::new(114.0, 48.0)) } else { geom::Path::rect(14.0, 8.0, 100.0, 80.0) };
-        let shape = Shape { path, paint, width };
+        let shape = Shape { width, ..Shape::fill(path, paint) };
         gpu.draw(&picture(vec![Placed::new(Arc::new(Drawing::new(vec![shape])), geom::Affine::IDENTITY, Id(1))], vec![]), SIZE, None)
     };
     let flat = |a, b| Gradient { stops: stops(a, b), ..Gradient::from_color(Color(a), false) }.along(geom::Vec2::new(14.0, 48.0), geom::Vec2::new(114.0, 48.0));

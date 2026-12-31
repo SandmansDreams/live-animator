@@ -11,7 +11,7 @@ use crate::scene::{Instance, Motion, Scene};
 use crate::settings::Values;
 use crate::time::{Rate, Tick};
 use crate::title::Title;
-use geom::{Affine, Rect};
+use geom::{Affine, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -148,27 +148,43 @@ pub struct Shape {
     /// How wide a line is. A fill has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
+    /// The shape groups it's in, the outermost first. Only shapes in the very same ones merge with
+    /// and cut into each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Id>,
+    /// Its points that are in point groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ties: Vec<Tie>,
+}
+
+/// A point of a shape that moves along with every other point in its group.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tie {
+    pub at: Vec2,
+    pub group: Id,
 }
 
 impl Shape {
     pub fn fill(path: geom::Path, paint: Paint) -> Shape {
-        Shape { path, paint, width: None }
+        Shape { path, paint, width: None, groups: Vec::new(), ties: Vec::new() }
     }
     pub fn line(path: geom::Path, paint: Paint, width: f32) -> Shape {
-        Shape { path, paint, width: Some(width) }
+        Shape { path, paint, width: Some(width), groups: Vec::new(), ties: Vec::new() }
     }
     pub fn bounds(&self) -> Rect {
         self.path.bounds().inflate(self.width.unwrap_or(0.0) / 2.0)
     }
     pub fn transformed(&self, by: &Affine) -> Shape {
-        Shape { path: self.path.transformed(by), paint: self.paint.transformed(by), width: self.width.map(|w| w * by.mean_scale()) }
+        let ties = self.ties.iter().map(|t| Tie { at: by.apply(t.at), ..*t }).collect();
+        Shape { path: self.path.transformed(by), paint: self.paint.transformed(by), width: self.width.map(|w| w * by.mean_scale()), groups: self.groups.clone(), ties }
     }
     /// A line as a fill that covers the same place. Fills stay as they are. `None` if the line is too
     /// tangled.
     pub(crate) fn as_fill(&self) -> Option<Shape> {
         let Some(width) = self.width else { return Some(self.clone()) };
         let path = geom::outline::stroke_outline(&self.path, &geom::outline::StrokeShape::round(width / 2.0))?;
-        Some(Shape::fill(path, self.paint.clone()))
+        // None of its points are on the new outline.
+        Some(Shape { groups: self.groups.clone(), ..Shape::fill(path, self.paint.clone()) })
     }
     /// With a color that hasn't been used yet. A gradient is laid over the shape.
     pub fn painted(self, paint: &Paint) -> Shape {

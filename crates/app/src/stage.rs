@@ -12,7 +12,7 @@ use engine::art::Grab;
 use engine::corners::{self, Curves, Snap};
 use engine::picture::Placed;
 use engine::settings::{BRUSH, ERASER, GAP, HOLD, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SMOOTH, SNAP_POINTS};
-use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer};
+use engine::{Bend, Change, Color, Command, Drawing, Ease, Grip, Group, Id, Item, Kind, Look, Motion, Paint, Picture, Place, Shape, Tick, evaluate_in, evaluate_layer, groups};
 use geom::brush::{self, Sample, Tip};
 use geom::{Affine, Path, Vec2, raw};
 use media::frames::Key;
@@ -52,6 +52,8 @@ pub struct Stage {
     live: Option<Arc<Drawing>>,
     /// Where a dragged corner or the end of a line has snapped to.
     snapped: Option<Vec2>,
+    /// The current drawing taken apart around the group that's open, or for drawing under groups.
+    split: Option<Split>,
     problem: Option<String>,
 }
 
@@ -68,9 +70,18 @@ impl Default for Stage {
             gesture: None,
             live: None,
             snapped: None,
+            split: None,
             problem: None,
         }
     }
+}
+
+/// A drawing in the parts it has around a group: see [`groups::around`]. Parts with nothing in them
+/// are left out.
+struct Split {
+    drawing: Id,
+    inside: Vec<Id>,
+    parts: [Option<Arc<Drawing>>; 4],
 }
 
 /// How many frames ahead to have pictures ready while playing.
@@ -92,6 +103,8 @@ enum Gesture {
     /// Pulling an edge or corner. With `more`, letting go without moving adds the shape to the
     /// selection, or takes it out.
     Reshape { layer: Id, grab: Grab, from: Vec2, more: bool },
+    /// Dragging the picked points by one of them. Letting go without moving picks `or` instead.
+    Points { point: Vec2, from: Vec2, or: Option<Vec<Vec2>> },
     /// Bending the path of a tween from a keyframe to the next. It was `path` before, and `grab` is
     /// how far along it was grabbed.
     Bend { item: Id, key: usize, path: raw::Cubic, grab: f32, from: Vec2 },
@@ -184,6 +197,7 @@ impl App {
         let (scale, corner) = lie(&mut self.stage);
 
         let previewing = self.is_previewing();
+        self.split_groups();
         let picture = if previewing { self.preview_picture(self.playhead) } else { None }.unwrap_or_else(|| self.picture());
         let view = if self.full_screen {
             View::whole(size, ((whole.x * scale * px).round() as u32, (whole.y * scale * px).round() as u32))
@@ -304,6 +318,8 @@ impl App {
         if self.playing.is_none() && !self.full_screen {
             self.onion(&mut picture);
         }
+        // Where new artwork goes: under any groups, or right on top of what's loose in the open one.
+        let under_groups = self.show_split(&mut picture, FADED);
         if let Some(drawing) = &self.stage.live {
             // On top of its own layer, under the ones above.
             let timeline = self.timeline();
@@ -312,13 +328,16 @@ impl App {
             let at = picture.drawings.iter().position(|p| on(p).is_some_and(|m| m < n)).unwrap_or(picture.drawings.len());
             // It gets the effects of the drawing it's going into.
             let joins = at.checked_sub(1).is_some_and(|k| on(&picture.drawings[k]) == Some(n));
+            let (at, joins) = under_groups.map_or((at, joins), |at| (at, true));
             picture.insert(at, vec![Placed { live: true, ..Placed::new(drawing.clone(), Affine::IDENTITY, self.layer) }], joins);
         }
         if let Some(Gesture::Stroke { samples, erase: true }) = &self.stage.gesture
             && let Some(now) = self.drawing_on(self.layer)
         {
             let along = Arc::new(self.sweep(samples, true).transformed(&self.drawing_from(self.layer)));
-            for p in picture.drawings.iter_mut().filter(|p| p.drawing.id == now.id && p.tint.is_none()) {
+            // Groups don't get rubbed out with it.
+            let loose = self.stage.split.as_ref().filter(|s| s.drawing == now.id).map_or(Some(now.id), |s| s.parts[1].as_ref().map(|d| d.id));
+            for p in picture.drawings.iter_mut().filter(|p| Some(p.drawing.id) == loose && p.tint.is_none()) {
                 p.cut = Some(along.clone());
             }
         }
@@ -348,6 +367,39 @@ impl App {
             }
             None => picture,
         }
+    }
+
+    /// Takes the current drawing apart if its groups have to look different from the rest of it, or if
+    /// something is being drawn under them.
+    fn split_groups(&mut self) {
+        let drawing = matches!(self.stage.gesture, Some(Gesture::Stroke { .. } | Gesture::Span { .. }));
+        let now = self.drawing_on(self.layer).filter(|d| (drawing || !self.opened().is_empty()) && d.still().is_none() && d.shapes().iter().any(|s| !s.groups.is_empty()));
+        let Some(now) = now.filter(|_| self.playing.is_none() && !self.full_screen) else { return self.stage.split = None };
+        let inside = self.opened().to_vec();
+        if self.stage.split.as_ref().is_some_and(|s| s.drawing == now.id && s.inside == inside) {
+            return;
+        }
+        let part = |r: std::ops::Range<usize>| (!r.is_empty()).then(|| Arc::new(Drawing::new(now.shapes()[r].to_vec())));
+        self.stage.split = Some(Split { drawing: now.id, parts: groups::around(now.shapes(), &inside).map(part), inside });
+    }
+
+    /// Puts the parts of the split drawing in its place. What's outside the open group is faded.
+    /// Returns where something new would go.
+    fn show_split(&self, picture: &mut Picture, faded: f32) -> Option<usize> {
+        let split = self.stage.split.as_ref()?;
+        let n = picture.drawings.iter().position(|p| p.drawing.id == split.drawing && p.tint.is_none())?;
+        let whole = picture.drawings[n].clone();
+        let part = |(k, d): (usize, &Option<Arc<Drawing>>)| {
+            let alpha = if k == 0 || k == 3 { whole.alpha * faded } else { whole.alpha };
+            Some(Placed { drawing: d.clone()?, alpha, ..whole.clone() })
+        };
+        let parts: Vec<Placed> = split.parts.iter().enumerate().filter_map(part).collect();
+        let under = split.parts[..2].iter().flatten().count();
+        let mut parts = parts.into_iter();
+        // There's always one, or it wouldn't have been split.
+        picture.drawings[n] = parts.next()?;
+        picture.insert(n + 1, parts.collect(), true);
+        Some(n + under)
     }
 
     /// Adds faint views of what comes before and after, under the current layer.
@@ -504,7 +556,7 @@ impl App {
             self.right_click(place(at), REACH / scale);
         }
         if response.double_clicked()
-            && self.tool == Tool::Select
+            && matches!(self.tool, Tool::Select | Tool::Points)
             && let Some(at) = at
         {
             self.double_click(place(at), REACH / scale, keys);
@@ -537,7 +589,7 @@ impl App {
             Tool::Bucket => {
                 let into = self.drawing_from(self.layer);
                 let (at, gap) = (into.apply(at), self.setting(GAP) as f32 * into.mean_scale());
-                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill.clone(), gap });
+                self.run(&Command::Fill { layer: self.layer, frame: self.frame(), at, paint: self.fill.clone(), gap, inside: self.opened().to_vec() });
                 None
             }
             Tool::Gradient => {
@@ -558,6 +610,11 @@ impl App {
                 self.take_color(at, reach);
                 None
             }
+            Tool::Points => {
+                self.finish_merging();
+                let picked = self.press_point(at, reach, keys.shift || keys.command);
+                Some(picked.map_or(Gesture::Box { from: at, or: None }, |(point, or)| Gesture::Points { point, from: at, or }))
+            }
             Tool::Select => {
                 self.finish_merging();
                 self.press_select(at, on_screen, reach, keys, onto)
@@ -571,6 +628,11 @@ impl App {
         self.commit();
         self.finish_merging();
         self.on_stage = true;
+        if self.tool == Tool::Points {
+            // Those that are picked already stay, whichever of them it's on.
+            let _ = self.press_point(at, reach, false);
+            return;
+        }
         if self.on_picked(at, reach) {
             return;
         }
@@ -584,7 +646,7 @@ impl App {
             }
             Some(Under::Shape { .. } | Under::Edge { .. }) => {
                 if let Some((layer, drawing, shape)) = self.shape_under(at, reach) {
-                    let shapes = engine::art::with_outlines(drawing.shapes(), &[shape]);
+                    let shapes = engine::art::with_outlines(drawing.shapes(), &self.whole(layer, &drawing, shape));
                     self.pick(layer, drawing, shapes);
                 }
             }
@@ -660,7 +722,8 @@ impl App {
                     self.pick_more(layer, &drawing, shape);
                     return None;
                 }
-                self.pick(layer, drawing, vec![shape]);
+                let whole = self.whole(layer, &drawing, shape);
+                self.pick(layer, drawing, whole);
                 Some(Gesture::Move { from: at, start: self.start(), unpick: false })
             }
             // Thin artwork is hard to hit, so anywhere in the selection's box will do.
@@ -677,9 +740,10 @@ impl App {
 
     /// Takes the shape under the pointer out of those picked.
     fn unpick(&mut self, at: Vec2, reach: f32) {
-        let n = self.picked_at(at, reach);
+        let (n, open) = (self.picked_at(at, reach), self.opened().to_vec());
         let Some(p) = &mut self.picked else { return };
-        p.shapes.retain(|s| Some(*s) != n);
+        let whole = n.map(|n| groups::unit(p.from.shapes(), n, &open)).unwrap_or_default();
+        p.shapes.retain(|s| !whole.contains(s));
         if p.shapes.is_empty() {
             self.picked = None;
         }
@@ -687,12 +751,15 @@ impl App {
 
     /// Adds a shape to those picked, or takes it away.
     fn pick_more(&mut self, layer: Id, drawing: &Arc<Drawing>, shape: usize) {
-        let same = self.picked.as_ref().filter(|p| p.from.id == drawing.id && p.by == Affine::IDENTITY);
+        let open = self.opened().to_vec();
+        let whole = self.whole(layer, drawing, shape);
+        // Going out of a group starts again.
+        let same = self.picked.as_ref().filter(|p| p.from.id == drawing.id && p.by == Affine::IDENTITY && self.opened.1 == open);
         let mut shapes = same.map(|p| p.shapes.clone()).unwrap_or_default();
         if shapes.contains(&shape) {
-            shapes.retain(|n| *n != shape);
+            shapes.retain(|n| !whole.contains(n));
         } else {
-            shapes.push(shape);
+            shapes.extend(whole);
         }
         self.pick(layer, drawing.clone(), shapes);
     }
@@ -710,14 +777,17 @@ impl App {
             Some(Under::Item(id)) if self.timeline().item(id).is_some_and(|(_, i)| i.tween.is_some()) => self.edit_shapes(id),
             Some(Under::Item(id)) => self.enter_in_place(id),
             Some(Under::Shape { .. } | Under::Edge { .. }) => {
-                // Everything of its color that it's joined to, and the lines around it if it's a fill.
                 if let Some((layer, drawing, shape)) = self.shape_under(at, reach) {
+                    if self.enter_group(layer, &drawing, shape) || self.tool == Tool::Points {
+                        return;
+                    }
+                    // Everything of its color that it's joined to, and the lines around it if it's a fill.
                     let joined = engine::art::joined(drawing.shapes(), shape);
                     let shapes = engine::art::with_outlines(drawing.shapes(), &joined);
                     self.pick(layer, drawing, shapes);
                 }
             }
-            None if self.shaping.take().is_some() => {}
+            None if self.leave_group() || self.shaping.take().is_some() => {}
             None => self.leave_scene(),
         }
     }
@@ -799,7 +869,16 @@ impl App {
                     self.picked = None;
                     let back = self.drawing_from(*layer);
                     let by = back.apply(at) - back.apply(*from);
-                    self.pull(*layer, *grab, by, scale * self.drawing_lies(*layer).mean_scale().max(1e-3), keys);
+                    self.pull(*layer, *grab, &[], by, scale * self.drawing_lies(*layer).mean_scale().max(1e-3), keys);
+                }
+            }
+            Gesture::Points { point, from, .. } => {
+                if self.trying.is_some() || (at - *from).length() * scale >= STILL {
+                    let layer = self.layer;
+                    let back = self.drawing_from(layer);
+                    let by = back.apply(at) - back.apply(*from);
+                    let points = self.points.as_ref().map(|p| p.at.clone()).unwrap_or_default();
+                    self.pull(layer, Grab::Corner(*point), &points, by, scale * self.drawing_lies(layer).mean_scale().max(1e-3), keys);
                 }
             }
         }
@@ -807,8 +886,9 @@ impl App {
     }
 
     /// Pulls an edge or corner as far as `by`, or to what it snaps to near there. Holding Shift
-    /// keeps the curves on a corner as they are next to it, and Command turns snapping off.
-    fn pull(&mut self, layer: Id, grab: Grab, by: Vec2, scale: f32, keys: egui::Modifiers) {
+    /// keeps the curves on a corner as they are next to it, and Command turns snapping off. If there are
+    /// picked `points`, they all go along with the corner.
+    fn pull(&mut self, layer: Id, grab: Grab, points: &[Vec2], by: Vec2, scale: f32, keys: egui::Modifiers) {
         let frame = self.frame();
         let mut by = by;
         self.stage.snapped = None;
@@ -817,7 +897,9 @@ impl App {
             && !keys.command
             && let Some(item) = self.settled_timeline().layer(layer).and_then(|l| l.item_at(self.playhead))
             && let Some(drawing) = item.drawing_at(self.playhead)
-            && let Some(snap) = corners::snap(drawing.shapes(), p, p + by, SNAP_REACH / scale)
+            && let loose = groups::loose(drawing.shapes(), self.opened_on(layer))
+            && let with = if points.is_empty() { groups::together(&loose, &[p]) } else { points.to_vec() }
+            && let Some(snap) = corners::snap(&loose, p, &with, p + by, SNAP_REACH / scale)
         {
             by = snap.at() - p;
             self.stage.snapped = Some(self.drawing_lies(layer).apply(snap.at()));
@@ -825,7 +907,11 @@ impl App {
         // A point that has joined something has to stay a point.
         let unify = if self.stage.snapped.is_some() { 0.0 } else { UNIFY / scale };
         let curves = if keys.shift { Curves::Stiff } else { Curves::Flow { unify } };
-        self.try_out(Command::Reshape { layer, frame, grab, by, curves });
+        let inside = self.opened_on(layer).to_vec();
+        self.try_out(match points {
+            [] => Command::Reshape { layer, frame, grab, by, curves, inside },
+            points => Command::MovePoints { layer, frame, points: points.to_vec(), by, curves, inside },
+        });
     }
 
     fn try_moving(&mut self, start: &Start, by: &Affine, place: impl Fn(&Place) -> Place) {
@@ -855,7 +941,7 @@ impl App {
             return;
         }
         let into = self.drawing_from(self.layer);
-        let shapes = if into == Affine::IDENTITY { shapes } else { shapes.iter().map(|s| s.transformed(&into)).collect() };
+        let shapes = shapes.into_iter().map(|s| Shape { groups: self.opened().to_vec(), ..if into == Affine::IDENTITY { s } else { s.transformed(&into) } }).collect();
         self.draw_later(Command::Draw { layer: self.layer, frame: self.frame(), hold: self.setting(HOLD), shapes }, ctx);
     }
     /// Says why if the current layer can't be drawn on here.
@@ -931,7 +1017,7 @@ impl App {
             Some(Gesture::Stroke { samples, erase: true }) => {
                 let along = self.outline(&samples, true).transformed(&self.drawing_from(self.layer));
                 if self.drawing_on(self.layer).is_some() && !along.is_empty() {
-                    self.run(&Command::Erase { layer: self.layer, frame: self.frame(), along });
+                    self.run(&Command::Erase { layer: self.layer, frame: self.frame(), along, inside: self.opened().to_vec() });
                 }
             }
             Some(Gesture::Stroke { samples, erase: false }) => {
@@ -947,7 +1033,8 @@ impl App {
             }
             Some(Gesture::Box { from, or }) => {
                 if from.distance(at) * scale >= STILL {
-                    self.pick_box(geom::Rect::from_points(from, at));
+                    let area = geom::Rect::from_points(from, at);
+                    if self.tool == Tool::Points { self.pick_points_in(area) } else { self.pick_box(area) }
                 } else if let Some(id) = or {
                     self.selection.push(id);
                     if let Some((n, _)) = self.timeline().item(id) {
@@ -966,14 +1053,22 @@ impl App {
                 Some(_) => {}
             },
             Some(Gesture::Move { .. } | Gesture::Handle { .. } | Gesture::Bend { .. } | Gesture::Lay { .. } | Gesture::Grip { .. }) => self.commit(),
+            Some(Gesture::Points { or, .. }) => {
+                self.stage.snapped = None;
+                if let Some((Command::MovePoints { by, .. }, _)) = &self.trying {
+                    let by = *by;
+                    self.commit();
+                    self.points_moved(by);
+                } else if let Some(or) = or {
+                    self.pick_points(or);
+                }
+            }
             Some(Gesture::Reshape { more, .. }) => {
                 self.stage.snapped = None;
                 // Without a drag, it was a click on the shape.
                 if self.trying.is_some() {
                     self.commit();
-                } else if let Some(Under::Edge { layer, drawing, .. }) = self.under(at, REACH / scale)
-                    && let Some(shape) = engine::art::hit(drawing.shapes(), self.drawing_from(layer).apply(at), REACH / scale * self.drawing_from(layer).mean_scale())
-                {
+                } else if let Some((layer, drawing, shape)) = self.shape_under(at, REACH / scale) {
                     if more { self.pick_more(layer, &drawing, shape) } else { self.pick(layer, drawing, vec![shape]) }
                 }
             }
@@ -1028,6 +1123,9 @@ impl App {
         if self.tool == Tool::Gradient {
             self.draw_grips(&paint, c.accent, onto);
         }
+        if self.tool == Tool::Points {
+            self.draw_points(&paint, c.accent, at.map(place), REACH / scale, onto);
+        }
         if self.tool == Tool::Select {
             let handles = !matches!(self.stage.gesture, Some(Gesture::Move { .. }));
             if self.selection.len() > 1 {
@@ -1071,6 +1169,8 @@ impl App {
                 CursorIcon::Crosshair
             }
             Tool::Bucket | Tool::Dropper => CursorIcon::Crosshair,
+            Tool::Points if self.stage.gesture.is_none() && self.on_point(place(at), REACH / scale) => CursorIcon::PointingHand,
+            Tool::Points => CursorIcon::Default,
             Tool::Select if self.stage.gesture.is_some() => return,
             Tool::Select => match self.selection_frame().and_then(|f| f.handle_at(at, onto)) {
                 Some(Handle::Turn) => CursorIcon::Grab,
@@ -1085,9 +1185,15 @@ impl App {
                     CursorIcon::PointingHand
                 }
                 None => match self.under(place(at), REACH / scale) {
-                    Some(Under::Edge { layer, grab, .. }) if self.picked.is_none() => {
+                    Some(Under::Edge { layer, grab, drawing }) if self.picked.is_none() => {
                         let lies = self.drawing_lies(layer);
                         self.show_grab(&paint, c.accent, grab, &|p| onto(lies.apply(p)));
+                        if let Grab::Corner(p) = grab {
+                            // Whatever would come along.
+                            for q in self.grouped_with(layer, drawing.shapes(), p) {
+                                self.show_grab(&paint, c.accent, Grab::Corner(q), &|p| onto(lies.apply(p)));
+                            }
+                        }
                         CursorIcon::PointingHand
                     }
                     Some(Under::Item(id)) if !self.selection.contains(&id) && self.is_backdrop(id) => CursorIcon::Default,

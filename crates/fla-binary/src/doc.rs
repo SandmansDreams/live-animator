@@ -692,7 +692,15 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
             let group = !s.drawing_object && (!s.members.is_empty() || s.flag & 1 == 0);
             if !group {
                 if let Some(record) = &s.record {
-                    push_shapes(record, !s.drawing_object, ctx, out);
+                    let mut own = Vec::new();
+                    push_shapes(record, !s.drawing_object, ctx, &mut own);
+                    // Live Animator: the parts of one drawing object stay together.
+                    if s.drawing_object && own.len() > 1 {
+                        let (layer, id) = (LayerId(ctx.doc.alloc_id()), ElementId(ctx.doc.alloc_id()));
+                        out.push(Arc::new(Element { id, name: String::new(), transform: anicraft_geom::Affine::IDENTITY, color: ColorEffect::default(), kind: ElementKind::group(layer, own) }));
+                    } else {
+                        out.append(&mut own);
+                    }
                 }
                 return;
             }

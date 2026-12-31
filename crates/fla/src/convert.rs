@@ -12,7 +12,7 @@ use ani::{ElementKind, LayerKind, LoopMode, SymbolId, SymbolKind};
 use engine::effects::Dial;
 use engine::{Cel, Clip, Drawing, Effect, Id, Instance, Item, Kind, Layer, Media, Motion, Part, Project, Rate, Scene, Sound, Tick, Timeline, Title, Tone, What};
 use geom::{Affine, Vec2};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,6 +41,7 @@ pub fn project(doc: &ani::Document, lines: &[(Arc<anicraft_geom::Path>, ani::Pai
         sounds: HashMap::new(),
         titles: HashMap::new(),
         extra: Vec::new(),
+        groups: HashMap::new(),
         lines: lines.iter().map(|(path, paint)| (Arc::as_ptr(path), paint)).collect(),
     };
     project.media = m.media(folder).into_iter().map(Arc::new).collect();
@@ -151,6 +152,8 @@ struct Maker<'a> {
     sounds: HashMap<ani::SoundId, Media>,
     /// By where the text is in memory, which is why it's kept.
     titles: HashMap<usize, KnownText>,
+    /// The shape groups that Flash's groups turn into.
+    groups: HashMap<ani::ElementId, Id>,
     /// Scenes for layers that needed one.
     extra: Vec<Arc<Scene>>,
     lines: art::Lines<'a>,
@@ -190,7 +193,7 @@ struct Piece {
 
 enum Thing {
     /// Shapes that are next to each other, all in one drawing.
-    Art(Vec<Element>),
+    Art(Vec<Drawn>),
     Piece(Box<Piece>),
 }
 
@@ -202,6 +205,9 @@ impl Thing {
         }
     }
 }
+
+/// A shape, and the shape groups it's in from the outside in.
+type Drawn = (Vec<Id>, Element);
 
 /// A stretch of a layer that holds the same things all the way through.
 struct Span {
@@ -320,11 +326,20 @@ impl Maker<'_> {
     /// Splits what's on a frame into drawings and everything else, bottom first.
     fn sort(&mut self, elements: &[Element]) -> Vec<Thing> {
         let mut things = Vec::new();
-        let draw = |e: Element, things: &mut Vec<Thing>| match things.last_mut() {
+        let draw = |e: Drawn, things: &mut Vec<Thing>| match things.last_mut() {
             Some(Thing::Art(all)) => all.push(e),
             _ => things.push(Thing::Art(vec![e])),
         };
-        for e in ani::expand_groups(elements).iter() {
+        let mut paths = Vec::new();
+        self.group_paths(elements, &mut Vec::new(), &mut paths);
+        let mut apart = HashSet::new();
+        for (e, path) in ani::expand_groups(elements).iter().zip(paths) {
+            if !matches!(e.kind, ElementKind::Shape(_))
+                && let Some(g) = path.first()
+                && apart.insert(*g)
+            {
+                self.notes.count("groups with symbols, pictures or text in them (only their shapes are still grouped)");
+            }
             match &e.kind {
                 ElementKind::Shape(s) => match art::picture(self.doc, s).and_then(|(id, at)| Some((self.pictures.get(&id)?.clone(), at))) {
                     Some((media, at)) => {
@@ -333,7 +348,11 @@ impl Maker<'_> {
                         let place = art::affine(&e.transform).mul(&at);
                         things.push(self.piece(e, Same::Picture(media.id), place, middle, Time::NONE, &[], Kind::Clip(clip)));
                     }
-                    None => draw(e.clone(), &mut things),
+                    None => {
+                        // One that doesn't merge with others is like a group with only itself in it.
+                        let own = (!s.merge).then(|| self.group_of(e.id));
+                        draw((path.into_iter().chain(own).collect(), e.clone()), &mut things);
+                    }
                 },
                 ElementKind::Text(t) => {
                     let key = Arc::as_ptr(t) as usize;
@@ -343,7 +362,10 @@ impl Maker<'_> {
                             let place = art::affine(&e.transform).mul(&moved);
                             things.push(self.piece(e, Same::Text(key), place, title.motion.pivot, Time::NONE, &t.filters, Kind::Title(title)));
                         }
-                        None => art::letters(t, e).into_iter().for_each(|e| draw(Arc::new(e), &mut things)),
+                        None => {
+                            let path: Vec<Id> = path.into_iter().chain([self.group_of(e.id)]).collect();
+                            art::letters(t, e).into_iter().for_each(|e| draw((path.clone(), Arc::new(e)), &mut things));
+                        }
                     }
                 }
                 ElementKind::Symbol { symbol, loop_mode, first_frame, blend, filters, .. } => {
@@ -362,6 +384,26 @@ impl Maker<'_> {
             }
         }
         things
+    }
+
+    fn group_of(&mut self, id: ani::ElementId) -> Id {
+        *self.groups.entry(id).or_insert_with(Id::new)
+    }
+
+    /// The groups around everything that isn't a group itself, in the order that `expand_groups` lists
+    /// them.
+    fn group_paths(&mut self, elements: &[Element], around: &mut Vec<Id>, paths: &mut Vec<Vec<Id>>) {
+        for e in elements {
+            match &e.kind {
+                ElementKind::Group { .. } if around.len() < ani::MAX_GROUP_DEPTH => {
+                    around.push(self.group_of(e.id));
+                    self.group_paths(&e.kind.group_members(), around, paths);
+                    around.pop();
+                }
+                ElementKind::Group { .. } => {}
+                _ => paths.push(around.clone()),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -472,7 +514,7 @@ impl Maker<'_> {
             Thing::Art(_) => {
                 self.close(slot);
                 let art = |t: &&Thing| if let Thing::Art(e) = t { e.clone() } else { Vec::new() };
-                let steps: Vec<Vec<Element>> = steps.iter().map(art).collect();
+                let steps: Vec<Vec<Drawn>> = steps.iter().map(art).collect();
                 slot.items.extend(self.drawing(span, &steps, end.map(|e| art(&e))));
                 return;
             }
@@ -533,16 +575,25 @@ impl Maker<'_> {
 
     // ----- drawings -------------------------------------------------------------------------------
 
-    fn draw(&mut self, elements: &[Element]) -> Arc<Drawing> {
-        let mut shapes = Vec::new();
-        for e in elements {
+    fn draw(&mut self, drawn: &[Drawn]) -> Arc<Drawing> {
+        let mut shapes: Vec<engine::Shape> = Vec::new();
+        let mut raised: Option<(&[Id], Id)> = None;
+        for (groups, e) in drawn {
+            let from = shapes.len();
             art::shapes(self.doc, &self.lines, e, &mut self.notes, &mut shapes);
+            // What's loose is always under the groups with it, so what's on top of one is grouped too.
+            let above = shapes[..from].iter().any(|s| s.groups.len() > groups.len() && s.groups.starts_with(groups));
+            let own = above.then(|| raised.filter(|(g, _)| g == groups).map_or_else(|| self.group_of(e.id), |(_, id)| id));
+            raised = own.map(|id| (groups.as_slice(), id));
+            for s in &mut shapes[from..] {
+                s.groups = groups.iter().copied().chain(own).collect();
+            }
         }
         Arc::new(Drawing::new(shapes))
     }
 
     /// A drawing that stays as it is, is tweened, or is different on every frame.
-    fn drawing(&mut self, span: &Span, steps: &[Vec<Element>], end: Option<Vec<Element>>) -> Option<Item> {
+    fn drawing(&mut self, span: &Span, steps: &[Vec<Drawn>], end: Option<Vec<Drawn>>) -> Option<Item> {
         let rate = self.rate;
         let first = self.draw(&steps[0]);
         let item = |kind: Kind| Some(Item::new(rate.frames(span.start), rate.frames(span.len), kind));
@@ -648,15 +699,15 @@ fn with(what: What, dials: &[(&str, f32)]) -> Effect {
 }
 
 /// How the first shapes were moved to get the second, if that's all that happened.
-fn moved(from: &[Element], to: &[Element]) -> Option<Affine> {
+fn moved(from: &[Drawn], to: &[Drawn]) -> Option<Affine> {
     let whole = |a: &Element, b: &Element| a.kind == b.kind && a.color == b.color;
-    if from.len() != to.len() || !from.iter().zip(to).all(|(a, b)| whole(a, b)) {
+    if from.len() != to.len() || !from.iter().zip(to).all(|(a, b)| whole(&a.1, &b.1)) {
         return None;
     }
     let by = |a: &Element, b: &Element| Some(art::affine(&b.transform).mul(&art::affine(&a.transform).inverse()?));
-    let first = by(from.first()?, to.first()?)?;
+    let first = by(&from.first()?.1, &to.first()?.1)?;
     let same = |m: Affine| m.m.iter().zip(first.m).enumerate().all(|(n, (a, b))| (a - b).abs() < if n < 4 { 0.0005 } else { 0.05 });
-    from.iter().zip(to).all(|(a, b)| by(a, b).is_some_and(same)).then_some(first)
+    from.iter().zip(to).all(|(a, b)| by(&a.1, &b.1).is_some_and(same)).then_some(first)
 }
 
 /// Which layer each thing goes on, in order from the bottom. Something that was there just before

@@ -20,8 +20,8 @@ use std::time::Duration;
 /// Below this width, the buttons over the timeline are only icons.
 const NARROW: f32 = 1040.0;
 /// How big each tool's button is, and how much room they all need in one column.
-const TOOL: egui::Vec2 = egui::vec2(82.0, 38.0);
-const TOOLS_TALL: f32 = 475.0;
+const TOOL: egui::Vec2 = egui::vec2(82.0, 36.0);
+const TOOLS_TALL: f32 = 488.0;
 
 const MESSAGE_LASTS: Duration = Duration::from_secs(5);
 
@@ -198,7 +198,7 @@ impl App {
     fn tool_options(&mut self, ui: &mut egui::Ui) {
         let keys: &[&str] = match self.tool {
             Tool::Select if !self.selection.is_empty() => return,
-            Tool::Select => &[SNAP_POINTS],
+            Tool::Select | Tool::Points => &[SNAP_POINTS],
             Tool::Brush => &[BRUSH, SMOOTH, PRESSURE],
             Tool::Eraser => &[ERASER, SMOOTH, PRESSURE],
             Tool::Line | Tool::Rectangle | Tool::Oval => &[LINE],
@@ -213,6 +213,13 @@ impl App {
                 ui.checkbox(&mut self.with_fill, "Fill it");
                 ui.checkbox(&mut self.with_line, "Outline it");
             });
+        }
+        if let Some(p) = &self.points {
+            ui.label(match p.at.len() {
+                1 => "1 point selected".to_owned(),
+                n => format!("{n} points selected"),
+            });
+            self.action_buttons(ui, &[Action::Group, Action::Ungroup]);
         }
         // The rest say what they do with their settings.
         if keys.is_empty() {
@@ -358,7 +365,12 @@ impl App {
     fn shape_properties(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.picked else { return };
         let count = p.shapes.len();
-        heading(ui, icons::of(Action::EditShapes), &if count == 1 { "Shape".to_owned() } else { format!("{count} shapes") });
+        let (icon, name) = match (self.picked_groups(), count) {
+            ((1, 0), _) => (Action::Group, "Group".to_owned()),
+            (_, 1) => (Action::EditShapes, "Shape".to_owned()),
+            _ => (Action::EditShapes, format!("{count} shapes")),
+        };
+        heading(ui, icons::of(icon), &name);
         let width = p.moved().find_map(|s| s.width);
         if let Some(mut w) = width {
             ui.horizontal(|ui| {
@@ -372,10 +384,7 @@ impl App {
                 }
             });
         }
-        self.action_buttons(ui, &[Action::Tween, Action::TweenWhole, Action::MakeScene]);
-        if width.is_some() {
-            self.action_buttons(ui, &[Action::LinesToFills]);
-        }
+        self.action_buttons(ui, &[Action::Tween, Action::TweenWhole, Action::MakeScene, Action::Group, Action::Ungroup, Action::LinesToFills]);
     }
 
     fn item_properties(&mut self, ui: &mut egui::Ui, id: engine::Id) {

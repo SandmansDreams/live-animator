@@ -57,7 +57,7 @@ fn the_bucket_lays_a_gradient_over_the_area_it_fills() {
     let ink = Paint::Color(Color([0, 0, 0, 255]));
     let mut outline = Path::rect(100.0, 100.0, 200.0, 100.0);
     outline.close_explicitly();
-    let filled = art::fill(&[Shape::line(outline, ink, 4.0)], v(150.0, 150.0), &paint(gradient(false)), 0.0).unwrap();
+    let filled = art::fill(&[Shape::line(outline, ink, 4.0)], v(150.0, 150.0), &paint(gradient(false)), 0.0, &[]).unwrap();
     let g = filled.iter().find_map(|s| s.paint.gradient()).unwrap();
     assert!(grip(g, Grip::Start).distance(v(100.0, 150.0)) < 3.0 && grip(g, Grip::End).distance(v(300.0, 150.0)) < 3.0, "{g:?}");
 }

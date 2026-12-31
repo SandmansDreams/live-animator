@@ -1,9 +1,11 @@
 //! What drawing does to the shapes in a cel. Shapes in one drawing merge with and cut into each
-//! other, as in Flash. A drawing lists its fills first and its lines after them.
+//! other, as in Flash, unless they're in different groups. The loose shapes of a group, or of none,
+//! are its fills first and its lines after them. See [`groups`].
 
 use crate::command::Refused;
 use crate::corners::{self, Curves};
-use crate::project::{Paint, Shape};
+use crate::groups::{self, Changing, Level};
+use crate::project::{Id, Paint, Shape, Tie};
 use geom::planar::{self, Item, SNAP};
 use geom::{Affine, FillRule, Path, Rect, Vec2, polygons, raw};
 
@@ -24,7 +26,9 @@ pub(crate) fn meet(a: &Rect, b: &Rect) -> bool {
     a.min.x <= b.max.x + 1.0 && b.min.x <= a.max.x + 1.0 && a.min.y <= b.max.y + 1.0 && b.min.y <= a.max.y + 1.0
 }
 
+/// Merges shapes that are all in the same group.
 fn planar(shapes: &[Shape], cutter: Option<&Path>) -> Option<Vec<Piece>> {
+    let ties: Vec<Tie> = shapes.iter().flat_map(|s| s.ties.iter().copied()).collect();
     let mut styles: Vec<(&Paint, Option<f32>)> = Vec::new();
     let numbers: Vec<u32> = shapes
         .iter()
@@ -55,7 +59,9 @@ fn planar(shapes: &[Shape], cutter: Option<&Path>) -> Option<Vec<Piece>> {
             .filter(|p| !p.path.is_empty())
             .filter_map(|p| {
                 let (paint, width) = *styles.get(p.style as usize)?;
-                Some(Piece { shape: Shape { path: p.path, paint: paint.clone(), width }, from: p.item, inside: p.inside })
+                let mut shape = Shape { width, groups: shapes.get(p.item)?.groups.clone(), ..Shape::fill(p.path, paint.clone()) };
+                groups::carry_ties(&ties, &mut shape);
+                Some(Piece { shape, from: p.item, inside: p.inside })
             })
             .collect(),
     )
@@ -99,8 +105,59 @@ fn assemble(rest: Vec<Shape>, pieces: Vec<(Shape, bool)>) -> (Vec<Shape>, Vec<us
     (shapes.collect(), marked)
 }
 
-/// Draws `new` on top. Returns the drawing, and where the new shapes are in it.
+/// Draws `new` on top, each in the groups it says it's in. Returns the drawing, and where the new
+/// shapes are in it.
 pub fn add(old: &[Shape], new: &[Shape]) -> (Vec<Shape>, Vec<usize>) {
+    let mut all = Changing::new(old);
+    for inside in groups::levels(new) {
+        let some = groups::loose(new, &inside);
+        // A group that wasn't there comes as it is.
+        all.level(&inside, |loose| if loose.is_empty() && !inside.is_empty() { every(some) } else { merge(loose, &some) });
+    }
+    all.done()
+}
+
+/// The same without merging. It looks the same for now, and it's quick.
+pub(crate) fn lay(old: &[Shape], new: &[Shape]) -> Vec<Shape> {
+    let mut all = Changing::new(old);
+    for inside in groups::levels(new) {
+        all.level(&inside, |loose| (loose.iter().cloned().chain(groups::loose(new, &inside)).collect(), Vec::new()));
+    }
+    all.shapes
+}
+
+fn every(shapes: Vec<Shape>) -> (Vec<Shape>, Vec<usize>) {
+    let marked = (0..shapes.len()).collect();
+    (shapes, marked)
+}
+
+/// Puts new shapes in place of some, one for each, on top of what was loose with them. Nothing merges.
+pub fn put_down(old: &[Shape], picked: &[usize], new: &[Shape]) -> (Vec<Shape>, Vec<usize>) {
+    let mut all = Changing::new(old);
+    for inside in groups::levels(picked.iter().filter_map(|n| old.get(*n))) {
+        let mut kept = groups::loose(&without(old, picked), &inside);
+        let first = kept.len();
+        kept.extend(groups::loose(new, &inside));
+        let marked = (first..kept.len()).collect();
+        all.level(&inside, |_| (kept, marked));
+    }
+    all.done()
+}
+
+/// Puts new shapes in place of some, one for each or none at all. A whole group that's only been
+/// `moved` stays exactly as it is, and stays where it was among the others.
+pub(crate) fn replace(old: &[Shape], picked: &[usize], new: &[Shape], moved: bool) -> (Vec<Shape>, Vec<usize>) {
+    let mut all = Changing::new(old);
+    for inside in groups::levels(picked.iter().filter_map(|n| old.get(*n))) {
+        let some = groups::loose(new, &inside);
+        let kept = groups::loose(&without(old, picked), &inside);
+        all.level(&inside, |_| if kept.is_empty() && !inside.is_empty() && moved { every(some) } else { merge(&kept, &some) });
+    }
+    all.done()
+}
+
+/// Draws `new` on top of shapes that are all in the same group with it.
+fn merge(old: &[Shape], new: &[Shape]) -> (Vec<Shape>, Vec<usize>) {
     let new: Vec<Shape> = new.iter().filter(|s| !s.path.is_empty()).cloned().collect();
     if new.is_empty() {
         return (old.to_vec(), Vec::new());
@@ -120,7 +177,7 @@ pub fn add(old: &[Shape], new: &[Shape]) -> (Vec<Shape>, Vec<usize>) {
         // Too much at once, so one at a time. Each lands on top of the ones before it.
         let mut shapes = old.to_vec();
         for s in &new {
-            shapes = add(&shapes, std::slice::from_ref(s)).0;
+            shapes = merge(&shapes, std::slice::from_ref(s)).0;
         }
         let of_new = |s: &Shape| new.iter().zip(&bounds).any(|(n, b)| (&n.paint, n.width) == (&s.paint, s.width) && meet(b, &s.bounds()));
         let marked = (0..shapes.len()).filter(|&n| of_new(&shapes[n])).collect();
@@ -146,8 +203,27 @@ fn add_under(old: &[Shape], new: Shape) -> Vec<Shape> {
     }
 }
 
-/// Cuts everything along a closed outline. Returns the drawing, and which shapes are inside.
-pub fn cut(old: &[Shape], along: &Path) -> Option<(Vec<Shape>, Vec<usize>)> {
+/// Cuts everything loose in a group along a closed outline. Returns the drawing, and which shapes are
+/// inside the outline. Groups in there aren't cut, and only count if all of them is.
+pub fn cut(old: &[Shape], along: &Path, inside: &[Id]) -> Option<(Vec<Shape>, Vec<usize>)> {
+    let cut = cut_loose(&Level::of(old, inside).loose, along)?;
+    let mut all = Changing::new(old);
+    all.level(inside, |_| cut);
+    let within = |s: &Shape| {
+        let b = s.bounds();
+        [b.min, Vec2::new(b.max.x, b.min.y), b.max, Vec2::new(b.min.x, b.max.y)].iter().all(|p| along.contains(*p, &Affine::IDENTITY, RULE))
+    };
+    let grouped = groups::count(&all.shapes, &(0..all.shapes.len()).filter(|n| all.shapes[*n].groups.starts_with(inside)).collect::<Vec<_>>(), inside).0;
+    for g in grouped {
+        let its: Vec<usize> = (0..all.shapes.len()).filter(|n| all.shapes[*n].groups.starts_with(inside) && all.shapes[*n].groups.get(inside.len()) == Some(&g)).collect();
+        if its.iter().all(|n| within(&all.shapes[*n])) {
+            all.marked.extend(its);
+        }
+    }
+    Some(all.done())
+}
+
+fn cut_loose(old: &[Shape], along: &Path) -> Option<(Vec<Shape>, Vec<usize>)> {
     let (near, rest) = touched(old, &[along.bounds()]);
     if near.is_empty() {
         return Some((old.to_vec(), Vec::new()));
@@ -156,9 +232,22 @@ pub fn cut(old: &[Shape], along: &Path) -> Option<(Vec<Shape>, Vec<usize>)> {
     Some(assemble(rest, pieces.into_iter().map(|p| (p.shape, p.inside)).collect()))
 }
 
-pub fn erase(old: &[Shape], along: &Path) -> Option<Vec<Shape>> {
-    let (shapes, inside) = cut(old, along)?;
-    Some(without(&shapes, &inside))
+/// Rubs out what's loose in a group.
+pub fn erase(old: &[Shape], along: &Path, inside: &[Id]) -> Result<Vec<Shape>, Refused> {
+    let level = Level::of(old, inside);
+    let (shapes, gone) = cut_loose(&level.loose, along).ok_or(Refused("That couldn't be erased. Try a slightly different stroke."))?;
+    let left = without(&shapes, &gone);
+    if left == level.loose && crosses_group(old, along, inside) {
+        return Err(Refused("That's in a group. Double-click it with the Select tool to erase inside it."));
+    }
+    Ok(level.put(left))
+}
+
+/// Whether an outline goes over a group that's inside another, or inside none.
+fn crosses_group(shapes: &[Shape], along: &Path, inside: &[Id]) -> bool {
+    let points: Vec<Vec2> = along.flatten(&Affine::IDENTITY, 0.5).into_iter().flat_map(|l| l.points).collect();
+    let grouped = shapes.iter().filter(|s| s.groups.len() > inside.len() && s.groups.starts_with(inside) && meet(&s.bounds(), &along.bounds()));
+    grouped.into_iter().any(|s| points.iter().any(|p| hit(std::slice::from_ref(s), *p, 0.0).is_some()) || s.path.anchors().iter().any(|(_, p)| along.contains(*p, &Affine::IDENTITY, FillRule::NonZero)))
 }
 
 pub fn without(shapes: &[Shape], gone: &[usize]) -> Vec<Shape> {
@@ -233,7 +322,7 @@ fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
 /// A shape, and every other of its kind and color that's joined to it, straight or through others.
 pub fn joined(shapes: &[Shape], to: usize) -> Vec<usize> {
     let Some(first) = shapes.get(to) else { return Vec::new() };
-    let alike = |s: &Shape| s.width.is_some() == first.width.is_some() && s.paint.alike(&first.paint);
+    let alike = |s: &Shape| s.groups == first.groups && s.width.is_some() == first.width.is_some() && s.paint.alike(&first.paint);
     let mut left: Vec<(usize, Edges)> = shapes.iter().enumerate().filter(|(n, s)| *n != to && alike(s)).map(|(n, s)| (n, Edges::of(s))).collect();
     let mut found = vec![to];
     let mut new = vec![Edges::of(first)];
@@ -252,7 +341,7 @@ pub fn with_outlines(shapes: &[Shape], fills: &[usize]) -> Vec<usize> {
     let borders = |s: &Shape| {
         let points: Vec<Vec2> = s.path.flatten(&Affine::IDENTITY, 0.5).into_iter().flat_map(|l| l.points).collect();
         let Some(middle) = points.get(points.len() / 2).filter(|_| s.width.is_some()) else { return false };
-        fills.iter().filter_map(|n| shapes.get(*n)).any(|f| f.width.is_none() && f.path.distance_to_edge(*middle, &Affine::IDENTITY) < 1.5)
+        fills.iter().filter_map(|n| shapes.get(*n)).any(|f| f.width.is_none() && f.groups == s.groups && f.path.distance_to_edge(*middle, &Affine::IDENTITY) < 1.5)
     };
     (0..shapes.len()).filter(|n| fills.contains(n) || borders(&shapes[*n])).collect()
 }
@@ -260,15 +349,18 @@ pub fn with_outlines(shapes: &[Shape], fills: &[usize]) -> Vec<usize> {
 // ----- paint bucket -------------------------------------------------------------------------------
 
 /// Recolors the fill at a point, or fills the closed area around it. Openings up to `gap` wide
-/// count as closed.
-pub fn fill(shapes: &[Shape], at: Vec2, paint: &Paint, gap: f32) -> Result<Vec<Shape>, Refused> {
-    let under = (0..shapes.len()).rev().find(|&n| shapes[n].width.is_none() && shapes[n].path.contains(at, &Affine::IDENTITY, RULE));
+/// count as closed. A fill can be in any group inside this one, but an area is closed by what's loose.
+pub fn fill(shapes: &[Shape], at: Vec2, paint: &Paint, gap: f32, inside: &[Id]) -> Result<Vec<Shape>, Refused> {
+    let under = (0..shapes.len()).rev().find(|&n| shapes[n].width.is_none() && shapes[n].groups.starts_with(inside) && shapes[n].path.contains(at, &Affine::IDENTITY, RULE));
     if let Some(n) = under {
         let changed = shapes[n].clone().painted(paint);
-        return Ok(add(&without(shapes, &[n]), &[changed]).0);
+        return Ok(replace(shapes, &[n], &[changed], false).0);
     }
-    let area = enclosed(shapes, at, gap)?;
-    Ok(add_under(shapes, Shape::fill(area, paint.clone()).painted(paint)))
+    let level = Level::of(shapes, inside);
+    let area = enclosed(&level.loose, at, gap)?;
+    let new = Shape { groups: inside.to_vec(), ..Shape::fill(area, paint.clone()).painted(paint) };
+    let filled = add_under(&level.loose, new);
+    Ok(level.put(filled))
 }
 
 const OPEN: Refused = Refused("That area isn't closed. Close the opening, or let the bucket cross bigger gaps.");
@@ -416,10 +508,10 @@ pub enum Grab {
 }
 
 /// The corner or edge nearest a point, corners first.
-pub fn grab(shapes: &[Shape], at: Vec2, reach: f32) -> Option<Grab> {
+pub fn grab(shapes: &[Shape], at: Vec2, reach: f32, inside: &[Id]) -> Option<Grab> {
     let mut corner: Option<(f32, Vec2)> = None;
     let mut edge: Option<(f32, Grab)> = None;
-    for s in shapes.iter().rev() {
+    for s in shapes.iter().rev().filter(|s| s.groups == inside) {
         let reach = reach + s.width.unwrap_or(0.0) / 2.0;
         if !s.bounds().inflate(reach).contains(at) {
             continue;
@@ -440,17 +532,17 @@ pub fn grab(shapes: &[Shape], at: Vec2, reach: f32) -> Option<Grab> {
             edge = Some((d, Grab::Edge(c, t)));
         }
     }
-    corner.map(|(_, p)| Grab::Corner(p)).or(edge.map(|(_, g)| between_joins(shapes, g)))
+    corner.map(|(_, p)| Grab::Corner(p)).or(edge.map(|(_, g)| between_joins(shapes, g, inside)))
 }
 
 /// Shortens a grabbed edge to the stretch between the nearest points other shapes have on it.
 /// Bending more than that would tear them apart.
-fn between_joins(shapes: &[Shape], grab: Grab) -> Grab {
+fn between_joins(shapes: &[Shape], grab: Grab, inside: &[Id]) -> Grab {
     let Grab::Edge(c, t) = grab else { return grab };
     let mut around = Rect::from_points(c[0], c[1]);
     around.include(c[2]);
     around.include(c[3]);
-    let near = shapes.iter().filter(|s| meet(&s.path.bounds(), &around));
+    let near = shapes.iter().filter(|s| s.groups == inside && meet(&s.path.bounds(), &around));
     let points = near.flat_map(|s| s.path.anchors()).map(|(_, p)| p);
     let inner = points.filter(|p| around.inflate(SNAP).contains(*p) && p.distance(c[0]) > SNAP && p.distance(c[3]) > SNAP);
     let (mut from, mut to) = (0.0f32, 1.0f32);
@@ -474,26 +566,42 @@ pub(crate) fn turns(a: &raw::Cubic, b: &raw::Cubic) -> bool {
     (a[3] - a[0]).normalized().dot((b[3] - b[0]).normalized()) < 0.985
 }
 
-pub fn reshape(shapes: &[Shape], grab: Grab, by: Vec2, curves: Curves) -> Option<Vec<Shape>> {
-    if let (Grab::Corner(p), Curves::Flow { unify }) = (grab, curves) {
-        let (rest, changed) = corners::flow(shapes, p, by, unify)?;
-        return Some(add(&rest, &changed).0);
+/// Pulls on an edge or corner of what's loose in a group.
+pub fn reshape(shapes: &[Shape], grab: Grab, by: Vec2, curves: Curves, inside: &[Id]) -> Option<Vec<Shape>> {
+    let level = Level::of(shapes, inside);
+    let new = match grab {
+        Grab::Corner(p) => move_loose_points(&level.loose, &[p], by, curves)?,
+        Grab::Edge(edge, t) => bend(&level.loose, &edge, t, by)?,
+    };
+    Some(level.put(new))
+}
+
+/// Moves points of what's loose in a group, along with the points they're grouped with.
+pub fn move_points(shapes: &[Shape], points: &[Vec2], by: Vec2, curves: Curves, inside: &[Id]) -> Option<Vec<Shape>> {
+    let level = Level::of(shapes, inside);
+    let new = move_loose_points(&level.loose, points, by, curves)?;
+    Some(level.put(new))
+}
+
+fn move_loose_points(shapes: &[Shape], points: &[Vec2], by: Vec2, curves: Curves) -> Option<Vec<Shape>> {
+    let moves = groups::together(shapes, points);
+    let (rest, mut changed) = corners::moved(shapes, &moves, by, curves)?;
+    for t in changed.iter_mut().flat_map(|s| &mut s.ties) {
+        if moves.iter().any(|p| p.distance(t.at) <= SNAP) {
+            t.at = t.at + by;
+        }
     }
+    Some(merge(&rest, &changed).0)
+}
+
+fn bend(shapes: &[Shape], edge: &raw::Cubic, t: f32, by: Vec2) -> Option<Vec<Shape>> {
+    let bent = raw::bend(edge, t, by)?;
     let mut rest = Vec::new();
     let mut changed = Vec::new();
     for s in shapes {
         let mut path = s.path.clone();
         path.close_explicitly();
-        let moved = match grab {
-            Grab::Edge(old, t) => raw::follow(&mut path, &old, &raw::bend(&old, t, by)?, SNAP) > 0,
-            Grab::Corner(p) => {
-                let anchors = raw::anchors_at(&mut path, p, SNAP);
-                // Not `any`, which would stop at the first one that moves.
-                #[allow(clippy::unnecessary_fold)]
-                anchors.into_iter().fold(false, |moved, a| path.move_anchor(a, by) || moved)
-            }
-        };
-        if moved { changed.push(Shape { path, ..s.clone() }) } else { rest.push(s.clone()) }
+        if raw::follow(&mut path, edge, &bent, SNAP) > 0 { changed.push(Shape { path, ..s.clone() }) } else { rest.push(s.clone()) }
     }
-    (!changed.is_empty()).then(|| add(&rest, &changed).0)
+    (!changed.is_empty()).then(|| merge(&rest, &changed).0)
 }

@@ -245,12 +245,12 @@ impl App {
         let paint = ui.painter();
         paint.rect_filled(rect, CornerRadius::same(4), back);
         let family = if on { FontFamily::Name(FILLED.into()) } else { FontFamily::Proportional };
-        paint.text(pos2(rect.center().x, rect.top() + 14.0), Align2::CENTER_CENTER, icons::of(e.action), FontId::new(19.0, family), ink);
+        paint.text(pos2(rect.center().x, rect.top() + 12.5), Align2::CENTER_CENTER, icons::of(e.action), FontId::new(19.0, family), ink);
         let small = FontId::proportional(10.5);
         let mut words = egui::text::LayoutJob::simple_singleline(e.name.to_owned(), small.clone(), ink);
         words.append(&format!("({keys})"), 3.0, egui::TextFormat::simple(small, soft));
         let words = paint.layout_job(words);
-        paint.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - 4.0 - words.size().y), words, ink);
+        paint.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - 2.5 - words.size().y), words, ink);
         if tip(r, e.name, &keys, help::about(e.action)).clicked() {
             self.act(e.action, &ui.ctx().clone());
         }

@@ -68,29 +68,29 @@ fn moving_a_shape_away_leaves_the_hole_it_cut() {
 #[test]
 fn erasing_splits_fills_and_lines() {
     let d = draw(&[rect(0.0, 0.0, 100.0, 40.0, RED), line(v(-20.0, 20.0), v(120.0, 20.0))]);
-    let left = art::erase(&d, &Path::rect(40.0, -10.0, 20.0, 60.0)).unwrap();
+    let left = art::erase(&d, &Path::rect(40.0, -10.0, 20.0, 60.0), &[]).unwrap();
     assert_eq!(at(&left, 50.0, 10.0), None);
     assert_eq!(at(&left, 50.0, 20.0), None);
     assert_eq!((at(&left, 20.0, 10.0), at(&left, 80.0, 10.0), at(&left, 20.0, 20.0)), (Some(RED), Some(RED), Some(BLUE)));
-    assert_eq!(art::erase(&left, &Path::rect(-100.0, -100.0, 400.0, 400.0)).unwrap(), []);
+    assert_eq!(art::erase(&left, &Path::rect(-100.0, -100.0, 400.0, 400.0), &[]).unwrap(), []);
 }
 
 #[test]
 fn the_bucket_fills_closed_areas_only() {
     let (a, b, c, d) = (v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0));
     let closed = draw(&[line(a, b), line(b, c), line(c, d), line(d, a)]);
-    let filled = art::fill(&closed, v(50.0, 50.0), &RED, 0.0).unwrap();
+    let filled = art::fill(&closed, v(50.0, 50.0), &RED, 0.0, &[]).unwrap();
     assert_eq!(at(&filled, 50.0, 50.0), Some(RED));
     assert_eq!(at(&filled, 0.0, 50.0), Some(BLUE), "the fill covered the line");
     assert!((area(&filled) - 10_000.0).abs() < 20.0);
-    assert!(art::fill(&closed, v(150.0, 50.0), &RED, 48.0).is_err(), "filled the outside");
+    assert!(art::fill(&closed, v(150.0, 50.0), &RED, 48.0, &[]).is_err(), "filled the outside");
     // Recoloring joins it to its neighbors of the same color.
-    let blue = art::fill(&filled, v(50.0, 50.0), &BLUE, 0.0).unwrap();
+    let blue = art::fill(&filled, v(50.0, 50.0), &BLUE, 0.0, &[]).unwrap();
     assert_eq!(at(&blue, 50.0, 50.0), Some(BLUE));
 
     let open = draw(&[line(a, b), line(b, c), line(c, d), line(d, v(0.0, 8.0))]);
-    assert!(art::fill(&open, v(50.0, 50.0), &RED, 0.0).is_err());
-    let filled = art::fill(&open, v(50.0, 50.0), &RED, 12.0).unwrap();
+    assert!(art::fill(&open, v(50.0, 50.0), &RED, 0.0, &[]).is_err());
+    let filled = art::fill(&open, v(50.0, 50.0), &RED, 12.0, &[]).unwrap();
     assert!((area(&filled) - 10_000.0).abs() < 120.0, "area {}", area(&filled));
     assert_eq!((at(&filled, 96.0, 96.0), at(&filled, -10.0, 5.0)), (Some(RED), None));
 }
@@ -107,28 +107,28 @@ fn the_bucket_fills_a_circle_drawn_with_the_brush() {
         (0..=60).map(|k| (from + (to - from) * k as f32 / 60.0).to_radians()).map(|a| v(300.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin())).collect()
     };
     let closed = draw(&[Shape::fill(stroke(&ring(0.0, 370.0), 8.0), BLUE)]);
-    let filled = art::fill(&closed, v(300.0, 300.0), &RED, 0.0).unwrap();
+    let filled = art::fill(&closed, v(300.0, 300.0), &RED, 0.0, &[]).unwrap();
     assert_eq!((at(&filled, 300.0, 300.0), at(&filled, 385.0, 300.0)), (Some(RED), Some(RED)));
     // A gap of about 9 px.
     let open = draw(&[Shape::fill(stroke(&ring(0.0, 351.0), 8.0), BLUE)]);
-    assert!(art::fill(&open, v(300.0, 300.0), &RED, 0.0).is_err());
-    let filled = art::fill(&open, v(300.0, 300.0), &RED, 24.0).unwrap();
+    assert!(art::fill(&open, v(300.0, 300.0), &RED, 0.0, &[]).is_err());
+    let filled = art::fill(&open, v(300.0, 300.0), &RED, 24.0, &[]).unwrap();
     assert_eq!((at(&filled, 300.0, 300.0), at(&filled, 220.0, 300.0), at(&filled, 420.0, 300.0)), (Some(RED), Some(RED), None));
 }
 
 #[test]
 fn pulling_an_edge_bends_both_shapes_along_it() {
     let d = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED), rect(100.0, 0.0, 100.0, 100.0, BLUE)]);
-    let grab = art::grab(&d, v(101.0, 50.0), 4.0).unwrap();
+    let grab = art::grab(&d, v(101.0, 50.0), 4.0, &[]).unwrap();
     assert!(matches!(grab, Grab::Edge(..)));
-    let bent = art::reshape(&d, grab, v(30.0, 0.0), Curves::Stiff).unwrap();
+    let bent = art::reshape(&d, grab, v(30.0, 0.0), Curves::Stiff, &[]).unwrap();
     assert_eq!((at(&bent, 120.0, 50.0), at(&bent, 104.0, 3.0), at(&bent, 140.0, 50.0)), (Some(RED), Some(BLUE), Some(BLUE)));
     assert!((area(&bent) - 20_000.0).abs() < 40.0, "a crack or an overlap opened between them");
     // A corner takes both edges with it.
-    let grab = art::grab(&d, v(1.0, 1.0), 4.0).unwrap();
+    let grab = art::grab(&d, v(1.0, 1.0), 4.0, &[]).unwrap();
     assert!(matches!(grab, Grab::Corner(_)));
     for curves in [Curves::Stiff, Curves::Flow { unify: 5.0 }] {
-        let pulled = art::reshape(&d, grab, v(-50.0, -50.0), curves).unwrap();
+        let pulled = art::reshape(&d, grab, v(-50.0, -50.0), curves, &[]).unwrap();
         assert_eq!(at(&pulled, -30.0, -30.0), Some(RED));
     }
 }
@@ -136,7 +136,7 @@ fn pulling_an_edge_bends_both_shapes_along_it() {
 #[test]
 fn a_marquee_cuts_what_it_crosses() {
     let d = draw(&[rect(0.0, 0.0, 100.0, 100.0, RED)]);
-    let (cut, inside) = art::cut(&d, &Path::rect(50.0, -10.0, 100.0, 200.0)).unwrap();
+    let (cut, inside) = art::cut(&d, &Path::rect(50.0, -10.0, 100.0, 200.0), &[]).unwrap();
     assert_eq!((cut.len(), inside.len()), (2, 1));
     let half = &cut[inside[0]];
     assert!((area(std::slice::from_ref(half)) - 5000.0).abs() < 20.0);
@@ -145,7 +145,7 @@ fn a_marquee_cuts_what_it_crosses() {
 #[test]
 fn a_marquee_cuts_every_shape_in_its_way() {
     let d = draw(&[rect(600.0, 300.0, 400.0, 400.0, RED), rect(700.0, 400.0, 100.0, 100.0, BLUE)]);
-    let (cut, inside) = art::cut(&d, &Path::rect(500.0, 200.0, 250.0, 600.0)).unwrap();
+    let (cut, inside) = art::cut(&d, &Path::rect(500.0, 200.0, 250.0, 600.0), &[]).unwrap();
     let picked: Vec<Shape> = inside.iter().map(|n| cut[*n].clone()).collect();
     let rest = art::without(&cut, &inside);
     for (x, y, p) in [(650.0, 350.0, Some(RED)), (720.0, 450.0, Some(BLUE)), (780.0, 450.0, None), (900.0, 650.0, None)] {
@@ -198,7 +198,7 @@ fn a_long_messy_drawing_stays_right() {
         let paint = paints[rng.usize(..4)].clone();
         let began = Instant::now();
         if n % 7 == 6 {
-            if let Some(left) = art::erase(&d, &path) {
+            if let Ok(left) = art::erase(&d, &path, &[]) {
                 d = left;
                 for q in &points[2..18] {
                     checked += 1;
@@ -208,7 +208,7 @@ fn a_long_messy_drawing_stays_right() {
         } else if n % 7 == 5 {
             d = art::add(&d, &[Shape::line(Path::line(points[0], points[19]), paint, 3.0)]).0;
         } else if n % 7 == 4 {
-            match art::fill(&d, points[10], &paint, 12.0) {
+            match art::fill(&d, points[10], &paint, 12.0, &[]) {
                 Ok(new) => {
                     d = new;
                     checked += 1;
@@ -250,7 +250,7 @@ fn the_bucket_crosses_gaps_reliably() {
             .collect();
         let d = draw(&[Shape::fill(stroke(&ring, size), BLUE)]);
         let began = Instant::now();
-        if let Ok(d) = art::fill(&d, v(400.0, 400.0), &RED, 24.0) {
+        if let Ok(d) = art::fill(&d, v(400.0, 400.0), &RED, 24.0, &[]) {
             filled += 1;
             let outside = (0..36).map(|k| (k as f32 * 10.0).to_radians()).map(|a| at(&d, 400.0 + (r + 40.0) * a.cos(), 400.0 + (r + 40.0) * a.sin()));
             leaked += usize::from(outside.flatten().count() > 0 || at(&d, 400.0, 400.0) != Some(RED));

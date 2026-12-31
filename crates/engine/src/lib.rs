@@ -11,6 +11,7 @@ pub mod editor;
 pub mod effects;
 pub mod file;
 pub mod gradient;
+pub mod groups;
 pub mod palette;
 pub mod picture;
 pub mod playback;
@@ -24,7 +25,7 @@ pub mod tone;
 
 pub use command::{Change, Command, CopiedItem, Done, Edge, Onto, Refused};
 pub use editor::Editor;
-pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
+pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Tie, Timeline};
 pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer};
 pub use gradient::{Gradient, Grip, Past, Stop};
 pub use effects::{Effect, Target, Transition, What};
