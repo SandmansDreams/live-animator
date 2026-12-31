@@ -88,7 +88,7 @@ fn a_scene_cannot_go_inside_itself() {
         let layer = p.scene(inside).unwrap().timeline.layers[0].id;
         assert!(t.0.run(&Command::PlaceScene { scene, layer, frame: 0, at: v(0.0, 0.0) }).is_err());
         let copy = Item::new(Tick::ZERO, p.rate.frame(), Kind::Instance(Instance::new(scene, v(0.0, 0.0), v(0.0, 0.0))));
-        assert!(t.0.run(&Command::Paste { layer, frame: 5, items: vec![(0, copy)] }).is_err());
+        assert!(t.0.run(&Command::Paste { layer, frame: 5, items: vec![CopiedItem { down: 0, guide: false, item: copy }] }).is_err());
     }
     assert!(t.0.run(&Command::DeleteScene(a)).is_err(), "deleted a scene that's in use");
 }
@@ -413,7 +413,21 @@ fn keeping_the_frames_keeps_what_every_frame_shows() {
     t.run(Command::SetPlaces { places: vec![(i, Place::at(v(400.0, 250.0)))], frame: 11 });
     let before: Vec<_> = (0..13).map(|f| t.seen(f)).collect();
     for r in [Rate::whole(12).unwrap(), Rate::COMMON[4], Rate::whole(60).unwrap()] {
-        t.run(Command::Retime { rate: r, clips: false });
+        t.run(Command::SetRateKeepingFrames { rate: r, clips: false });
         assert_eq!((0..13).map(|f| t.seen(f)).collect::<Vec<_>>(), before, "at {r}");
     }
+}
+
+#[test]
+fn a_long_guide_never_makes_the_film_longer() {
+    let mut t = T::new();
+    let l = t.layer(0);
+    let art = t.dots(l, &[(0, 100.0)])[0];
+    t.run(Command::AddLayer { beside: Some(l), below: true, guide: true });
+    let guide = t.layer(1);
+    let long = t.dots(guide, &[(0, 500.0), (1, 500.0), (2, 500.0)]);
+    let before = t.0.project().main.end();
+    let i = t.run(Command::MakeScene([vec![art], long].concat()));
+    let p = t.0.project();
+    assert_eq!((p.main.end(), p.main.item(i).unwrap().1.len), (before, before));
 }

@@ -121,15 +121,16 @@ pub enum Command {
     SetEase { item: Id, frame: i64, ease: Ease },
     SetLooping { item: Id, looping: bool },
     /// Copies of items, each with how many layers down it goes. Their starts count from `frame`.
-    Paste { layer: Id, frame: i64, items: Vec<(usize, Item)> },
+    Paste { layer: Id, frame: i64, items: Vec<CopiedItem> },
     AddSwatch(Swatch),
     ChangeSwatch(Swatch),
     DeleteSwatch(Id),
     /// Everything stays at the same moment, and moves to the nearest new frame.
     SetRate(Rate),
     /// Everything stays on the same frame, so it plays faster or slower. Clips stay where they are
-    /// at the speed they had, unless `clips` is set.
-    Retime { rate: Rate, clips: bool },
+    /// at the speed they had, unless `clips` is set. Images aren't clips here: like drawings, they
+    /// have no speed.
+    SetRateKeepingFrames { rate: Rate, clips: bool },
     SetStage(u32, u32),
     SetBackground(Color),
     /// `None` goes back to the user's own setting.
@@ -172,6 +173,19 @@ pub struct Done {
     pub frame: Option<i64>,
     /// Where the shapes it drew or changed are in their drawing.
     pub shapes: Vec<usize>,
+    /// The layer it added, if adding one is what it's for.
+    pub layer: Option<Id>,
+}
+
+/// An item that was copied, and what's known about where it was.
+#[derive(Clone, Debug)]
+pub struct CopiedItem {
+    /// How many layers below the top one it was.
+    pub down: usize,
+    /// Whether it was on a guide layer, so one that's made for it is a guide too.
+    pub guide: bool,
+    /// Its start counts from the first one that was copied.
+    pub item: Item,
 }
 
 type Outcome = Result<Done, Refused>;
@@ -248,7 +262,7 @@ impl Command {
             Command::AddSwatch(_) => "Add Swatch",
             Command::ChangeSwatch(_) => "Change Swatch",
             Command::DeleteSwatch(_) => "Delete Swatch",
-            Command::SetRate(_) | Command::Retime { .. } => "Change Frame Rate",
+            Command::SetRate(_) | Command::SetRateKeepingFrames { .. } => "Change Frame Rate",
             Command::SetStage(..) => "Change Stage Size",
             Command::SetBackground(_) => "Change Background",
             Command::SetSetting { .. } => "Change Project Setting",
@@ -270,7 +284,7 @@ impl Command {
         }
         let d = drawing_mut(layer, rate, *frame)?;
         *d = Arc::new(d.with(d.shapes().iter().chain(shapes).cloned().collect()));
-        Ok(Done { project: p, items, frame: None, shapes: Vec::new() })
+        Ok(Done { project: p, items, frame: None, shapes: Vec::new(), layer: None })
     }
 
     /// The same as `apply`, for a stroke already shown by `draw_loosely`. A cel it makes is the
@@ -344,7 +358,7 @@ impl Command {
         let mut done = Changes::default();
         match self {
             Command::SetRate(rate) => set_rate(&mut p, *rate),
-            Command::Retime { rate, clips } => arrange::retime(&mut p, *rate, *clips)?,
+            Command::SetRateKeepingFrames { rate, clips } => arrange::set_rate_keeping_frames(&mut p, *rate, *clips)?,
             Command::SetStage(w, h) => {
                 if !(1..=16_384).contains(w) || !(1..=16_384).contains(h) {
                     return Err(Refused("The stage has to be between 1 and 16,384 pixels each way."));
@@ -402,10 +416,10 @@ impl Command {
                 put_free(p.timeline_mut(home).ok_or(GONE)?, rate, *layer, item)?;
             }
             Command::Paste { layer, frame, items } => {
-                for scene in items.iter().filter_map(|(_, i)| i.instance()).map(|i| i.scene) {
+                for scene in items.iter().filter_map(|c| c.item.instance()).map(|i| i.scene) {
                     fits(&p, home, scene)?;
                 }
-                if items.iter().filter_map(|(_, i)| i.clip()).any(|c| p.media(c.media).is_none()) {
+                if items.iter().filter_map(|c| c.item.clip()).any(|c| p.media(c.media).is_none()) {
                     return Err(Refused("The file that uses has been removed from the library."));
                 }
                 done.items = paste(p.timeline_mut(home).ok_or(GONE)?, rate, *layer, *frame, items)?;
@@ -478,16 +492,14 @@ impl Command {
         }
         arrange::tidy_links(&mut p);
         arrange::tidy_transitions(&mut p);
-        Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes })
+        Ok(Done { project: p, items: done.items, frame: done.frame, shapes: done.shapes, layer: done.layer })
     }
 
     /// The commands that only change one timeline.
     fn apply_to(&self, t: &mut Timeline, around: &Around, done: &mut Changes) -> Result<(), Refused> {
         let rate = around.rate;
         match self {
-            Command::AddLayer { beside, below, guide } => {
-                add_layer(t, *beside, *below, *guide);
-            }
+            Command::AddLayer { beside, below, guide } => done.layer = Some(add_layer(t, *beside, *below, *guide)),
             Command::DeleteLayer(id) => {
                 let n = place(t, *id)?;
                 if t.layers.len() == 1 {
@@ -704,6 +716,7 @@ struct Changes {
     items: Vec<Id>,
     frame: Option<i64>,
     shapes: Vec<usize>,
+    layer: Option<Id>,
 }
 
 // ----- layers -------------------------------------------------------------------------------------
@@ -717,12 +730,20 @@ fn layer_mut(t: &mut Timeline, layer: Id) -> Result<&mut Layer, Refused> {
     Ok(Arc::make_mut(&mut t.layers[n]))
 }
 
-/// Returns where it went.
-fn add_layer(t: &mut Timeline, beside: Option<Id>, below: bool, guide: bool) -> usize {
+fn add_layer(t: &mut Timeline, beside: Option<Id>, below: bool, guide: bool) -> Id {
     let at = beside.and_then(|id| place(t, id).ok()).map_or(0, |n| n + usize::from(below));
     let name = if guide { new_name(t, "Guide") } else { layer_name(t) };
-    t.layers.insert(at, Arc::new(Layer { guide, ..Layer::new(name) }));
-    at
+    let new = Layer { guide, ..Layer::new(name) };
+    let id = new.id;
+    t.layers.insert(at, Arc::new(new));
+    id
+}
+
+/// Adds a layer just above the one at `n`, which takes its place. What comes from a guide stays a
+/// guide.
+fn add_layer_over(t: &mut Timeline, n: usize) {
+    let (beside, guide) = (t.layers[n].id, t.layers[n].guide);
+    add_layer(t, Some(beside), false, guide);
 }
 
 fn layer_name(t: &Timeline) -> String {
@@ -889,9 +910,7 @@ fn put_free(t: &mut Timeline, rate: Rate, layer: Id, item: Item) -> Result<(), R
     let n = place(t, layer)?;
     let taken = t.layers[n].items.iter().any(|i| i.start < item.end() && item.start < i.end());
     if taken || t.layers[n].hidden {
-        // What comes from a guide stays a guide.
-        let guide = t.layers[n].guide;
-        add_layer(t, Some(layer), false, guide);
+        add_layer_over(t, n);
     }
     put(Arc::make_mut(&mut t.layers[n]), item, rate);
     Ok(())
@@ -922,9 +941,10 @@ fn make_scene(p: &mut Project, home: Option<Id>, ids: &[Id]) -> Result<Id, Refus
     // A tween moves the whole scene, so the artwork in it holds still.
     let tween = if let [(_, one)] = taken.as_mut_slice() { one.tween.take() } else { None };
     let start = rate.frames(rate.frame_at(taken.iter().map(|(_, i)| i.start).min().unwrap_or_default()));
-    let end = taken.iter().map(|(_, i)| i.end()).max().unwrap_or_default();
     // Guides stay guides inside the scene, but it goes on a normal layer if any of it was on one.
     let mixed = taken.iter().any(|(n, _)| !t.layers[*n].guide);
+    // It's as long as the scene, which guides don't add to. Any longer and it would start again.
+    let end = taken.iter().filter(|(n, _)| !mixed || !t.layers[*n].guide).map(|(_, i)| i.end()).max().unwrap_or_default();
     let top = taken.iter().map(|(n, _)| *n).filter(|n| !mixed || !t.layers[*n].guide).min().unwrap_or(0);
     let mut layers: Vec<(usize, Layer)> = Vec::new();
     for (n, item) in taken {
@@ -991,17 +1011,19 @@ fn make_scene_of(p: &mut Project, home: Option<Id>, layer: Id, frame: i64, from:
     Ok(id)
 }
 
-fn paste(t: &mut Timeline, rate: Rate, layer: Id, frame: i64, items: &[(usize, Item)]) -> Result<Vec<Id>, Refused> {
+fn paste(t: &mut Timeline, rate: Rate, layer: Id, frame: i64, items: &[CopiedItem]) -> Result<Vec<Id>, Refused> {
     let first = place(t, layer)?;
     let mut made = Vec::new();
     let mut links: HashMap<Id, Id> = HashMap::new();
-    for (down, item) in items {
+    for CopiedItem { down, guide, item } in items {
         while t.layers.len() <= first + down {
             let last = t.layers.last().map(|l| l.id);
-            add_layer(t, last, true, false);
+            // Only the one it goes on. There can be others in between.
+            let guide = *guide && t.layers.len() == first + down;
+            add_layer(t, last, true, guide);
         }
         let link = item.link.map(|l| *links.entry(l).or_insert_with(Id::new));
-        let start = if item.clip().is_some() { item.start } else { rate.frames(rate.nearest(item.start)) };
+        let start = if item.clip().is_some() { item.start } else { rate.snap(item.start) };
         let item = Item { id: Id::new(), start: start + rate.frames(frame.max(0)), link, ..item.clone() };
         made.push(item.id);
         put(Arc::make_mut(&mut t.layers[first + down]), item, rate);
@@ -1078,7 +1100,7 @@ fn tween(t: &mut Timeline, around: &Around, ids: &[Id]) -> Result<(Vec<Id>, i64)
         start_tween(item_mut(t, *id)?)?;
         let item = t.item(*id).ok_or(GONE)?.1;
         if rate.count(item.len) < 2 {
-            let more = rate.frames(rate.nearest(Tick(TWEEN_SECONDS * Tick::PER_SECOND))) - item.len;
+            let more = rate.snap(Tick(TWEEN_SECONDS * Tick::PER_SECOND)) - item.len;
             let more = more.min(arrange::room_after(t, *id));
             resize(t, around, *id, Edge::End, more)?;
         }
@@ -1300,8 +1322,7 @@ fn place_media(p: &mut Project, home: Option<Id>, media: &[Media], layer: Id, (a
                 let row = place(t, layer)?;
                 let taken: Vec<&Item> = overlapping(&t.layers[row], at, at + len).collect();
                 if t.layers[row].hidden || onto == Onto::NewLayer || (onto == Onto::FreeSpace && !taken.is_empty()) {
-                    let guide = t.layers[row].guide;
-                    add_layer(t, Some(layer), false, guide);
+                    add_layer_over(t, row);
                     layer = t.layers[row].id;
                     if m.kind == MediaKind::Audio {
                         let name = sound_name(t);

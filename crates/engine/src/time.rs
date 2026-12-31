@@ -101,6 +101,10 @@ impl Rate {
     pub fn nearest(self, t: Tick) -> i64 {
         self.frame_at(Tick(t.0 + self.frame().0 / 2))
     }
+    /// The start of the frame that's closest to `t`.
+    pub fn snap(self, t: Tick) -> Tick {
+        self.frames(self.nearest(t))
+    }
     /// The first frame start at or after `t`.
     pub fn round_up(self, t: Tick) -> Tick {
         self.frames(self.frame_at(Tick(t.0 + self.frame().0 - 1)))

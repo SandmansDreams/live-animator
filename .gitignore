@@ -150,3 +150,6 @@ out/
 
 # Made by crates/app/examples/samples.rs, and full of paths on one computer
 /samples
+
+# macOS folder settings
+.DS_Store

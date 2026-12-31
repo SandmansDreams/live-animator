@@ -4,7 +4,7 @@ mod mp4;
 mod reel;
 mod swf_file;
 
-use engine::{Id, Item, Layer, Project, Tick, Timeline};
+use engine::{Id, Item, Project, Tick, Timeline};
 use geom::Rect;
 use reel::Reel;
 use render::studio::Studio;
@@ -95,7 +95,7 @@ fn unwritten(why: impl std::fmt::Display) -> Stopped {
 /// Makes the file. Takes a while, so call it from a thread of its own. If it's stopped, whatever
 /// was at that place before is still there.
 pub fn run(job: &Job, progress: &Progress) -> Result<(), Stopped> {
-    let project = Arc::new(finished(&job.project, job.hidden));
+    let project = Arc::new(job.project.finished(job.hidden));
     let timeline = project.timeline(job.which).ok_or_else(|| failed("That scene isn't in the project."))?;
     let count = project.rate.count(timeline.end());
     if count < 1 && !matches!(job.what, What::Picture { .. }) {
@@ -151,31 +151,6 @@ impl Drop for Part {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-/// The project as an export sees it: without its guide layers, and with the hidden ones back if
-/// they're wanted.
-pub fn finished(project: &Project, hidden: bool) -> Project {
-    let mut p = project.clone();
-    let hides = |l: &Layer| l.guide || (l.hidden && !hidden);
-    let settle = |t: &mut Arc<Timeline>| {
-        if t.layers.iter().all(|l| l.hidden == hides(l)) {
-            return;
-        }
-        for l in &mut Arc::make_mut(t).layers {
-            let hide = hides(l);
-            if l.hidden != hide {
-                Arc::make_mut(l).hidden = hide;
-            }
-        }
-    };
-    settle(&mut p.main);
-    for s in &mut p.scenes {
-        if s.timeline.layers.iter().any(|l| l.hidden != hides(l)) {
-            settle(&mut Arc::make_mut(s).timeline);
-        }
-    }
-    p
 }
 
 /// Every timeline that can be seen or heard from one of them, that one included. Each is looked at

@@ -68,7 +68,8 @@ Rules:
 - **Dropping one item on another overwrites what's under it.** Holding a key inserts it instead, moving later items along.
 - **Effects go on an item or a whole layer.** An effect that doesn't apply does nothing.
 - **When a video's frame rate differs from the project's**, the app offers to convert the video or the project.
-- **Changing the project's frame rate keeps everything at the same moment.** Cels move to the nearest new frame.
+- **Changing the project's frame rate asks what to keep.** Keeping the timing leaves everything at the same moment, and cels move to the nearest new frame. Keeping the frames leaves everything on the same frame, so it plays faster or slower. Video and audio only change speed with it if you say so.
+- **Guide layers** show on the timeline they're on, but never in an export or in a scene's instances. They don't make either any longer.
 
 ### The window
 
@@ -140,7 +141,7 @@ Project
 │  ├─ scenes, each with a timeline
 │  └─ media
 └─ main timeline
-   └─ layers, each with effects, and able to be hidden or frozen
+   └─ layers, each with effects, and able to be hidden, frozen or a guide
       └─ items, each with a start, a length, effects and an optional link
          ├─ cel:         a drawing held for N frames
          ├─ frame group: cels that move together

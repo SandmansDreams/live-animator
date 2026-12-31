@@ -209,6 +209,32 @@ fn a_quick_preview_plays_until_something_changes() {
 }
 
 #[test]
+fn a_preview_stops_where_the_film_does() {
+    let dir = folder();
+    let off = (engine::settings::LOOP.to_owned(), engine::settings::Value::Toggle(false));
+    engine::settings::save(&live_animator::Folders::inside(dir.path()).settings, &[off].into()).unwrap();
+    let mut w = with_square(&dir);
+    let end = w.state().project().rate.count(w.state().timeline().end());
+    w.state_mut().run(&engine::Command::AddLayer { beside: None, below: false, guide: true });
+    let guide = w.state().layer;
+    assert!(w.state().timeline().layer(guide).unwrap().guide, "the new layer isn't the current one");
+    w.state_mut().run(&engine::Command::NewCel { layer: guide, frame: 0, hold: end + 200, copy: false });
+    key(&mut w, CMD, Key::Enter);
+    settle(&mut w);
+    assert!(w.state().is_previewing());
+    let began = std::time::Instant::now();
+    while w.state().playing.is_some() {
+        assert!(began.elapsed().as_secs() < 20, "it never stopped");
+        w.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(w.state().frame(), end - 1);
+    // Playing it again starts from the beginning.
+    plain(&mut w, Key::Space);
+    assert!(w.state().is_previewing() && w.state().frame() < end - 1);
+}
+
+#[test]
 fn a_scene_previews_all_of_itself_where_it_is() {
     let dir = folder();
     let mut w = with_square(&dir);

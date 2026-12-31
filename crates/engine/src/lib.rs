@@ -20,7 +20,7 @@ pub mod settings;
 pub mod time;
 pub mod title;
 
-pub use command::{Change, Command, Done, Edge, Onto, Refused};
+pub use command::{Change, Command, CopiedItem, Done, Edge, Onto, Refused};
 pub use editor::Editor;
 pub use project::{Cel, Color, Drawing, Id, Item, Kind, Layer, Paint, Project, Shape, Timeline};
 pub use picture::{Group, Look, Picture, Placed, evaluate, evaluate_in, evaluate_layer};

@@ -74,6 +74,25 @@ fn the_project_can_take_the_videos_frame_rate() {
 }
 
 #[test]
+fn taking_a_videos_frame_rate_asks_what_happens_to_drawings() {
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    w.state_mut().run(&Command::AddLayer { beside: None, below: false, guide: false });
+    let layer = w.state().layer;
+    w.state_mut().run(&Command::NewCel { layer, frame: 4, hold: 10, copy: false });
+    w.run_steps(2);
+    let onto = at(&w, "Layer 1", 0.2);
+    drop_files(&mut w, onto, &[&counting()]);
+    push(&mut w, "Convert the Project to 30 fps");
+    push(&mut w, "Keep the frames");
+    push(&mut w, "Change Frame Rate");
+    assert_eq!(w.state().project().rate.to_string(), "30");
+    let cel = w.state().project().items().find(|i| !i.cels().is_empty()).unwrap().clone();
+    let rate = w.state().project().rate;
+    assert_eq!((rate.frame_at(cel.start), rate.count(cel.len)), (4, 10));
+}
+
+#[test]
 fn splitting_trimming_and_moving_linked_clips() {
     let dir = folder();
     let mut w = with_video(&dir);

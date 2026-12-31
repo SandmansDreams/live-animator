@@ -250,7 +250,7 @@ fn random_editing_never_breaks_the_timeline() {
                 17 => Command::DeleteKey { item: one, frame },
                 18 => Command::MoveKey { item: one, frame, to: r.i64(0..40) },
                 19 => Command::SetLooping { item: one, looping: r.bool() },
-                20 => Command::Paste { layer: l, frame, items: instances(&some).into_iter().map(|i| (r.usize(..3), i)).collect() },
+                20 => Command::Paste { layer: l, frame, items: instances(&some).into_iter().map(|item| CopiedItem { down: r.usize(..3), guide: r.bool(), item }).collect() },
                 21 if !p.scenes.is_empty() => Command::DeleteScene(p.scenes[r.usize(..p.scenes.len())].id),
                 22 => match t.layer(l).and_then(|l| l.item_at(p.rate.frames(frame))?.drawing_at(p.rate.frames(frame)).cloned()) {
                     Some(from) if !from.is_empty() => Command::MakeSceneOf { layer: l, frame, from, shapes: vec![0] },
@@ -268,7 +268,7 @@ fn random_editing_never_breaks_the_timeline() {
                 32 => Command::Unlink(some),
                 33 => Command::BreakIntoFrames(vec![one]),
                 34 => Command::SetLevels { item: one, levels: vec![Level { at: ticks(&mut r), db: -6.0 }, Level { at: ticks(&mut r), db: 3.0 }] },
-                35 => Command::Retime { rate: Rate::COMMON[r.usize(..9)], clips: r.bool() },
+                35 => Command::SetRateKeepingFrames { rate: Rate::COMMON[r.usize(..9)], clips: r.bool() },
                 36 => Command::SetGuide { layer: l, guide: r.bool() },
                 37 => Command::RenameGroup { item: one, name: "Walk".into() },
                 _ => Command::SetRate(Rate::COMMON[r.usize(..9)]),
@@ -325,7 +325,7 @@ fn keeping_the_frames_speeds_everything_up_and_comes_back_exactly() {
     let before = (spans(e.project(), 0), e.project().main.clone());
     // 23.976 doesn't divide evenly by 60, so any rounding would show.
     for r in [Rate::whole(12).unwrap(), Rate::whole(60).unwrap(), Rate::COMMON[1], Rate::new(70, 3).unwrap(), rate()] {
-        e.run(&Command::Retime { rate: r, clips: false }).unwrap();
+        e.run(&Command::SetRateKeepingFrames { rate: r, clips: false }).unwrap();
         assert_eq!((spans(e.project(), 0), e.project().rate), (before.0.clone(), r));
         check(e.project());
     }
@@ -350,6 +350,10 @@ fn groups_keep_their_names() {
     assert!(e.run(&Command::RenameGroup { item: a, name: "Walk".into() }).is_err());
     let g = e.run(&Command::Group(vec![a, b])).unwrap().items[0];
     e.run(&Command::RenameGroup { item: g, name: " Walk ".into() }).unwrap();
+    // Adding another cel to it doesn't lose the name.
+    let c = new_cel(&mut e, 0, 8, 4);
+    let g = e.run(&Command::Group(vec![g, c])).unwrap().items[0];
+    assert_eq!(e.project().main.item(g).unwrap().1.name, "Walk");
     e.run(&Command::Split { items: vec![g], at: rate().frames(2) }).unwrap();
     assert!(e.project().main.layers[0].items.iter().all(|i| i.name == "Walk"));
     let path = std::env::temp_dir().join(format!("names-{}.live", Id::new().0));
@@ -357,4 +361,20 @@ fn groups_keep_their_names() {
     let read = engine::file::open(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(read, **e.project());
+}
+
+#[test]
+fn what_was_on_a_guide_is_pasted_onto_a_new_guide() {
+    let mut e = editor();
+    let first = layer(&e, 0);
+    let art = new_cel(&mut e, 0, 0, 4);
+    e.run(&Command::AddLayer { beside: Some(first), below: true, guide: true }).unwrap();
+    let guide = new_cel(&mut e, 1, 0, 4);
+    let item = |id| e.project().main.item(id).unwrap().1.clone();
+    let items = vec![CopiedItem { down: 0, guide: false, item: item(art) }, CopiedItem { down: 2, guide: true, item: item(guide) }];
+    // Onto the bottom layer, so there's nowhere for the second one yet.
+    let bottom = layer(&e, 1);
+    e.run(&Command::Paste { layer: bottom, frame: 10, items }).unwrap();
+    let all: Vec<_> = e.project().main.layers.iter().map(|l| (l.guide, l.items.len())).collect();
+    assert_eq!(all, [(false, 1), (true, 2), (false, 0), (true, 1)]);
 }

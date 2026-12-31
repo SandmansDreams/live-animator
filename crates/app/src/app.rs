@@ -263,6 +263,9 @@ impl App {
                 if let Some(f) = done.frame {
                     self.go_to(f);
                 }
+                if let Some(new) = done.layer {
+                    self.layer = new;
+                }
                 if let Command::PlaceMedia { media, .. } = command {
                     self.offer_rate(media);
                 }

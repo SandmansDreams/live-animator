@@ -109,7 +109,7 @@ impl App {
             match to {
                 To::Library => {
                     self.run(&Command::AddMedia(media));
-                    self.say(if count == 1 { "It's in the library. Drag it to the timeline to use it." } else { "They're in the library. Drag them to the timeline to use them." });
+                    self.say(if count == 1 { "It's under Media. Drag it to the timeline to use it." } else { "They're under Media. Drag them to the timeline to use them." });
                 }
                 To::Playhead => self.place(media, self.layer, self.playhead, Onto::FreeSpace),
                 To::Timeline { layer, at, onto } => {

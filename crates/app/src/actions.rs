@@ -210,12 +210,8 @@ impl App {
             Action::Crossfade if self.crossfaded() => return "Remove Crossfade".to_owned(),
             Action::BreakApart if self.selected().any(|i| i.title().is_some()) => return "Break into Shapes".to_owned(),
             Action::Rename => {
-                let what = match self.selected_name() {
-                    Some((item, _)) if item.instance().is_some() => "Rename Scene",
-                    Some(_) => "Rename Group",
-                    None => "Rename Layer",
-                };
-                return what.to_owned();
+                let what = self.to_rename().and_then(|id| self.named(id)).map_or("Layer", |(what, _)| what.word());
+                return format!("Rename {what}");
             }
             Action::GuideLayer if self.timeline().layer(self.layer).is_some_and(|l| l.guide) => return "Turn into Normal Layer".to_owned(),
             Action::ScenesPanel => return if self.is_on(SCENES) { "Hide Scenes Panel" } else { "Show Scenes Panel" }.to_owned(),
@@ -248,7 +244,7 @@ impl App {
                 self.selected().any(|i| matches!(i.kind, Kind::Group(_)))
             }
             Action::DeleteLayer => timeline.layers.len() > 1,
-            Action::Rename => self.selected_name().is_some() || (self.selection.is_empty() && self.picked.is_none()),
+            Action::Rename => self.to_rename().is_some(),
             _ => true,
         }
     }
@@ -337,16 +333,18 @@ impl App {
             Action::MoveTool => self.edit = Edit::Move,
             Action::SplitTool => self.edit = Edit::Split,
             Action::StretchTool => self.edit = Edit::Stretch,
-            Action::NewLayer => self.new_layer(self.layer, false, false),
-            Action::NewGuide => self.new_layer(self.layer, false, true),
+            Action::NewLayer | Action::NewGuide => {
+                self.run(&Command::AddLayer { beside: Some(self.layer), below: false, guide: action == Action::NewGuide });
+            }
             Action::GuideLayer => {
                 if let Some(guide) = self.timeline().layer(self.layer).map(|l| l.guide) {
                     self.run(&Command::SetGuide { layer: self.layer, guide: !guide });
                 }
             }
             Action::Rename => {
-                let layer = || self.timeline().layer(self.layer).map(|l| (l.id, l.name.clone()));
-                self.renaming = self.selected_name().map(|(i, name)| (i.id, name.to_owned())).or_else(layer);
+                if let Some(id) = self.to_rename() {
+                    self.start_renaming(id);
+                }
             }
             Action::DeleteLayer => self.run(&Command::DeleteLayer(self.layer)),
             Action::HideLayer => {
@@ -379,27 +377,6 @@ impl App {
                 }
             }
             Action::Tool(tool) => (self.tool, self.edit) = (tool, Edit::Move),
-        }
-    }
-
-    /// Adds a layer next to another one, and makes it the current one.
-    pub(crate) fn new_layer(&mut self, beside: Id, below: bool, guide: bool) {
-        let old: Vec<Id> = self.timeline().layers.iter().map(|l| l.id).collect();
-        self.run(&Command::AddLayer { beside: Some(beside), below, guide });
-        if let Some(new) = self.timeline().layers.iter().map(|l| l.id).find(|id| !old.contains(id)) {
-            self.layer = new;
-        }
-    }
-
-    /// The selected item and its name, if it's one that can be renamed. An instance goes by the
-    /// name of its scene.
-    pub(crate) fn selected_name(&self) -> Option<(&Item, &str)> {
-        let [one] = self.selection.as_slice() else { return None };
-        let item = self.timeline().item(*one)?.1;
-        match &item.kind {
-            Kind::Group(_) => Some((item, &item.name)),
-            Kind::Instance(i) => Some((item, &self.project().scene(i.scene)?.name)),
-            _ => None,
         }
     }
 

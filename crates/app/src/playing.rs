@@ -117,6 +117,11 @@ impl App {
         self.project().rate.round_up(if self.preview_now().is_some() { t.end() } else { t.last_end() })
     }
 
+    /// The last frame that plays.
+    fn end_frame(&self) -> i64 {
+        (self.project().rate.count(self.end()) - 1).max(0)
+    }
+
     fn has_sound(&self) -> bool {
         !self.silent && self.project().items().any(|i| i.sound().is_some())
     }
@@ -125,7 +130,7 @@ impl App {
         if self.end() == Tick::ZERO {
             return self.say("There's nothing to play yet.");
         }
-        if self.frame() >= self.last_frame() {
+        if self.frame() >= self.end_frame() {
             self.playhead = Tick::ZERO;
             self.follow_outside();
         }
@@ -137,7 +142,7 @@ impl App {
         let project = self.project().clone();
         let looping = self.is_on(LOOP) && self.recording.is_none();
         let previewing = self.recording.is_none() && self.preview_now().is_some();
-        let heard = if previewing { Arc::new(export::finished(&project, false)) } else { project.clone() };
+        let heard = if previewing { Arc::new(project.finished(false)) } else { project.clone() };
         let job = Job { project: heard, which: self.which(), from: self.playhead, end: self.end(), looping, only: None };
         let speaker = if self.has_sound() { self.sources.speaker() } else { None };
         if let Some(s) = speaker {
@@ -220,7 +225,7 @@ impl App {
         let looping = self.is_on(LOOP) && self.recording.is_none();
         let Some(t) = self.playing.as_ref().and_then(|p| p.playback.at(passed, end, looping)) else {
             self.stop();
-            return self.go_to(self.last_frame());
+            return self.go_to(self.end_frame());
         };
         if t < self.playhead {
             self.next_lap();

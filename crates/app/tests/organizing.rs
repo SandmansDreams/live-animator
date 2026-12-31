@@ -5,7 +5,7 @@ mod kit;
 
 use eframe::egui::{Event, Key, Modifiers, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use engine::{Command, Id, Rate, Tick};
+use engine::{Command, Id, Media, MediaKind, Onto, Rate, Tick};
 use kit::*;
 
 fn type_in(w: &mut Window, text: &str) {
@@ -176,4 +176,49 @@ fn a_new_frame_rate_asks_what_to_keep() {
     w.run_steps(3);
     push(&mut w, "Cancel");
     assert_eq!(w.state().project().rate, old);
+}
+
+#[test]
+fn a_new_frame_rate_warns_about_clips_that_belong_with_drawings() {
+    const CHANGE: &str = "Change the speed of video and audio too";
+    let warned = |w: &Window| w.query_all_by_label_contains("linked to drawings").next().is_some();
+    let dir = folder();
+    let mut w = window(&dir, "dark");
+    let cel = group(&mut w);
+    let layer = w.state().timeline().layers[0].id;
+    let media = |kind, name: &str| Media { id: Id::new(), name: name.into(), path: name.into(), kind, len: Tick::from_seconds(1.0), size: (64, 36), rate: None, sounds: usize::from(kind == MediaKind::Audio) };
+    let place = |w: &mut Window, m| {
+        w.state_mut().run(&Command::PlaceMedia { media: vec![m], layer, at: Tick::ZERO, skip: Tick::ZERO, onto: Onto::NewLayer });
+        w.run_steps(2);
+        w.state().selection[0]
+    };
+    // An image has no speed to change.
+    place(&mut w, media(MediaKind::Image, "photo.png"));
+    let new = Rate::whole(48).unwrap();
+    w.state_mut().ask_rate(new);
+    w.run_steps(3);
+    assert!(w.query_by_label(CHANGE).is_none());
+    push(&mut w, "Cancel");
+
+    let sound = place(&mut w, media(MediaKind::Audio, "voice.wav"));
+    w.state_mut().ask_rate(new);
+    w.run_steps(3);
+    push(&mut w, "Keep the frames");
+    assert!(w.query_by_label(CHANGE).is_some() && !warned(&w));
+    push(&mut w, "Cancel");
+
+    w.state_mut().run(&Command::Link(vec![cel, sound]));
+    w.state_mut().ask_rate(new);
+    w.run_steps(3);
+    assert!(!warned(&w));
+    push(&mut w, "Keep the frames");
+    assert!(warned(&w));
+    picture(&mut w, "new-rate-linked");
+    push(&mut w, CHANGE);
+    assert!(!warned(&w));
+    push(&mut w, "Change Frame Rate");
+    // Both twice as fast, so they still start and end together.
+    let t = w.state().timeline();
+    let ends = |id| t.item(id).map(|(_, i)| i.end().seconds()).unwrap();
+    assert_eq!((ends(cel), ends(sound)), (0.25, 0.5));
 }

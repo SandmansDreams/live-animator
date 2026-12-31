@@ -1,6 +1,6 @@
 //! The timeline along the bottom: layers, cels, frame groups, the ruler and the playhead.
 
-use crate::actions::{ALL, Action};
+use crate::actions::Action;
 use crate::app::App;
 use crate::clips::{on_volume_line, volume_area};
 use crate::menus::tweened;
@@ -234,7 +234,7 @@ impl App {
         if keys.command || !self.is_on(SNAP) {
             return t;
         }
-        let frame = m.rate.frames(m.rate.nearest(t));
+        let frame = m.rate.snap(t);
         let near = self.targets(&[]).into_iter().map(|e| (e, (m.at(e) - x).abs())).filter(|(_, off)| *off <= PULL);
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map_or(frame, |(e, _)| e)
     }
@@ -371,7 +371,7 @@ impl App {
 
         let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(eye.left(), rect.bottom()));
         if self.is_renaming(layer.id) {
-            return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)), "Layer name");
+            return self.rename_box(ui, text.shrink2(vec2(0.0, 3.0)));
         }
         let color = if layer.hidden { c.faint_text } else { c.text };
         let mut free = text;
@@ -401,12 +401,7 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
-                if ui.button(label).clicked() {
-                    self.new_layer(layer.id, false, guide);
-                    ui.close();
-                }
-            }
+            self.new_layer_buttons(ui, layer.id, false);
             ui.separator();
             if ui.add_enabled(self.can(crate::Action::DeleteLayer), egui::Button::new("Delete Layer")).clicked() {
                 self.run(&Command::DeleteLayer(layer.id));
@@ -656,30 +651,30 @@ impl App {
         let Some((row, item)) = timeline.item(*id) else { return };
         let left = m.at(item.start).clamp(tracks.left(), (tracks.right() - 150.0).max(tracks.left()));
         let right = m.at(item.end()).clamp(left + 150.0, (left + 300.0).min(tracks.right()).max(left + 150.0));
-        let hint = if item.instance().is_some() { "Scene name" } else { "Group name" };
-        self.rename_box(ui, Rect::from_min_max(pos2(left, m.top(row) + 3.0), pos2(right, m.top(row) + ROW - 3.0)), hint);
+        self.rename_box(ui, Rect::from_min_max(pos2(left, m.top(row) + 3.0), pos2(right, m.top(row) + ROW - 3.0)));
     }
 
     /// What right-clicking an empty part of the timeline offers.
     fn empty_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(190.0);
-        let ctx = ui.ctx().clone();
         let under = self.view.under;
         let beside = if under { self.timeline().layers.last().map_or(self.layer, |l| l.id) } else { self.layer };
-        for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
-            let r = ui.button(label);
-            if if guide { r.on_hover_text(GUIDE) } else { r }.clicked() {
-                self.new_layer(beside, under, guide);
-                ui.close();
-            }
-        }
+        self.new_layer_buttons(ui, beside, under);
         ui.separator();
         let others: &[Action] = if under { &[Action::Import, Action::SelectAll, Action::Fit] } else { &[Action::NewCel, Action::Paste, Action::SelectAll, Action::Fit] };
-        for e in others.iter().filter_map(|a| ALL.iter().find(|e| e.action == *a)) {
-            let keys = e.keys.first().map(|k| ctx.format_shortcut(k)).unwrap_or_default();
-            if ui.add_enabled(self.can(e.action), egui::Button::new(self.action_name(e)).shortcut_text(keys)).clicked() {
+        self.menu_actions(ui, others);
+    }
+
+    /// For adding a layer just above or below another one.
+    fn new_layer_buttons(&mut self, ui: &mut Ui, beside: Id, below: bool) {
+        for (label, guide) in [("New Layer", false), ("New Guide Layer", true)] {
+            let mut r = ui.button(label);
+            if guide {
+                r = r.on_hover_text(GUIDE);
+            }
+            if r.clicked() {
+                self.run(&Command::AddLayer { beside: Some(beside), below, guide });
                 ui.close();
-                self.act(e.action, &ctx);
             }
         }
     }
@@ -821,7 +816,7 @@ impl App {
     fn snapped(&self, m: Map, dx: f32, moving: &[Id], grabbed: Id, edge: Option<Edge>, keys: Modifiers) -> Tick {
         let rate = m.rate;
         let by = m.span(dx);
-        let whole = rate.frames(rate.nearest(by));
+        let whole = rate.snap(by);
         let timeline = self.settled_timeline();
         let Some((_, item)) = timeline.item(grabbed) else { return whole };
         let along = self.along_with(moving);
@@ -839,11 +834,11 @@ impl App {
         };
         // Without anything close by, clips go to the start of a frame.
         let first = mine[0];
-        let framed = if free { rate.frames(rate.nearest(first + by)) - first } else { whole };
+        let framed = if free { rate.snap(first + by) - first } else { whole };
         self.targets(&along)
             .into_iter()
             .flat_map(|t| mine.iter().map(move |f| t - *f))
-            .map(|to| if free { to } else { rate.frames(rate.nearest(to)) })
+            .map(|to| if free { to } else { rate.snap(to) })
             .filter(|to| *to != Tick::ZERO || dx.abs() < PULL)
             .map(|to| (to, (to.0 - by.0).abs()))
             .filter(|(_, off)| m.span(PULL).0 >= *off)

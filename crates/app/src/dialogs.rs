@@ -36,7 +36,25 @@ pub enum Dialog {
     Rates { name: String, rate: Rate },
     /// What a new frame rate does to everything that's already there: keep its frames instead of
     /// its timing, and whether clips change speed with them.
-    NewRate { rate: Rate, frames: bool, clips: bool },
+    NewRate { rate: Rate, keep: Keep, footage: Footage },
+}
+
+/// What stays the same when the frame rate changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Everything stays at its moment.
+    Timing,
+    /// Everything stays on its frame. `clips` is whether video and sound do too.
+    Frames { clips: bool },
+}
+
+/// The video and sound in a project, as far as a new frame rate goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Footage {
+    None,
+    Some,
+    /// Some is linked to drawings or in a scene with them, so it has to change speed to stay in step.
+    Tied,
 }
 
 impl App {
@@ -80,26 +98,26 @@ impl App {
                     ui.label(format!("{name} was made for {rate} frames a second, and the project has {ours}."));
                     ui.add_space(10.0);
                     let keep = ui.button(format!("Convert the Video to {ours} fps")).on_hover_text("It plays at its normal speed. The file isn't changed.").clicked();
-                    let change = ui.button(format!("Convert the Project to {rate} fps")).on_hover_text("Everything in the project stays at the same moment.").clicked();
+                    let change = ui.button(format!("Convert the Project to {rate} fps")).on_hover_text("If there's more than video and audio in it, you can choose what happens to that.").clicked();
                     (keep, change)
                 });
                 match r.inner {
                     (_, true) => {
-                        self.run(&Command::SetRate(rate));
-                        self.go_to(rate.nearest(self.playhead));
+                        let p = self.project();
+                        if p.items().all(|i| p.is_footage(i)) { self.set_rate(rate, Keep::Timing) } else { self.ask_rate(rate) }
                     }
                     (true, _) => self.kept_rates.push((ours, rate)),
                     _ if r.should_close() => self.kept_rates.push((ours, rate)),
                     _ => self.dialog = Some(Dialog::Rates { name, rate }),
                 }
             }
-            Dialog::NewRate { rate, mut frames, mut clips } => {
-                let r = egui::Modal::new(id).show(ctx, |ui| self.new_rate_ui(ui, rate, &mut frames, &mut clips));
+            Dialog::NewRate { rate, mut keep, footage } => {
+                let r = egui::Modal::new(id).show(ctx, |ui| self.new_rate_ui(ui, rate, &mut keep, footage));
                 match r.inner {
-                    (true, _) => self.set_rate(rate, frames, clips),
-                    (_, true) => {}
-                    _ if r.should_close() => {}
-                    _ => self.dialog = Some(Dialog::NewRate { rate, frames, clips }),
+                    Some(true) => self.set_rate(rate, keep),
+                    Some(false) => {}
+                    None if r.should_close() => {}
+                    None => self.dialog = Some(Dialog::NewRate { rate, keep, footage }),
                 }
             }
             Dialog::Unsaved(then) => {
@@ -212,42 +230,69 @@ impl App {
     /// Changes the frame rate, after asking what that should do to everything already there.
     pub fn ask_rate(&mut self, rate: Rate) {
         self.stop();
-        if self.project().items().next().is_none() {
-            return self.set_rate(rate, false, false);
+        let p = self.project();
+        if p.items().next().is_none() {
+            return self.set_rate(rate, Keep::Timing);
         }
-        self.dialog = Some(Dialog::NewRate { rate, frames: false, clips: false });
+        let footage = match (p.items().any(|i| p.is_footage(i)), p.has_tied_footage()) {
+            (false, _) => Footage::None,
+            (true, false) => Footage::Some,
+            (true, true) => Footage::Tied,
+        };
+        self.dialog = Some(Dialog::NewRate { rate, keep: Keep::Timing, footage });
     }
 
-    /// Returns whether to change it, and whether to forget about it.
-    fn new_rate_ui(&self, ui: &mut egui::Ui, rate: Rate, frames: &mut bool, clips: &mut bool) -> (bool, bool) {
+    /// Returns whether to change it or to forget about it, once that's been chosen.
+    fn new_rate_ui(&self, ui: &mut egui::Ui, rate: Rate, keep: &mut Keep, footage: Footage) -> Option<bool> {
         let ours = self.project().rate;
         ui.set_width(430.0);
         ui.heading(format!("Change from {ours} to {rate} fps?"));
         ui.add_space(6.0);
-        ui.radio_value(frames, false, "Keep the timing");
+        if ui.radio(*keep == Keep::Timing, "Keep the timing").clicked() {
+            *keep = Keep::Timing;
+        }
         ui.indent("timing", |ui| ui.label(RichText::new("Everything stays at the same moment. Drawings move to the closest new frame.").weak()));
         ui.add_space(4.0);
-        ui.radio_value(frames, true, "Keep the frames");
+        let frames = matches!(keep, Keep::Frames { .. });
+        if ui.radio(frames, "Keep the frames").clicked() && !frames {
+            *keep = Keep::Frames { clips: false };
+        }
         let speed = (rate.fps() / ours.fps() * 1000.0).round() / 10.0;
         ui.indent("frames", |ui| {
-            ui.label(RichText::new(format!("Every drawing and keyframe stays on the same frame, so the animation plays at {speed} % speed.")).weak());
-            if self.project().items().any(|i| i.clip().is_some()) {
-                let help = "Otherwise they stay where they are, at the speed they have now. Sounds keep their pitch either way.";
-                ui.add_enabled(*frames, egui::Checkbox::new(clips, "Change the speed of video and audio too")).on_hover_text(help);
+            ui.label(RichText::new(format!("Every drawing, image and keyframe stays on the same frame, so the animation plays at {speed} % speed.")).weak());
+            if footage == Footage::None {
+                return;
+            }
+            let mut clips = *keep == Keep::Frames { clips: true };
+            let help = "Otherwise they stay where they are, at the speed they have now. Sounds keep their pitch either way.";
+            let r = ui.add_enabled(matches!(keep, Keep::Frames { .. }), egui::Checkbox::new(&mut clips, "Change the speed of video and audio too"));
+            if r.on_hover_text(help).changed() {
+                *keep = Keep::Frames { clips };
+            }
+            if footage == Footage::Tied && *keep == (Keep::Frames { clips: false }) {
+                ui.label("Some of it is linked to drawings, or in a scene with them. Unless its speed changes too, it won't line up with them any more, and a scene can end before its sound does.");
             }
         });
         ui.add_space(10.0);
-        ui.horizontal(|ui| (ui.button("Change Frame Rate").clicked(), ui.button("Cancel").clicked())).inner
+        ui.horizontal(|ui| {
+            let change = ui.button("Change Frame Rate").clicked();
+            let cancel = ui.button("Cancel").clicked();
+            if change { Some(true) } else { cancel.then_some(false) }
+        })
+        .inner
     }
 
-    fn set_rate(&mut self, rate: Rate, frames: bool, clips: bool) {
+    fn set_rate(&mut self, rate: Rate, keep: Keep) {
         let old = self.project().rate;
-        self.run(&if frames { Command::Retime { rate, clips } } else { Command::SetRate(rate) });
+        self.run(&match keep {
+            Keep::Timing => Command::SetRate(rate),
+            Keep::Frames { clips } => Command::SetRateKeepingFrames { rate, clips },
+        });
         if self.project().rate != rate {
             return;
         }
         // The playhead stays on its frame or at its moment too, and so do the ones outside.
-        let moved = |t: Tick| if frames { rate.frames(old.frame_at(t)) } else { rate.frames(rate.nearest(t)) };
+        let moved = |t: Tick| if keep == Keep::Timing { rate.snap(t) } else { rate.frames(old.frame_at(t)) };
         for i in &mut self.inside {
             i.outer_playhead = moved(i.outer_playhead);
         }

@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::theme::colors;
 use eframe::egui::{self, RichText};
-use engine::{Command, Id, Tick};
+use engine::{Command, Id, Kind, Tick};
 use geom::Vec2;
 
 /// A scene that's open, and what to go back to.
@@ -218,7 +218,7 @@ impl App {
         let c = colors(ui);
         if self.is_renaming(s.id) && !self.renaming_on_timeline() {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
-            return self.rename_box(ui, rect, "Scene name");
+            return self.rename_box(ui, rect);
         }
         let name = if open { RichText::new(&s.name).strong() } else { RichText::new(&s.name) };
         // An id of its own, so its menu stays open when what's shown around the list changes.
@@ -258,7 +258,7 @@ impl App {
         ui.add_space(4.0);
         let name = ui.label("Name").id;
         if let Some(name) = text_field(ui, ("scene name", scene.id), &scene.name, f32::INFINITY, name) {
-            self.run(&Command::RenameScene { scene: scene.id, name });
+            self.rename(scene.id, name);
         }
         let rate = self.project().rate;
         let frames = rate.count(self.project().scene_len(scene.id));
@@ -284,12 +284,40 @@ impl App {
                 self.run(&Command::PlaceScene { scene: s.id, layer: self.layer, frame: self.frame(), at: middle });
                 self.tool = crate::Tool::Select;
             }
-            Do::Rename => self.renaming = Some((s.id, s.name.clone())),
+            Do::Rename => self.start_renaming(s.id),
             Do::Delete => self.run(&Command::DeleteScene(s.id)),
         }
     }
 
     // ----- renaming -------------------------------------------------------------------------------
+
+    /// What something that can be renamed is, and its name. An instance goes by the name of its
+    /// scene.
+    pub(crate) fn named(&self, id: Id) -> Option<(Named, &str)> {
+        let scene = |id| self.project().scene(id).map(|s| (Named::Scene(id), s.name.as_str()));
+        if let Some(l) = self.timeline().layer(id) {
+            return Some((Named::Layer, &l.name));
+        }
+        let Some((_, item)) = self.timeline().item(id) else { return scene(id) };
+        match &item.kind {
+            Kind::Group(_) => Some((Named::Group, &item.name)),
+            Kind::Instance(i) => scene(i.scene),
+            Kind::Cel(_) | Kind::Clip(_) | Kind::Title(_) => None,
+        }
+    }
+
+    /// What Rename is for: the selected item, or else the current layer.
+    pub(crate) fn to_rename(&self) -> Option<Id> {
+        match self.selection.as_slice() {
+            [] if self.picked.is_none() => Some(self.layer),
+            [one] => self.named(*one).map(|_| *one),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn start_renaming(&mut self, id: Id) {
+        self.renaming = self.named(id).map(|(_, name)| (id, name.to_owned()));
+    }
 
     pub(crate) fn is_renaming(&self, id: Id) -> bool {
         self.renaming.as_ref().is_some_and(|(r, _)| *r == id)
@@ -301,7 +329,9 @@ impl App {
     }
 
     /// The box for whatever is being renamed. It's done once it's left, unless that was by Escape.
-    pub(crate) fn rename_box(&mut self, ui: &mut egui::Ui, rect: egui::Rect, hint: &str) {
+    pub(crate) fn rename_box(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let what = self.renaming.as_ref().and_then(|(id, _)| self.named(*id)).map_or("New", |(what, _)| what.word());
+        let hint = format!("{what} name");
         let Some((_, text)) = &mut self.renaming else { return };
         let r = ui.put(rect, egui::TextEdit::singleline(text).id_salt("rename").hint_text(hint));
         if !r.has_focus() && !r.lost_focus() {
@@ -317,22 +347,32 @@ impl App {
 
     /// Gives a layer, group or scene another name. For an instance, it's the scene that gets it.
     pub(crate) fn rename(&mut self, id: Id, name: String) {
-        let (timeline, project) = (self.timeline(), self.project());
-        let of = |id: Id| project.scene(id).map(|s| (s.name.clone(), Command::RenameScene { scene: id, name: name.clone() }));
-        let found = if let Some(l) = timeline.layer(id) {
-            Some((l.name.clone(), Command::RenameLayer { layer: id, name: name.clone() }))
-        } else if let Some((_, item)) = timeline.item(id) {
-            match item.instance() {
-                Some(i) => of(i.scene),
-                None => Some((item.name.clone(), Command::RenameGroup { item: id, name: name.clone() })),
-            }
-        } else {
-            of(id)
-        };
-        if let Some((was, command)) = found
-            && was != name.trim()
-        {
-            self.run(&command);
+        let Some((what, was)) = self.named(id) else { return };
+        if was == name.trim() {
+            return;
+        }
+        self.run(&match what {
+            Named::Layer => Command::RenameLayer { layer: id, name },
+            Named::Group => Command::RenameGroup { item: id, name },
+            Named::Scene(scene) => Command::RenameScene { scene, name },
+        });
+    }
+}
+
+/// Something that can be renamed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Layer,
+    Group,
+    Scene(Id),
+}
+
+impl Named {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Named::Layer => "Layer",
+            Named::Group => "Group",
+            Named::Scene(_) => "Scene",
         }
     }
 }

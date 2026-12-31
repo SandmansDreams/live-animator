@@ -2,12 +2,11 @@
 
 use crate::app::{App, Tool};
 use eframe::egui;
-use engine::{Change, Command, Item, Shape};
+use engine::{Change, Command, CopiedItem, Item, Shape};
 
 pub enum Copied {
     Shapes(Vec<Shape>),
-    /// Each with how many layers below the top one it was. Starts count from the first one.
-    Items(Vec<(usize, Item)>),
+    Items(Vec<CopiedItem>),
 }
 
 /// Goes on the system's clipboard, which is how a paste is known to be meant for this.
@@ -39,7 +38,8 @@ impl App {
             let rate = self.project().rate;
             let start = picked.iter().map(|(_, i)| rate.frames(rate.frame_at(i.start))).min();
             let (Some(top), Some(start)) = (top, start) else { return };
-            Copied::Items(picked.into_iter().map(|(n, i)| (n - top, Item { start: i.start - start, ..i })).collect())
+            let copy = |(n, i): (usize, Item)| CopiedItem { down: n - top, guide: timeline.layers[n].guide, item: Item { start: i.start - start, ..i } };
+            Copied::Items(picked.into_iter().map(copy).collect())
         };
         self.copied = Some(copied);
         ctx.copy_text(MARK.to_owned());

@@ -174,17 +174,6 @@ impl Clip {
             }
         }
     }
-
-    /// Makes it `now` long instead of `was`, playing the same stretch of the media.
-    pub(crate) fn stretch(&mut self, was: Tick, now: Tick) {
-        let by = now.0 as f64 / was.0.max(1) as f64;
-        self.speed = tidy(self.speed / by);
-        let scale = |t: &mut Tick| *t = Tick((t.0 as f64 * by).round() as i64);
-        match &mut self.part {
-            Part::Picture(m) => m.keys.iter_mut().for_each(|k| scale(&mut k.at)),
-            Part::Sound(s) => s.levels.iter_mut().for_each(|l| scale(&mut l.at)),
-        }
-    }
 }
 
 /// Stretching something back to its normal length should make it exactly normal again.
@@ -368,7 +357,7 @@ fn listen(project: &Project, t: &Timeline, window: (Tick, Tick), inside: Inside,
     }
     // Its own id doesn't matter, because a scene's instance or nothing at all is around it.
     let inside = inside.enter(Id(0), &t.effects, (inside.shift, inside.lasts(t.end())), [None, None], out);
-    for layer in t.layers.iter().filter(|l| !l.hidden && (inside.depth == 0 || !l.guide)) {
+    for layer in t.layers.iter().filter(|l| l.shows(inside.depth == 0)) {
         let inside = inside.enter(layer.id, &layer.effects, (inside.shift, inside.lasts(layer.end())), [None, None], out);
         // One that has just ended can still be turning into the next.
         let first = layer.items.partition_point(|i| i.end() <= window.0).saturating_sub(1);

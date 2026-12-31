@@ -8,7 +8,7 @@ use crate::theme::colors;
 use crate::timeline::Edit;
 use eframe::egui::{self, RichText};
 use crate::dialogs::control;
-use crate::scenes::text_field;
+use crate::scenes::{Named, text_field};
 use engine::palette::color_of;
 use engine::settings::{self, BRUSH, ERASER, GAP, LINE, ONION, ONION_AFTER, ONION_BEFORE, PRESSURE, SCENES, SMOOTH, SNAP_POINTS};
 use engine::{Change, Color, Command, Ease, Edge, Kind, Motion, Paint, Place, Rate, Swatch, Tick};
@@ -59,12 +59,7 @@ impl App {
                         if e.gap {
                             ui.separator();
                         }
-                        let keys = e.keys.first().map(|k| ui.ctx().format_shortcut(k)).unwrap_or_default();
-                        let button = egui::Button::new(self.action_name(e)).shortcut_text(keys);
-                        if ui.add_enabled(self.can(e.action), button).clicked() {
-                            ui.close();
-                            self.act(e.action, &ui.ctx().clone());
-                        }
+                        self.menu_action(ui, e);
                     }
                 });
             }
@@ -344,13 +339,9 @@ impl App {
         let before = self.settled_timeline().item(id).map(|(_, i)| (i.start, i.len));
         let Some((start0, len0)) = before else { return };
         egui::Grid::new("item").num_columns(2).show(ui, |ui| {
-            let named = match &item.kind {
-                Kind::Group(_) => Some(("Name", item.name.clone())),
-                Kind::Instance(i) => project.scene(i.scene).map(|s| ("Scene name", s.name.clone())),
-                _ => None,
-            };
-            if let Some((what, name)) = named {
-                let label = ui.label(what).id;
+            if let Some((what, name)) = self.named(id).map(|(what, name)| (what, name.to_owned())) {
+                // It isn't the instance that has the name.
+                let label = ui.label(if what == Named::Group { "Name" } else { "Scene name" }).id;
                 if let Some(name) = text_field(ui, ("item name", id), &name, 130.0, label) {
                     self.rename(id, name);
                 }

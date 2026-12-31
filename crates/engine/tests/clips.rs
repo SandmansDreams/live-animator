@@ -299,7 +299,7 @@ fn copies_link_to_each_other_and_not_to_the_originals() {
     let mut t = T::new();
     let v = media(MediaKind::Video, 1.0, 24, 1);
     let made = t.place(&v, 0, 0.0, Onto::Overwrite);
-    let items: Vec<(usize, Item)> = made.iter().enumerate().map(|(n, id)| (n, t.item(*id))).collect();
+    let items = made.iter().enumerate().map(|(down, id)| CopiedItem { down, guide: false, item: t.item(*id) }).collect();
     let copies = t.run(Command::Paste { layer: t.layer(0), frame: 48, items });
     assert_eq!(t.item(copies[0]).link, t.item(copies[1]).link);
     assert_ne!(t.item(copies[0]).link, t.item(made[0]).link);
@@ -373,10 +373,10 @@ fn keeping_the_frames_leaves_clips_alone_unless_asked() {
     t.run(Command::SetLevels { item: made[1], levels: vec![Level { at: s(0.0), db: 0.0 }, Level { at: s(2.0), db: -12.0 }] });
     let before = t.spans();
     let rate = Rate::whole(48).unwrap();
-    t.run(Command::Retime { rate, clips: false });
+    t.run(Command::SetRateKeepingFrames { rate, clips: false });
     assert_eq!((t.spans(), t.item(made[0]).clip().unwrap().speed), (before, 1.0));
     t.0.undo();
-    t.run(Command::Retime { rate, clips: true });
+    t.run(Command::SetRateKeepingFrames { rate, clips: true });
     assert_eq!(t.spans(), [[(0.5, 1.5)], [(0.5, 1.5)]]);
     let sound = t.item(made[1]);
     assert_eq!((sound.clip().unwrap().speed, sound.sound().unwrap().levels[1].at), (2.0, s(1.0)));
@@ -384,8 +384,8 @@ fn keeping_the_frames_leaves_clips_alone_unless_asked() {
     assert!((t.shown(30).unwrap() - 0.25).abs() < 0.01);
     // Too fast for a clip is refused, not done halfway.
     let slow = Rate::whole(1).unwrap();
-    t.run(Command::Retime { rate: slow, clips: false });
-    assert!(t.0.run(&Command::Retime { rate: Rate::whole(240).unwrap(), clips: true }).is_err());
+    t.run(Command::SetRateKeepingFrames { rate: slow, clips: false });
+    assert!(t.0.run(&Command::SetRateKeepingFrames { rate: Rate::whole(240).unwrap(), clips: true }).is_err());
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn drawings_that_move_onto_a_clip_never_cut_it() {
     let layer = t.layer(0);
     t.run(Command::NewCel { layer, frame: 96, hold: 24, copy: false });
     // At twice the speed the drawing is due in the middle of the video.
-    t.run(Command::Retime { rate: Rate::whole(48).unwrap(), clips: false });
+    t.run(Command::SetRateKeepingFrames { rate: Rate::whole(48).unwrap(), clips: false });
     assert_eq!(t.spans(), [[(2.0, 2.5)], [(0.0, 4.0)]]);
     assert_eq!(t.item(clip).len, s(4.0));
     let names: Vec<_> = t.0.project().main.layers.iter().map(|l| l.name.as_str()).collect();
@@ -408,7 +408,7 @@ fn a_scene_of_clips_keeps_its_length_with_them() {
     let mut t = T::new();
     let id = t.place(&media(MediaKind::Audio, 3.0, 0, 1), 0, 1.0, Onto::Overwrite)[0];
     t.run(Command::MakeScene(vec![id]));
-    t.run(Command::Retime { rate: Rate::whole(12).unwrap(), clips: false });
+    t.run(Command::SetRateKeepingFrames { rate: Rate::whole(12).unwrap(), clips: false });
     assert_eq!(t.spans(), [[(1.0, 4.0)]]);
     assert_eq!(t.0.project().scene_len(t.0.project().scenes[0].id), s(3.0));
 }
@@ -425,4 +425,80 @@ fn guide_sounds_are_only_heard_on_their_own_timeline() {
     let cel = t.run(Command::NewCel { layer, frame: 0, hold: 72, copy: false })[0];
     t.run(Command::MakeScene(vec![cel, id]));
     assert_eq!(heard(t.0.project(), None, Tick::ZERO, s(1.0)).sounds.len(), 0);
+}
+
+#[test]
+fn images_keep_their_frames_like_drawings_do() {
+    let mut t = T::new();
+    let image = t.place(&media(MediaKind::Image, 1.0, 0, 0), 0, 1.0, Onto::Overwrite)[0];
+    t.run(Command::AddKey { item: image, frame: 48 });
+    t.run(Command::SetRateKeepingFrames { rate: Rate::whole(48).unwrap(), clips: false });
+    // It was 5 seconds long, with its second keyframe a second in.
+    assert_eq!(t.spans(), [[(0.5, 3.0)]]);
+    let i = t.item(image);
+    assert_eq!((i.motion().unwrap().keys[1].at, i.clip().unwrap().speed), (s(0.5), 1.0));
+    // A scene of nothing but images goes along too.
+    t.run(Command::MakeScene(vec![image]));
+    t.run(Command::SetRateKeepingFrames { rate: Rate::whole(24).unwrap(), clips: false });
+    assert_eq!(t.spans(), [[(1.0, 6.0)]]);
+}
+
+#[test]
+fn effects_on_a_timeline_stay_with_its_clips() {
+    let fades = |drawing: bool| {
+        let mut t = T::new();
+        t.place(&media(MediaKind::Video, 4.0, 24, 0), 0, 0.0, Onto::Overwrite);
+        if drawing {
+            t.run(Command::AddLayer { beside: None, below: false, guide: false });
+            t.run(Command::NewCel { layer: t.layer(0), frame: 0, hold: 24, copy: false });
+        }
+        let on = Target::Timeline(None);
+        t.run(Command::AddEffect { on: vec![on], what: What::Fade });
+        t.run(Command::AddEffect { on: vec![on], what: What::Opacity });
+        let effect = t.0.project().main.effects[1].id;
+        t.run(Command::KeyKnob { on, effect, key: "amount".into(), frame: 48, set: true });
+        let now = |t: &T| {
+            let all = &t.0.project().main.effects;
+            (all[0].get("end", Tick::ZERO), all[1].marks("amount")[0].at.seconds())
+        };
+        let before = now(&t);
+        t.run(Command::SetRateKeepingFrames { rate: Rate::whole(48).unwrap(), clips: false });
+        (before, now(&t))
+    };
+    let (before, after) = fades(false);
+    assert_eq!(before, after);
+    // With a drawing there too, they go with the drawing.
+    let (before, after) = fades(true);
+    assert_eq!((before.0 / 2.0, before.1 / 2.0), after);
+}
+
+#[test]
+fn the_project_knows_when_clips_are_tied_to_drawings() {
+    let mut t = T::new();
+    let sound = t.place(&media(MediaKind::Audio, 1.0, 0, 1), 0, 0.0, Onto::Overwrite)[0];
+    t.run(Command::AddLayer { beside: None, below: false, guide: false });
+    let cel = t.run(Command::NewCel { layer: t.layer(0), frame: 0, hold: 24, copy: false })[0];
+    assert!(!t.0.project().has_tied_footage());
+    t.run(Command::Link(vec![sound, cel]));
+    assert!(t.0.project().has_tied_footage());
+    t.0.undo();
+    t.run(Command::MakeScene(vec![sound, cel]));
+    assert!(t.0.project().has_tied_footage());
+    t.0.undo();
+    // Alone in a scene, it stays as it is, and so does the scene.
+    t.run(Command::MakeScene(vec![sound]));
+    assert!(!t.0.project().has_tied_footage());
+}
+
+#[test]
+fn stretching_keeps_the_volume_curve_and_keyframes_in_step() {
+    let mut t = T::new();
+    let made = t.place(&media(MediaKind::Video, 2.0, 24, 1), 0, 0.0, Onto::Overwrite);
+    t.run(Command::AddKey { item: made[0], frame: 24 });
+    t.run(Command::SetLevels { item: made[1], levels: vec![Level { at: s(1.0), db: -6.0 }] });
+    t.run(Command::Stretch { item: made[0], edge: Edge::End, by: s(2.0) });
+    assert_eq!(t.spans(), [[(0.0, 4.0)], [(0.0, 4.0)]]);
+    assert_eq!(t.item(made[0]).motion().unwrap().keys.last().unwrap().at, s(2.0));
+    let sound = t.item(made[1]);
+    assert_eq!((sound.sound().unwrap().levels[0].at, sound.clip().unwrap().speed), (s(2.0), 0.5));
 }

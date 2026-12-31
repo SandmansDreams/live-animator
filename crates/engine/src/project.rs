@@ -268,6 +268,22 @@ impl Item {
             Kind::Cel(_) | Kind::Group(_) => self.tween.as_mut(),
         }
     }
+    /// Changes the moment of each of its keyframes, its effects' included. They count from its start.
+    pub(crate) fn move_keys(&mut self, mut change: impl FnMut(Tick) -> Tick) {
+        if let Some(m) = self.motion_mut() {
+            m.keys.iter_mut().for_each(|k| k.at = change(k.at));
+            m.keys.dedup_by_key(|k| k.at);
+        }
+        self.effects.iter_mut().for_each(|e| e.times(&mut change));
+    }
+    /// The same for the volume curve as well, which doesn't have to be on frames. Anything new that
+    /// happens at a moment inside an item belongs in one of these two.
+    pub(crate) fn move_times(&mut self, mut change: impl FnMut(Tick) -> Tick) {
+        self.move_keys(&mut change);
+        if let Kind::Clip(Clip { part: Part::Sound(s), .. }) = &mut self.kind {
+            s.levels.iter_mut().for_each(|l| l.at = change(l.at));
+        }
+    }
     /// Its cels, whether it is one or a group of them. Nothing else has any.
     pub fn cels(&self) -> Vec<Cel> {
         match &self.kind {
@@ -318,6 +334,10 @@ impl Item {
 impl Layer {
     pub fn new(name: impl Into<String>) -> Layer {
         Layer { id: Id::new(), name: name.into(), hidden: false, guide: false, items: Vec::new(), effects: Vec::new() }
+    }
+    /// Whether it's seen and heard. Guides only are on the timeline that's being worked on.
+    pub fn shows(&self, guides: bool) -> bool {
+        !self.hidden && (guides || !self.guide)
     }
     pub fn item_at(&self, t: Tick) -> Option<&Item> {
         self.items.get(self.items.partition_point(|i| i.end() <= t)).filter(|i| i.contains(t))
@@ -389,6 +409,31 @@ impl Project {
 
     pub fn items(&self) -> impl Iterator<Item = &Item> {
         self.timelines().flat_map(|t| &t.layers).flat_map(|l| &l.items)
+    }
+
+    /// The project as an export sees it: without its guide layers, and with the hidden ones back if
+    /// they're wanted.
+    pub fn finished(&self, hidden: bool) -> Project {
+        let mut p = self.clone();
+        let hides = |l: &Layer| l.guide || (l.hidden && !hidden);
+        let settle = |t: &mut Arc<Timeline>| {
+            if t.layers.iter().all(|l| l.hidden == hides(l)) {
+                return;
+            }
+            for l in &mut Arc::make_mut(t).layers {
+                let hide = hides(l);
+                if l.hidden != hide {
+                    Arc::make_mut(l).hidden = hide;
+                }
+            }
+        };
+        settle(&mut p.main);
+        for s in &mut p.scenes {
+            if s.timeline.layers.iter().any(|l| l.hidden != hides(l)) {
+                settle(&mut Arc::make_mut(s).timeline);
+            }
+        }
+        p
     }
 
     /// Every drawing in use, each possibly more than once.

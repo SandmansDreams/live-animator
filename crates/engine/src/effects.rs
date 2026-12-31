@@ -335,6 +335,11 @@ impl Effect {
     /// The same, with an exact way to work out each moment.
     pub(crate) fn pace(&mut self, by: f64, scale: impl FnMut(Tick) -> Tick) {
         self.times(scale);
+        self.fade_over(by);
+    }
+    /// A fade takes `by` times as long. It's a length and not a moment, so [`Effect::times`]
+    /// leaves it alone.
+    pub(crate) fn fade_over(&mut self, by: f64) {
         if self.what == What::Fade {
             for key in ["start", "end"] {
                 let over = self.get(key, Tick::ZERO);

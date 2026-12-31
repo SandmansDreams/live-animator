@@ -28,6 +28,7 @@ pub struct Changed {
     pub items: Vec<Id>,
     pub frame: Option<i64>,
     pub shapes: Vec<usize>,
+    pub layer: Option<Id>,
 }
 
 impl Editor {
@@ -59,13 +60,13 @@ impl Editor {
 
     /// Takes a change that was worked out elsewhere, from the project as it is now.
     pub fn accept(&mut self, command: &Command, done: Done) -> Changed {
-        let Done { project, items, frame, shapes } = done;
+        let Done { project, items, frame, shapes, layer } = done;
         if project != *self.project {
             let before = std::mem::replace(&mut self.project, Arc::new(project));
             self.undo.push(Step { name: command.name(), project: before });
             self.redo.clear();
         }
-        Changed { items, frame, shapes }
+        Changed { items, frame, shapes, layer }
     }
 
     pub fn undo(&mut self) -> bool {

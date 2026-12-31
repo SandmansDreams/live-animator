@@ -177,36 +177,30 @@ pub fn evaluate(project: &Project, t: Tick) -> Picture {
 
 /// The same for any timeline. `None` is the main one.
 pub fn evaluate_in(project: &Project, which: Option<Id>, t: Tick) -> Picture {
-    let mut picture = Picture::empty(project);
-    // Pictures only change on whole frames, even while playing.
-    let frame = project.rate.frame_at(t);
-    if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: None, guides: true };
-        look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, which.is_none(), &mut picture);
-    }
-    picture
+    look(project, which, t, None, true)
 }
 
 /// The same without its guide layers, as it looks wherever it's used.
 pub(crate) fn evaluate_finished(project: &Project, which: Option<Id>, t: Tick) -> Picture {
-    let mut picture = Picture::empty(project);
-    let frame = project.rate.frame_at(t);
-    if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: None, guides: false };
-        look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, false, &mut picture);
-    }
-    picture
+    look(project, which, t, None, false)
 }
 
 /// What one layer of a timeline shows, bottom first, without what its effects do to the look of it.
 pub fn evaluate_layer(project: &Project, which: Option<Id>, layer: Id, t: Tick) -> Vec<Placed> {
+    look(project, which, t, Some(layer), true).drawings
+}
+
+fn look(project: &Project, which: Option<Id>, t: Tick, only: Option<Id>, guides: bool) -> Picture {
     let mut picture = Picture::empty(project);
+    // Pictures only change on whole frames, even while playing.
     let frame = project.rate.frame_at(t);
     if let Some(timeline) = project.timeline(which) {
-        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only: Some(layer), guides: true };
-        look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, false, &mut picture);
+        let look = Looking { project, seed: frame as u32, top: None, depth: 0, only, guides };
+        // Effects on the main timeline change the background too.
+        let background = which.is_none() && only.is_none();
+        look.timeline(timeline, project.rate.frames(frame), &Affine::IDENTITY, background, &mut picture);
     }
-    picture.drawings
+    picture
 }
 
 /// Scenes this deep only come from a damaged file.
@@ -252,7 +246,7 @@ impl Looking<'_> {
     fn timeline(&self, timeline: &Timeline, t: Tick, at: &Affine, background: bool, out: &mut Picture) {
         let count = out.groups.len();
         let at = out.enter(&timeline.effects, t, timeline.end(), at, background, self.seed);
-        for layer in timeline.layers.iter().rev().filter(|l| !l.hidden && (self.guides || !l.guide) && self.only.is_none_or(|o| o == l.id)) {
+        for layer in timeline.layers.iter().rev().filter(|l| l.shows(self.guides) && self.only.is_none_or(|o| o == l.id)) {
             let Some(showing) = layer.showing(t, self.project.rate.frame()) else { continue };
             let count = out.groups.len();
             let at = out.enter(&layer.effects, t, layer.end(), &at, false, self.seed);

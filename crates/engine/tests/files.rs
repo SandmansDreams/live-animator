@@ -164,6 +164,13 @@ fn every_older_version_still_opens() {
     let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-5.live"))).unwrap();
     let speeds: Vec<f64> = p.items().filter_map(|i| i.instance()).map(|i| i.speed).collect();
     assert!(!speeds.is_empty() && speeds.iter().all(|s| *s == 1.0));
+
+    // From before guide layers, and names for groups.
+    let p = file::open(&PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/version-6.live"))).unwrap();
+    assert!(p.items().filter_map(|i| i.instance()).any(|i| i.speed == 0.5));
+    assert!(p.items().any(|i| matches!(i.kind, Kind::Group(_))) && p.items().all(|i| i.name.is_empty()));
+    assert_eq!(p.main.layers.iter().map(|l| (l.hidden, l.guide)).collect::<Vec<_>>(), [(true, false), (false, false)]);
+    assert_eq!(p.main.end(), p.main.last_end());
 }
 
 #[test]

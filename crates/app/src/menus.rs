@@ -1,6 +1,6 @@
 //! What right-clicking offers, on the stage and on the timeline, and making tweens from there.
 
-use crate::actions::{ALL, Action};
+use crate::actions::{ALL, Action, Entry};
 use crate::app::{App, Tool};
 use eframe::egui::{self, Ui};
 use engine::{Command, Ease, Id, Item, Motion};
@@ -21,7 +21,6 @@ impl App {
             (false, true) => &[TWEENS, KEYS, INSIDE, ARRANGE, EDIT],
             (false, false) => &[TWEENS, KEYS, INSIDE, EDIT],
         };
-        let ctx = ui.ctx().clone();
         let key_here = self.key_here();
         let ease = self.ease_here();
         let mut first = true;
@@ -40,16 +39,24 @@ impl App {
             if !std::mem::take(&mut first) {
                 ui.separator();
             }
-            for e in usable.iter().filter_map(|a| ALL.iter().find(|e| e.action == *a)) {
-                let keys = e.keys.first().map(|k| ctx.format_shortcut(k)).unwrap_or_default();
-                if ui.add(egui::Button::new(self.action_name(e)).shortcut_text(keys)).clicked() {
-                    ui.close();
-                    self.act(e.action, &ctx);
-                }
-            }
+            self.menu_actions(ui, &usable);
             if let Some((item, now)) = easing {
                 self.ease_menu(ui, item, self.frame(), now);
             }
+        }
+    }
+
+    /// A line in a menu that runs an action, with its keys. It's grayed out when it can't be used.
+    pub(crate) fn menu_action(&mut self, ui: &mut Ui, e: &Entry) {
+        let keys = e.keys.first().map(|k| ui.ctx().format_shortcut(k)).unwrap_or_default();
+        if ui.add_enabled(self.can(e.action), egui::Button::new(self.action_name(e)).shortcut_text(keys)).clicked() {
+            ui.close();
+            self.act(e.action, &ui.ctx().clone());
+        }
+    }
+    pub(crate) fn menu_actions(&mut self, ui: &mut Ui, actions: &[Action]) {
+        for e in actions.iter().filter_map(|a| ALL.iter().find(|e| e.action == *a)) {
+            self.menu_action(ui, e);
         }
     }
 

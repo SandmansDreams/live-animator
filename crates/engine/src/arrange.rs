@@ -1,7 +1,8 @@
 //! Arranging items on layers: moving, trimming, stretching, splitting and linking them.
 
 use crate::command::{Edge, GONE, Refused};
-use crate::clip::{Clip, Media, MediaKind, Part, tidy};
+use crate::clip::{Clip, Media, MediaKind, tidy};
+use crate::effects::Effect;
 use crate::project::{Cel, Id, Item, Kind, Layer, Project, Timeline};
 use crate::time::{Rate, Tick};
 use std::collections::{HashMap, HashSet};
@@ -293,7 +294,7 @@ pub(crate) fn resize(t: &mut Timeline, around: &Around, id: Id, edge: Edge, by: 
     // Drawings only change by whole frames, and so does anything trimmed with them.
     if let Some((_, i)) = items.iter().find(|(_, i)| !is_clip(i)) {
         let at = edge_of(i, edge);
-        by = rate.frames(rate.nearest(at + by)) - at;
+        by = rate.snap(at + by) - at;
     }
     for (_, i) in &items {
         by = within(i, edge, by, around);
@@ -418,8 +419,7 @@ fn set_len(t: &mut Timeline, around: &Around, id: Id, edge: Edge, len: Tick) -> 
     }
     let mut len = len.min(most).max(least);
     if whole {
-        let snap = |t: Tick| rate.frames(rate.nearest(t));
-        len = if edge == Edge::End { snap(start + len) - start } else { end - snap(end - len) };
+        len = if edge == Edge::End { rate.snap(start + len) - start } else { end - rate.snap(end - len) };
         while len < least {
             len = len + rate.frame();
         }
@@ -446,13 +446,14 @@ fn spread(item: &mut Item, len: Tick, rate: Rate, has_speed: bool) {
     let clip = is_clip(item);
     let scaled = |at: Tick| {
         let t = Tick((at.0 as f64 * by).round() as i64);
-        if clip { t } else { rate.frames(rate.nearest(t)) }
+        if clip { t } else { rate.snap(t) }
     };
-    // The last keyframe stays on the last frame.
+    // What happens on the last frame stays on the last frame.
     let last = |len: Tick| rate.round_up(len) - rate.frame();
     let (was_last, now_last) = (last(item.len), last(len));
+    item.move_times(|at| if !clip && at == was_last && at > Tick::ZERO { now_last } else { scaled(at) });
     match &mut item.kind {
-        Kind::Clip(c) if has_speed => c.stretch(item.len, len),
+        Kind::Clip(c) if has_speed => c.speed = tidy(c.speed / by),
         Kind::Instance(i) => i.slow_down(by),
         Kind::Group(cels) => {
             let count = cels.len();
@@ -477,15 +478,6 @@ fn spread(item: &mut Item, len: Tick, rate: Rate, has_speed: bool) {
         }
         Kind::Clip(_) | Kind::Cel(_) | Kind::Title(_) => {}
     }
-    if !(clip && has_speed)
-        && let Some(m) = item.motion_mut()
-    {
-        for k in &mut m.keys {
-            k.at = if !clip && k.at == was_last && k.at > Tick::ZERO { now_last } else { scaled(k.at) };
-        }
-        m.keys.dedup_by_key(|k| k.at);
-    }
-    item.effects.iter_mut().for_each(|e| e.times(scaled));
     item.len = len;
 }
 
@@ -501,7 +493,7 @@ pub(crate) fn split(t: &mut Timeline, rate: Rate, ids: &[Id], at: Tick, nearest:
     for layer in &mut t.layers {
         let Some(n) = layer.items.iter().position(|i| ids.contains(&i.id) && i.start < at && at < i.end()) else { continue };
         let item = &layer.items[n];
-        let at = if nearest && !is_clip(item) { rate.frames(rate.nearest(at)) } else { at };
+        let at = if nearest && !is_clip(item) { rate.snap(at) } else { at };
         let (Some(a), Some(b)) = (item.part(item.start, at, rate), item.part(at, item.end(), rate)) else { continue };
         let b = Item { id: Id::new(), link: item.link.map(|l| *later.entry(l).or_insert_with(Id::new)), ..b };
         made.push(b.id);
@@ -545,7 +537,9 @@ pub(crate) fn group(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> {
         let len = parts[parts.len() - 1].end() - start;
         let link = parts.iter().find_map(|i| i.link);
         let cels = parts.iter().flat_map(|i| i.cels().into_iter().map(move |c| Cel { at: i.start - start + c.at, ..c })).collect();
-        let item = Item { link, into: parts[0].into, ..Item::new(start, len, Kind::Group(cels)) };
+        // Adding to a group that has a name keeps it.
+        let name = parts.iter().map(|i| &i.name).find(|n| !n.is_empty()).cloned().unwrap_or_default();
+        let item = Item { name, link, into: parts[0].into, ..Item::new(start, len, Kind::Group(cels)) };
         made.push(item.id);
         layer.items.insert(first, item);
     }
@@ -589,13 +583,12 @@ pub(crate) fn ungroup(t: &mut Timeline, ids: &[Id]) -> Result<Vec<Id>, Refused> 
 /// Clips stay exactly where they are, and only give way where a drawing now overlaps them.
 pub(crate) fn set_rate(p: &mut Project, rate: Rate) {
     p.rate = rate;
-    let snap = |t: Tick| rate.frames(rate.nearest(t));
     for t in p.timelines_mut() {
-        t.effects.iter_mut().for_each(|e| e.times(snap));
+        t.effects.iter_mut().for_each(|e| e.times(|t| rate.snap(t)));
     }
     for layer in p.timelines_mut().flat_map(|t| &mut t.layers) {
         let mut free = Tick::ZERO;
-        Arc::make_mut(layer).effects.iter_mut().for_each(|e| e.times(snap));
+        Arc::make_mut(layer).effects.iter_mut().for_each(|e| e.times(|t| rate.snap(t)));
         for item in &mut Arc::make_mut(layer).items {
             keep_moment(item, rate, &mut free);
         }
@@ -623,19 +616,12 @@ fn clips_give_way(items: &mut Vec<Item>, rate: Rate) {
 /// Puts an item on the nearest frames of a new rate. Anything but a clip starts at `free` or
 /// later, and moves that along.
 fn keep_moment(item: &mut Item, rate: Rate, free: &mut Tick) {
-    let snap = |t: Tick| rate.frames(rate.nearest(t));
     let fit = |start: Tick, end: Tick, free: Tick| {
-        let start = snap(start).max(rate.round_up(free));
-        (start, snap(end).max(start + rate.frame()))
+        let start = rate.snap(start).max(rate.round_up(free));
+        (start, rate.snap(end).max(start + rate.frame()))
     };
     let was = item.start;
-    if let Some(m) = item.motion_mut() {
-        for k in &mut m.keys {
-            k.at = snap(was + k.at) - was;
-        }
-        m.keys.dedup_by_key(|k| k.at);
-    }
-    item.effects.iter_mut().for_each(|e| e.times(|at| snap(was + at) - was));
+    item.move_keys(|at| rate.snap(was + at) - was);
     if is_clip(item) {
         return;
     }
@@ -649,49 +635,44 @@ fn keep_moment(item: &mut Item, rate: Rate, free: &mut Tick) {
         end = end.max(free);
     }
     if let Kind::Instance(i) = &mut item.kind {
-        i.offset = snap(i.offset);
-        i.motion.start_later(start - was);
+        i.offset = rate.snap(i.offset);
     }
-    if let Kind::Title(t) = &mut item.kind {
-        t.motion.start_later(start - was);
-    }
-    if let Some(m) = &mut item.tween {
-        m.start_later(start - was);
-    }
-    item.effects.iter_mut().for_each(|e| e.times(|at| at - (start - was)));
+    item.move_keys(|at| at - (start - was));
     (item.start, item.len, *free) = (start, end - start, end);
 }
 
-/// Everything keeps its frame, so it all plays faster or slower. Without `clips`, those stay where
-/// they are at the speed they had, and so do scenes with nothing else in them.
-pub(crate) fn retime(p: &mut Project, rate: Rate, clips: bool) -> Result<(), Refused> {
+/// Everything keeps its frame, so it all plays faster or slower. Without `clips`, videos and sounds
+/// stay where they are at the speed they had, and so do scenes with nothing else in them.
+pub(crate) fn set_rate_keeping_frames(p: &mut Project, rate: Rate, clips: bool) -> Result<(), Refused> {
     let (old, new) = (p.rate.frame().0, rate.frame().0);
     let by = new as f64 / old as f64;
     // Exact for anything that's on a frame.
     let scale = |t: Tick| Tick(((i128::from(t.0) * i128::from(new) * 2 + i128::from(old)).div_euclid(i128::from(old) * 2)) as i64);
-    let images: HashSet<Id> = p.media.iter().filter(|m| m.kind == MediaKind::Image).map(|m| m.id).collect();
-    if clips && p.items().filter_map(Item::clip).any(|c| !images.contains(&c.media) && !Clip::SPEEDS.contains(&tidy(c.speed / by))) {
+    if clips && p.items().filter(|i| p.is_footage(i)).filter_map(Item::clip).any(|c| !Clip::SPEEDS.contains(&tidy(c.speed / by))) {
         return Err(Refused("That would make a clip play too fast or too slowly. Leave the clips as they are instead."));
     }
-    let clip_scenes = if clips { HashSet::new() } else { only_clips(p) };
-    let stays = |i: &Item| !clips && (is_clip(i) || i.instance().is_some_and(|x| clip_scenes.contains(&x.scene)));
+    let footage: HashSet<Id> = p.items().filter(|i| p.is_footage(i)).map(|i| i.id).collect();
+    let footage_scenes = p.footage_scenes();
+    let stays = |i: &Item| !clips && (footage.contains(&i.id) || i.instance().is_some_and(|x| footage_scenes.contains(&x.scene)));
+    // Effects on a layer or timeline go along with what's on it, unless all of that stays.
+    let keep_up = |effects: &mut Vec<Effect>, all_stays: bool| {
+        effects.iter_mut().for_each(|e| if all_stays { e.times(|t| rate.snap(t)) } else { e.pace(by, scale) });
+    };
     p.rate = rate;
     for t in p.timelines_mut() {
-        t.effects.iter_mut().for_each(|e| e.pace(by, scale));
+        let mut items = t.layers.iter().flat_map(|l| &l.items).peekable();
+        let all_stays = items.peek().is_some() && items.all(stays);
+        keep_up(&mut t.effects, all_stays);
         for layer in std::mem::take(&mut t.layers) {
             let mut layer = Arc::unwrap_or_clone(layer);
             let (mut still, mut paced): (Vec<Item>, Vec<Item>) = std::mem::take(&mut layer.items).into_iter().partition(|i| stays(i));
             let mut free = Tick::ZERO;
             still.iter_mut().for_each(|i| keep_moment(i, rate, &mut free));
             clips_give_way(&mut still, rate);
-            paced.iter_mut().for_each(|i| pace(i, by, &scale, &images));
+            paced.iter_mut().for_each(|i| pace(i, by, scale, footage.contains(&i.id)));
             let mut effects = layer.effects.clone();
-            effects.iter_mut().for_each(|e| e.times(|t| rate.frames(rate.nearest(t))));
-            if !paced.is_empty() || still.is_empty() {
-                layer.effects.iter_mut().for_each(|e| e.pace(by, scale));
-            } else {
-                layer.effects.clone_from(&effects);
-            }
+            keep_up(&mut effects, true);
+            keep_up(&mut layer.effects, paced.is_empty() && !still.is_empty());
             let mut both: Vec<&Item> = still.iter().chain(&paced).collect();
             both.sort_by_key(|i| i.start);
             // Where they'd land on each other, the clips get a layer of their own, so nothing is cut.
@@ -711,30 +692,13 @@ pub(crate) fn retime(p: &mut Project, rate: Rate, clips: bool) -> Result<(), Ref
     Ok(())
 }
 
-/// The scenes that hold clips and nothing else.
-fn only_clips(p: &Project) -> HashSet<Id> {
-    let mut found = HashSet::new();
-    loop {
-        let more: Vec<Id> = p.scenes.iter().filter(|s| !found.contains(&s.id)).filter(|s| {
-            let mut items = s.timeline.layers.iter().flat_map(|l| &l.items).peekable();
-            items.peek().is_some() && items.all(|i| is_clip(i) || i.instance().is_some_and(|x| found.contains(&x.scene)))
-        }).map(|s| s.id).collect();
-        if more.is_empty() {
-            return found;
-        }
-        found.extend(more);
-    }
-}
-
-/// Makes everything about an item take `by` times as long.
-fn pace(item: &mut Item, by: f64, scale: &impl Fn(Tick) -> Tick, images: &HashSet<Id>) {
+/// Makes everything about an item take `by` times as long. `scale` does the same to a moment, but
+/// exactly.
+fn pace(item: &mut Item, by: f64, scale: impl Fn(Tick) -> Tick, has_speed: bool) {
     let (was, start, end) = (item.start, scale(item.start), scale(item.end()));
     let inside = |at: Tick| scale(was + at) - start;
-    if let Some(m) = item.motion_mut() {
-        m.keys.iter_mut().for_each(|k| k.at = inside(k.at));
-        m.keys.dedup_by_key(|k| k.at);
-    }
-    item.effects.iter_mut().for_each(|e| e.pace(by, inside));
+    item.move_times(inside);
+    item.effects.iter_mut().for_each(|e| e.fade_over(by));
     match &mut item.kind {
         Kind::Group(cels) => {
             for c in cels {
@@ -743,15 +707,8 @@ fn pace(item: &mut Item, by: f64, scale: &impl Fn(Tick) -> Tick, images: &HashSe
             }
         }
         Kind::Instance(i) => i.offset = scale(i.offset),
-        Kind::Clip(c) => {
-            if !images.contains(&c.media) {
-                c.speed = tidy(c.speed / by);
-            }
-            if let Part::Sound(s) = &mut c.part {
-                s.levels.iter_mut().for_each(|l| l.at = inside(l.at));
-            }
-        }
-        Kind::Cel(_) | Kind::Title(_) => {}
+        Kind::Clip(c) if has_speed => c.speed = tidy(c.speed / by),
+        Kind::Clip(_) | Kind::Cel(_) | Kind::Title(_) => {}
     }
     if let Some(x) = &mut item.into {
         x.len = scale(x.len);
@@ -759,10 +716,41 @@ fn pace(item: &mut Item, by: f64, scale: &impl Fn(Tick) -> Tick, images: &HashSe
     (item.start, item.len) = (start, (end - start).max(Tick(1)));
 }
 
+impl Project {
+    /// Whether an item is a video or a sound. Images are clips too, but they have no speed.
+    pub fn is_footage(&self, item: &Item) -> bool {
+        item.clip().is_some_and(|c| self.media(c.media).is_none_or(|m| m.kind != MediaKind::Image))
+    }
+
+    /// The scenes that hold videos and sounds, and nothing else.
+    fn footage_scenes(&self) -> HashSet<Id> {
+        let mut found = HashSet::new();
+        loop {
+            let more: Vec<Id> = self.scenes.iter().filter(|s| !found.contains(&s.id)).filter(|s| {
+                let mut items = s.timeline.layers.iter().flat_map(|l| &l.items).peekable();
+                items.peek().is_some() && items.all(|i| self.is_footage(i) || i.instance().is_some_and(|x| found.contains(&x.scene)))
+            }).map(|s| s.id).collect();
+            if more.is_empty() {
+                return found;
+            }
+            found.extend(more);
+        }
+    }
+
+    /// Whether any video or sound is linked to something else, or is in a scene with it. If only one
+    /// of them changes speed, they don't line up any more.
+    pub fn has_tied_footage(&self) -> bool {
+        let links = |footage: bool| -> HashSet<Id> { self.items().filter(|i| self.is_footage(i) == footage).filter_map(|i| i.link).collect() };
+        let alone = self.footage_scenes();
+        let mixed = |s: &Arc<crate::scene::Scene>| !alone.contains(&s.id) && s.timeline.layers.iter().flat_map(|l| &l.items).any(|i| self.is_footage(i));
+        !links(true).is_disjoint(&links(false)) || self.scenes.iter().any(mixed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clip::Sound;
+    use crate::clip::{Part, Sound};
 
     /// What a layer holds, without the ids, which are new for the later half of anything cut in two.
     fn holds(l: &Layer) -> Vec<(Tick, Tick, Tick)> {
