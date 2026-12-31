@@ -22,14 +22,14 @@ fn drawing_undoing_and_redoing() {
     let middle = ((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
     assert!((middle.0 - 960.0).abs() < 2.0 && (middle.1 - 540.0).abs() < 2.0, "the square landed at {middle:?}");
     // The color really reaches the screen.
-    let image = w.render().unwrap();
+    let image = shot(&mut w);
     let at = find(&w, "Stage").center();
     let px = image.get_pixel(at.x as u32, at.y as u32).0;
     assert!(px[0] > 230 && px[1] < 120 && px[2] < 70, "the stage shows {px:?} in the middle of the square");
 
     key(&mut w, CMD, Key::Z);
     assert_eq!(spans(&w, 0), []);
-    let px = w.render().unwrap().get_pixel(at.x as u32, at.y as u32).0;
+    let px = shot(&mut w).get_pixel(at.x as u32, at.y as u32).0;
     assert_eq!(&px[..3], &[255, 255, 255], "undo didn't clear the stage");
     key(&mut w, CMD.plus(Modifiers::SHIFT), Key::Z);
     assert_eq!(spans(&w, 0), [(0, 1)]);

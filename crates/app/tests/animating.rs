@@ -19,7 +19,7 @@ fn sheet(w: &mut Window, frames: &[i64], name: &str) {
         w.state_mut().go_to(*f);
         w.input_mut().events.push(Event::PointerGone);
         w.run_steps(2);
-        let shot = w.render().unwrap();
+        let shot = shot(w);
         // Half size, which is plenty to look at.
         let (sw, sh) = (shot.width() / 4, shot.height() / 4);
         let rows = frames.len().div_ceil(across) as u32;

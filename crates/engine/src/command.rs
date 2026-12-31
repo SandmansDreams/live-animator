@@ -245,19 +245,37 @@ impl Command {
     }
 
     /// What drawing will look like, without working out how the shapes merge. Looks the same but
-    /// is quick enough to do on every movement of the pen.
+    /// is quick enough to do on every movement of the pen. `items` has the cel it's in, if there
+    /// was nothing to draw on before.
     pub fn draw_loosely(&self, project: &Project) -> Outcome {
         let Command::Draw { layer, frame, hold, shapes } = self else { return self.apply(project) };
         let mut p = project.clone();
         let rate = p.rate;
         let home = p.home(*layer).ok_or(GONE)?;
         let layer = layer_mut(p.timeline_mut(home).ok_or(GONE)?, *layer)?;
+        let mut items = Vec::new();
         if can_draw(layer, rate, *frame)? {
-            cel_in_space(layer, rate, *frame, *hold, None)?;
+            items.push(cel_in_space(layer, rate, *frame, *hold, None)?);
         }
         let d = drawing_mut(layer, rate, *frame)?;
         *d = Arc::new(d.with(d.shapes().iter().chain(shapes).cloned().collect()));
-        Ok(Done { project: p, items: Vec::new(), frame: None, shapes: Vec::new() })
+        Ok(Done { project: p, items, frame: None, shapes: Vec::new() })
+    }
+
+    /// The same as `apply`, for a stroke already shown by `draw_loosely`. A cel it makes is the
+    /// cel that was shown, so it's still the same one to whoever has clicked on it since.
+    pub fn apply_as(&self, project: &Project, cel: Option<Id>) -> Outcome {
+        let mut done = self.apply(project)?;
+        if let (Command::Draw { layer, frame, .. }, Some(cel)) = (self, cel) {
+            let t = done.project.rate.frames((*frame).max(0));
+            let home = done.project.home(*layer).ok_or(GONE)?;
+            let is_new = |id: Id| project.timeline(home).is_none_or(|t| t.item(id).is_none());
+            let layer = layer_mut(done.project.timeline_mut(home).ok_or(GONE)?, *layer)?;
+            if let Some(item) = layer.items.iter_mut().find(|i| i.contains(t) && is_new(i.id)) {
+                item.id = cel;
+            }
+        }
+        Ok(done)
     }
 
     /// The layer or item it changes, which says which timeline it's for.

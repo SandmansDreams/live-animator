@@ -223,7 +223,7 @@ impl App {
     }
     /// The same without any change still being dragged.
     pub(crate) fn settled_timeline(&self) -> &Arc<Timeline> {
-        let p = self.editor.project();
+        let p = self.merging.shown.as_ref().unwrap_or(self.editor.project());
         p.timeline(self.which()).unwrap_or(&p.main)
     }
 
@@ -298,7 +298,8 @@ impl App {
         self.autosave.changed(project.clone(), self.editor.path.clone());
         self.sources.sync(&project.media, self.editor.path.as_deref());
         self.leave_missing_scenes();
-        let timeline = project.timeline(self.which()).unwrap_or(&project.main);
+        // Strokes still being merged count too: their cels can already be clicked.
+        let timeline = self.settled_timeline().clone();
         self.selection = timeline.find_all(&self.selection).iter().map(|(_, i)| i.id).collect();
         if timeline.layer(self.layer).is_none() {
             self.layer = timeline.layers[0].id;

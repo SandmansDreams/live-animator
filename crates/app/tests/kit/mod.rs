@@ -9,6 +9,11 @@ use live_animator::{App, Folders, Tool};
 
 pub type Window = Harness<'static, App>;
 
+thread_local! {
+    /// The graphics of the windows this test has opened.
+    static GRAPHICS: std::cell::RefCell<Vec<eframe::wgpu::Device>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub fn folder() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
@@ -17,7 +22,10 @@ pub fn window(dir: &tempfile::TempDir, theme: &str) -> Window {
     if !folders.settings.exists() {
         settings::save(&folders.settings, &[(settings::THEME.to_owned(), Value::Text(theme.into()))].into()).unwrap();
     }
-    let mut w = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(40).with_step_dt(1.0 / 60.0).wgpu().build_eframe(|cc| App::new(cc, folders, None));
+    let mut w = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(40).with_step_dt(1.0 / 60.0).wgpu().build_eframe(|cc| {
+        GRAPHICS.with_borrow_mut(|all| all.extend(cc.wgpu_render_state.as_ref().map(|g| g.device.clone())));
+        App::new(cc, folders, None)
+    });
     // The test kit picks its own theme after starting the app. Do what a real launch leaves in place.
     let preference = if theme == "light" { eframe::egui::Theme::Light } else { eframe::egui::Theme::Dark };
     w.ctx.set_theme(preference);
@@ -25,11 +33,21 @@ pub fn window(dir: &tempfile::TempDir, theme: &str) -> Window {
     w.run_steps(4);
     w
 }
+/// What the window looks like. The test kit gives up after 10 seconds, which isn't long enough for
+/// everything drawn before this to finish on a computer with no graphics card.
+pub fn shot(w: &mut Window) -> image::RgbaImage {
+    GRAPHICS.with_borrow(|all| {
+        for g in all {
+            g.poll(eframe::wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+    });
+    w.render().unwrap()
+}
 /// Saves what the window looks like, for a person to check.
 pub fn picture(w: &mut Window, name: &str) {
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/pictures");
     std::fs::create_dir_all(out).unwrap();
-    w.render().unwrap().save(format!("{out}/{name}.png")).unwrap();
+    shot(w).save(format!("{out}/{name}.png")).unwrap();
 }
 pub fn find(w: &Window, label: &str) -> Rect {
     w.get_by_label(label).rect()
@@ -159,7 +177,7 @@ pub fn pixel(w: &mut Window, x: f32, y: f32) -> [u8; 3] {
     }
     w.run_steps(2);
     let at = on_stage(w, x, y);
-    let [r, g, b, _] = w.render().unwrap().get_pixel(at.x as u32, at.y as u32).0;
+    let [r, g, b, _] = shot(w).get_pixel(at.x as u32, at.y as u32).0;
     [r, g, b]
 }
 pub fn point(x: f32, y: f32) -> Vec2 {
@@ -226,7 +244,7 @@ pub fn finish_importing(w: &mut Window) {
 /// The number on the picture that the stage is showing.
 fn number_now(w: &mut Window) -> i64 {
     let places: Vec<Pos2> = (0..16).map(|b| on_stage(w, 60.0 * (b as f32 + 0.5), 1064.0)).collect();
-    let image = w.render().unwrap();
+    let image = shot(w);
     places.iter().enumerate().map(|(b, p)| i64::from(image.get_pixel(p.x as u32, p.y as u32).0[0] > 128) << b).sum()
 }
 /// Waits for the stage to show a numbered picture, which has to be decoded first.

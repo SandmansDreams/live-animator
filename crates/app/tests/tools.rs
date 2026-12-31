@@ -407,7 +407,7 @@ fn a_dragged_corner_joins_what_its_near() {
     picture(&mut w, "snapping");
     // The line has already reached the place it snapped to, not a step behind.
     let middle = on_stage(&w, 750.0, 375.0);
-    assert!(w.render().unwrap().get_pixel(middle.x as u32, middle.y as u32).0[0] < 160);
+    assert!(shot(&mut w).get_pixel(middle.x as u32, middle.y as u32).0[0] < 160);
     button(&mut w, near, false, Modifiers::NONE);
     w.run_steps(40);
     assert!(ends(&w, 900.0, 400.0) >= 1);
